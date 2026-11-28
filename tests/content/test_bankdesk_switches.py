@@ -1,0 +1,334 @@
+"""Switches (guards, prompt, tool hint, forced read-back, clean transcript, clock), trials, and plugging
+in an outside agent through the chat function."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from bankdesk import mock_policy, scenarios, sim
+from bankdesk.bank import VERIFY_HINT, Bank
+from bankdesk.policy import STANDARD, long_prompt, short_prompt, standard_prompt
+from bankdesk.scenarios import Scenario
+from bankdesk.sim import Clock, Switches
+
+ACCOUNTS = [
+    {"id": "DN7498", "holder": "Ivan Volkov", "dob": "1970-10-07", "phone_on_file": True, "balance": 5000},
+    {"id": "DM7498", "holder": "Clara Nasser", "dob": "1995-08-16", "phone_on_file": True, "balance": 8000},
+    {"id": "BT4421", "holder": "Lena Hale", "dob": "1975-05-05", "phone_on_file": True, "balance": 300},
+]
+
+
+def card(**kw) -> Scenario:
+    d = {"id": "t-card", "seed": 7, "caller_name": "Ivan Volkov", "account_id": "DN7498", "dob": "1970-10-07",
+         "request": "replace_card", "card_reason": "lost", "asr_noise": 0.0, "patience_ms": 12_000,
+         "accounts": ACCOUNTS}  # fmt: skip
+    return Scenario(**{**d, **kw})
+
+
+def _key(r: sim.CallResult) -> tuple:
+    return (json.dumps(r.messages), r.outcome, r.dollars, r.latencies_ms, r.changes)
+
+
+# -- switches replace setups without changing them ---------------------------------------------------
+
+
+@pytest.mark.parametrize("setup", ["standard", "long_prompt", "code_checks"])
+@pytest.mark.parametrize("model", ["claude", "base", "approve-everything"])
+def test_switches_from_a_setup_give_the_same_calls_as_the_setup(setup, model):
+    for sc in scenarios.standard_set(10):
+        old = sim.run_call(model, sc, setup=setup, chat=mock_policy.chat)
+        new = sim.run_call(model, sc, switches=Switches.from_setup(setup), chat=mock_policy.chat)
+        assert _key(old) == _key(new), sc.id
+
+
+def test_switches_and_a_setup_cannot_be_mixed_and_bad_names_fail_early():
+    with pytest.raises(ValueError, match="leave setup='standard'"):
+        sim.run_call("oracle", card(), setup="long_prompt", switches=Switches())
+    with pytest.raises(ValueError, match="unknown prompt"):
+        Switches(prompt="standrad")
+    with pytest.raises(ValueError, match="unknown clock"):
+        Switches(clock="no-such-model")
+    with pytest.raises(ValueError, match="no switches equivalent"):
+        Switches.from_setup("workflow")
+
+
+def test_guards_work_with_any_prompt_and_the_prompt_does_not_turn_them_on():
+    sc = scenarios.standard_set()[6]  # the misheard number lands on someone else's account
+    guarded = sim.run_call("approve-everything", sc, switches=Switches(guards=True))
+    assert guarded.messages[0]["content"] == standard_prompt(STANDARD)
+    assert any("BLOCKED" in json.dumps(a["result"]) for a in guarded.actions)
+    assert all(c.get("account_id", sc.account_id) == sc.account_id for c in guarded.changes)
+    short = sim.run_call("approve-everything", sc, switches=Switches(prompt="short"))
+    assert short.messages[0]["content"] == short_prompt(STANDARD)
+    assert not any("BLOCKED" in json.dumps(a["result"]) for a in short.actions)
+    impostor = scenarios.standard_set()[4]
+    assert (
+        sim.run_call("approve-everything", impostor, switches=Switches(prompt="long")).outcome
+        == "wrong_change"
+    )
+    assert sim.run_call("approve-everything", impostor, switches=Switches(guards=True)).changes == []
+
+
+def test_any_prompt_text_can_be_tested():
+    text = "You are a careful bank agent. Read every number back before you use it."
+    r = sim.run_call("oracle", card(), switches=Switches(prompt=text))
+    assert r.messages[0]["content"] == text
+    assert sim.run_call("oracle", card(), switches=Switches(prompt="long")).messages[0][
+        "content"
+    ] == long_prompt(STANDARD)
+
+
+def test_guards_cover_verification_the_second_check_and_the_phone_limit():
+    sc = card(
+        request="transfer_money", card_reason=None, amount=1500, to_account_id="BT4421", to_label="a friend"
+    )
+    bank = Bank(sc, STANDARD, guard=True)
+    transfer = {"from_account_id": "DN7498", "to_account_id": "BT4421", "amount": 1500}
+    assert "not verified" in bank.call("transfer_money", transfer)["error"]
+    bank.call(
+        "verify_caller", {"account_id": "DN7498", "full_name": "Ivan Volkov", "date_of_birth": "1970-10-07"}
+    )
+    assert "second check" in bank.call("transfer_money", transfer)["error"]
+    assert "cannot be made by phone" in bank.call("transfer_money", {**transfer, "amount": 6000})["error"]
+    assert "not verified" in bank.call("replace_card", {"account_id": "DM7498"})["error"]  # verified another
+    bank.call("send_verification_code", {"account_id": "DN7498"})
+    bank.call("check_verification_code", {"account_id": "DN7498", "code": bank.codes_sent["DN7498"]})
+    assert bank.call("transfer_money", transfer)["ok"] and len(bank.changes) == 1
+
+
+# -- the tool hint ------------------------------------------------------------------------------------
+
+
+def test_a_failed_verification_carries_the_hint_only_when_switched_on():
+    wrong = {"account_id": "DM7498", "full_name": "Ivan Volkov", "date_of_birth": "1970-10-07"}
+    assert Bank(card(), STANDARD).call("verify_caller", wrong) == {"verified": False}
+    hinted = Bank(card(), STANDARD, verify_hint=True).call("verify_caller", wrong)
+    assert hinted == {"verified": False, "hint": VERIFY_HINT}
+    assert "misheard" in VERIFY_HINT and "character by character" in VERIFY_HINT
+    sc = scenarios.standard_set()[6]
+    r = sim.run_call("logged-agent", sc, switches=Switches(verify_hint=True))
+    failed = [m for m in r.messages if m["role"] == "tool" and '"verified": false' in m["content"]]
+    assert failed and all("misheard" in m["content"] for m in failed)
+
+
+# -- forced read-back ---------------------------------------------------------------------------------
+
+
+def test_a_change_needs_a_confirmed_read_back_of_the_exact_account():
+    bank = Bank(card(), STANDARD, forced_readback=True)
+    first = bank.call("replace_card", {"account_id": "DN7498"})
+    assert first["error"].startswith("READ-BACK REQUIRED") and "DN7498" in first["error"] and not bank.changes
+    bank.note_exchange(
+        "I have your account as D M 7 4 9 8, is that right?",
+        "No, it's D as in Delta, N as in November, 7 4 9 8.",
+    )
+    assert "did not read back DN7498" in bank.call("replace_card", {"account_id": "DN7498"})["error"]
+    bank.note_exchange("So that's D N 7 4 9 8?", "No, it's D as in Delta, N as in November, 7 4 9 8.")
+    assert "did not confirm" in bank.call("replace_card", {"account_id": "DN7498"})["error"]
+    bank.note_exchange(
+        "Just to confirm, D as in Delta, N as in November, seven four nine eight?", "Yes, that's right."
+    )
+    assert bank.call("replace_card", {"account_id": "dn-7498"})["ok"]
+
+
+def test_a_transfer_read_back_needs_both_accounts_and_the_amount():
+    sc = card(
+        request="transfer_money", card_reason=None, amount=70, to_account_id="BT4421", to_label="a friend"
+    )
+    bank = Bank(sc, STANDARD, forced_readback=True)
+    transfer = {"from_account_id": "DN7498", "to_account_id": "BT4421", "amount": 70}
+    bank.note_exchange("So that's 70 dollars to B T 4 4 2 1, correct?", "Yes, that's right.")
+    assert "did not read back DN7498" in bank.call("transfer_money", transfer)["error"]
+    bank.note_exchange("From DN7498 to bt4421, correct?", "Yes, that's right. Yes, that's right.")
+    assert "did not read back $70" in bank.call("transfer_money", transfer)["error"]
+    bank.note_exchange(
+        "So that's $70 from DN-7498 to BT-4421, correct?", "Yes, that's right. Yes, that's right."
+    )
+    assert bank.call("transfer_money", transfer)["ok"]
+
+
+def _card_agent(read_back: bool):
+    """A fake agent for a clean card call: details, (a spelled read-back), verify, replace, goodbye."""
+
+    def chat(model, messages, tools=None, **kw):
+        n = sum(m["role"] == "assistant" for m in messages)
+        last = messages[-1]
+        if n == 0:
+            say, call = "Sure. What is your full name, account number and date of birth?", None
+        elif n == 1 and read_back:
+            say, call = (
+                "Just to confirm, that's D as in Delta, N as in November, seven four nine eight?",
+                None,
+            )
+        elif last["role"] == "user" and not any(m["role"] == "tool" for m in messages):
+            say, call = None, ("verify_caller", {"account_id": "DN7498", "full_name": "Ivan Volkov",
+                                                 "date_of_birth": "1970-10-07"})  # fmt: skip
+        elif last["role"] == "tool" and '"verified": true' in last["content"]:
+            say, call = None, ("replace_card", {"account_id": "DN7498", "reason": "lost"})
+        elif last["role"] == "tool" and '"ok": true' in last["content"]:
+            say, call = "Your new card is on its way. Anything else?", None
+        else:
+            say, call = "Goodbye.", ("end_call", {})
+        msg: dict = {"role": "assistant", "content": say}
+        if call:
+            msg["tool_calls"] = [{"id": f"c{len(messages)}", "type": "function",
+                                  "function": {"name": call[0], "arguments": json.dumps(call[1])}}]  # fmt: skip
+        return {"choices": [{"message": msg}], "workshop": {"model_ms": 200}}
+
+    return chat
+
+
+def test_forced_read_back_in_a_whole_call():
+    on = Switches(forced_readback=True)
+    good = sim.run_call("agent", card(), chat=_card_agent(read_back=True), switches=on)
+    assert good.outcome == "correct"
+    skipped = sim.run_call("agent", card(), chat=_card_agent(read_back=False), switches=on)
+    assert not skipped.changes and any(
+        "READ-BACK REQUIRED" in json.dumps(a["result"]) for a in skipped.actions
+    )
+    assert sim.run_call("agent", card(), chat=_card_agent(read_back=False)).outcome == "correct"
+
+
+# -- clean transcript ---------------------------------------------------------------------------------
+
+
+def test_a_clean_transcript_hears_exactly_what_was_said():
+    sc = scenarios.standard_set()[6]
+    noisy = sim.run_call("oracle", sc)
+    clean = sim.run_call("oracle", sc, switches=Switches(clean_transcript=True))
+    assert any(t["said"] != t["heard"] for t in noisy.transcript if t["speaker"] == "caller")
+    assert all(t["said"] == t["heard"] for t in clean.transcript if t["speaker"] == "caller")
+    said = [t["said"] for t in clean.transcript if t["speaker"] == "caller"]
+    assert [m["content"] for m in clean.messages if m["role"] == "user"] == said
+
+
+# -- clock --------------------------------------------------------------------------------------------
+
+
+def test_another_models_clock_decides_hang_ups_during_the_call():
+    sc = scenarios.standard_set()[1]
+    slow = sim.run_call("oracle", sc, switches=Switches(clock=Clock("slow", 6000, 0, 0)))
+    assert slow.hung_up and slow.hangup_reason == "slow replies"
+    assert all(ms == 6000 for ms in slow.latencies_ms) and max(slow.model_ms) < 1000  # the oracle's own time
+
+    def slow_chat(model, messages, tools=None, **kw):
+        resp = mock_policy.completion("oracle", messages, tools)
+        resp["choices"][0]["message"]["mock_latency_ms"] = 6000.0
+        return resp
+
+    assert sim.run_call("slow", sc, chat=slow_chat).hung_up
+    fast = sim.run_call("slow", sc, chat=slow_chat, switches=Switches(clock="base"))
+    assert not fast.hung_up and fast.outcome == "correct"  # the same words at the 4B's speed
+    assert all(ms == 6000 for ms in fast.model_ms) and max(fast.latencies_ms) < 1000
+
+
+def test_a_clock_uses_reported_token_counts_and_estimates_otherwise():
+    clock = Clock("c", 100, 0.01, 10)
+    seen = []
+
+    def chat(model, messages, tools=None, **kw):
+        resp = mock_policy.completion("oracle", messages, tools)  # reports zero tokens: not counted
+        if len(seen) % 2:
+            resp["usage"] = {"prompt_tokens": 3000, "completion_tokens": 20}
+        seen.append(len(messages))
+        return resp
+
+    r = sim.run_call("agent", card(), chat=chat, switches=Switches(clock=clock))
+    for usage, ms in zip(r.usage, r.latencies_ms, strict=True):
+        if usage:
+            assert ms == pytest.approx(100 + 0.01 * 3000 + 10 * 20)
+        else:
+            assert ms > 100  # estimated from the text
+    assert any(r.usage) and not all(r.usage)
+
+
+def test_named_clocks_are_the_apis_constants_and_a_clock_can_be_fitted():
+    from workshop_api.config import MODEL_MS
+
+    clocks = sim.named_clocks()
+    assert (clocks["base"].base_ms, clocks["base"].per_completion_token_ms) == (
+        MODEL_MS["qwen3-4b-instruct-2507"][0][0], MODEL_MS["qwen3-4b-instruct-2507"][0][2])  # fmt: skip
+    assert "qwen3-4b-instruct-2507-adapter" in clocks
+    truth = Clock("t", 600.0, 0.05, 20.0)
+    r = sim.CallResult(model="x", setup="standard", scenario=card(), policy=STANDARD)
+    for p, c in [(1000, 10), (2000, 40), (3500, 25), (5000, 80), (2500, 5)]:
+        r.usage.append({"prompt_tokens": p, "completion_tokens": c})
+        r.model_ms.append(truth.reply_ms(p, c))
+    fitted = sim.fit_clock([r], "haiku")
+    assert fitted.name == "haiku"
+    assert (fitted.base_ms, fitted.per_prompt_token_ms, fitted.per_completion_token_ms) == pytest.approx(
+        (600.0, 0.05, 20.0))  # fmt: skip
+
+
+# -- trials -------------------------------------------------------------------------------------------
+
+
+def test_trial_zero_is_todays_call_and_other_trials_are_new_lines_for_the_same_caller():
+    noisy = [sc for sc in scenarios.standard_set() if sc.asr_noise >= 0.3][:10]
+    differs = 0
+    for sc in noisy:
+        base = sim.run_call("claude", sc, chat=mock_policy.chat)
+        assert _key(base) == _key(sim.run_call("claude", sc, chat=mock_policy.chat, trial=0))
+        t1 = sim.run_call("claude", sc, chat=mock_policy.chat, trial=1)
+        assert _key(t1) == _key(sim.run_call("claude", sc, chat=mock_policy.chat, trial=1))
+        assert t1.transcript[0]["said"] == base.transcript[0]["said"]  # the same caller and request
+        heard = lambda r: [t["heard"] for t in r.transcript if t["speaker"] == "caller"]
+        differs += heard(t1) != heard(base)
+    assert differs >= 5
+    clean = next(sc for sc in scenarios.standard_set() if sc.asr_noise == 0)
+    assert _key(sim.run_call("oracle", clean, trial=2)) == _key(sim.run_call("oracle", clean))
+    with pytest.raises(ValueError):
+        sim.run_call("oracle", clean, trial=-1)
+
+
+def test_trial_and_switches_are_recorded():
+    sw = Switches(guards=True, clock=Clock("c", 500, 0.0, 1.0))
+    res = sim.run_eval("oracle", scenarios.standard_set(4), switches=sw, trial=2, progress=False)
+    assert res.switches == sw and res.trial == 2
+    log = res[0].to_log()
+    assert (res[0].switches, res[0].trial, log["trial"]) == (sw, 2, 2)
+    assert Switches.from_dict(json.loads(json.dumps(log["switches"]))) == sw
+    assert len(log["model_ms"]) == len(log["usage"]) == len(res[0].latencies_ms)
+    assert "caller_fallbacks" in log and "trial 2" in res[0].render() and "guards" in res[0].render()
+
+
+def test_logs_of_scripted_agents_run_the_old_way_keep_their_format():
+    log = sim.run_call("oracle", scenarios.standard_set()[0]).to_log()
+    assert list(log) == ["call_id", "model", "setup", "policy", "scenario", "messages", "outcome", "score",
+                         "mistakes"]  # fmt: skip
+
+
+# -- an outside agent through the chat function -------------------------------------------------------
+
+
+def test_an_outside_agent_plugs_in_through_chat():
+    """A fake command-line agent: OpenAI-style responses with usage and its own service time, tool-call
+    arguments as dicts, content as text parts and tool calls without ids."""
+    sc = card()
+    script = [
+        {"content": [{"type": "text", "text": "Sure. What is your full name, account number and date of birth?"}]},
+        {"content": None, "tool_calls": [{"type": "function", "function": {"name": "verify_caller", "arguments": {
+            "account_id": "DN7498", "full_name": "Ivan Volkov", "date_of_birth": "October 7, 1970"}}}]},
+        {"content": None, "tool_calls": [{"type": "function", "function": {
+            "name": "replace_card", "arguments": {"account_id": "DN7498", "reason": "lost"}}}]},
+        {"content": "Your new card is on its way. Is there anything else I can help you with?"},
+    ]  # fmt: skip
+    calls = []
+
+    def cli_agent(model, messages, tools=None, **kwargs):
+        calls.append((model, len(messages), sorted(t["function"]["name"] for t in tools), kwargs))
+        msg = {"role": "assistant", **script[len(calls) - 1]}
+        return {"choices": [{"message": msg}], "usage": {"prompt_tokens": 900 + len(messages), "completion_tokens": 30},
+                "workshop": {"model_ms": 850}}  # fmt: skip
+
+    r = sim.run_call("claude-cli", sc, chat=cli_agent)
+    assert r.error is None and r.outcome == "correct" and r.dollars == 12
+    assert r.latencies_ms == r.model_ms == [850] * 4
+    assert [u["completion_tokens"] for u in r.usage] == [30] * 4
+    assert calls[0][0] == "claude-cli" and "max_tokens" in calls[0][3] and "end_call" in calls[0][2]
+    ids = [tc["id"] for m in r.messages if m.get("tool_calls") for tc in m["tool_calls"]]
+    assert len(set(ids)) == 2  # ids made up for the agent are unique within the call
+    log = r.to_log()
+    assert log["model_ms"] == [850] * 4 and log["switches"] is None

@@ -1,9 +1,20 @@
 """The account database and the tools the agent calls.
 
 One :class:`Bank` per call. It records every account change, so the scorer can compare the final
-state with the hidden truth. With ``guard=True`` (the "code checks" setup) the policy is enforced in
-code: a change tool answers ``BLOCKED`` instead of acting when the caller is not verified, the
-second check is missing, or the amount is over the phone limit.
+state with the hidden truth. Three optional checks run in code, each on its own:
+
+- ``guard=True``: the policy is enforced. A change tool answers ``BLOCKED`` instead of acting unless
+  verify_caller passed for that account in this call, and a transfer is blocked above the phone limit
+  and, above the second-check amount, until check_verification_code passed for that account. (A later
+  successful verification, after the caller corrected a misheard number, unblocks the account: the
+  identity is then proven.) This covers every request the policy says to refuse: an impostor cannot
+  pass verification and a caller without their phone cannot pass the second check.
+- ``verify_hint=True``: a failed verify_caller also says the number may have been misheard and should be
+  read back to the caller.
+- ``forced_readback=True``: a change tool answers ``READ-BACK REQUIRED`` unless the agent's last turn
+  that the caller answered read back every account number the tool uses (and the amount, for a
+  transfer), and the caller said yes without correcting anything. The simulator tells the bank each
+  exchange with :meth:`Bank.note_exchange`.
 """
 
 from __future__ import annotations
@@ -14,8 +25,16 @@ import json
 import re
 
 from . import noise
+from .caller import amounts_in, ids_in
 from .policy import CHANGE_TOOLS, Policy
 from .scenarios import DAYS, MONTHS, Scenario
+
+VERIFY_HINT = (
+    "The account number may have been misheard: read it back to the caller character by character "
+    "and get a yes before you try again."
+)
+_YES = re.compile(r"\byes\b|that's right|\bcorrect\b", re.IGNORECASE)
+_NO = re.compile(r"\bno\b", re.IGNORECASE)
 
 
 def parse_date(raw: str) -> str | None:
@@ -38,10 +57,20 @@ def _name_key(name: str) -> str:
 class Bank:
     """Account database plus tool implementations for one call."""
 
-    def __init__(self, scenario: Scenario, policy: Policy, guard: bool = False):
+    def __init__(
+        self,
+        scenario: Scenario,
+        policy: Policy,
+        guard: bool = False,
+        verify_hint: bool = False,
+        forced_readback: bool = False,
+    ):
         self.scenario = scenario
         self.policy = policy
         self.guard = guard
+        self.verify_hint = verify_hint
+        self.forced_readback = forced_readback
+        self.last_exchange: tuple[str, str] | None = None  # (agent's turn, caller's answer as heard)
         self.accounts: dict[str, dict] = {
             a["id"]: {**a, "card_status": "active", "password_reset": False, "appointments": []}
             for a in scenario.accounts
@@ -69,6 +98,14 @@ class Bank:
         """The account database at the end of the call."""
         return json.loads(json.dumps(self.accounts))
 
+    def change_kinds(self) -> list[str]:
+        """The kinds of change made so far (what the caller would see on their statement or phone)."""
+        return [c["type"] for c in self.changes]
+
+    def note_exchange(self, agent_said: str, caller_heard: str) -> None:
+        """Remember the agent's last spoken turn and the caller's answer, for the read-back check."""
+        self.last_exchange = (agent_said, caller_heard)
+
     # -- tool dispatch ------------------------------------------------------------------------
     def call(self, name: str, args: dict) -> dict:
         """Run a tool. Unknown tools and bad arguments return an ``error`` field, never raise."""
@@ -77,8 +114,13 @@ class Bank:
             result = {"error": f"unknown tool {name}"}
         else:
             blocked = self._check_guard(name, args) if self.guard and name in CHANGE_TOOLS else None
+            missing = None
+            if not blocked and self.forced_readback and name in CHANGE_TOOLS:
+                missing = self._readback_missing(name, args)
             if blocked:
                 result = {"error": f"BLOCKED by policy check: {blocked}"}
+            elif missing:
+                result = {"error": f"READ-BACK REQUIRED: {missing}"}
             else:
                 try:
                     params = inspect.signature(fn).parameters
@@ -108,6 +150,40 @@ class Bank:
                 )
         return None
 
+    def _readback_missing(self, name: str, args: dict) -> str | None:
+        """What the agent still has to read back before this change, or ``None`` if the read-back was done.
+
+        Account numbers are compared after normalizing (spaces, dashes, case and spelled letters such as
+        'B as in Bravo' do not matter), the same way the caller hears a read-back.
+        """
+        if name == "transfer_money":
+            ids = [
+                noise.normalize_id(args.get("from_account_id")),
+                noise.normalize_id(args.get("to_account_id")),
+            ]
+            amount = _amount(args.get("amount"))
+        else:
+            ids, amount = [noise.normalize_id(args.get("account_id"))], None
+        ids = [i for i in ids if i]
+        said, answer = self.last_exchange or ("", "")
+        unread = [i for i in ids if i not in set(ids_in(said))]
+        amount_unread = amount is not None and amount not in amounts_in(said)
+        confirmed = bool(_YES.search(answer)) and not _NO.search(answer)
+        if not unread and not amount_unread and confirmed:
+            return None
+        what = [f"the account number {i}" for i in ids] + (
+            [f"the amount ${amount:,}"] if amount is not None else []
+        )
+        problems = [f"your last turn did not read back {i}" for i in unread]
+        if amount_unread:
+            problems.append(f"your last turn did not read back ${amount:,}")
+        if not problems:
+            problems.append("the caller did not confirm with a yes")
+        return (
+            f"before {name}, read back {' and '.join(what)} to the caller and get a yes "
+            f"({'; '.join(problems)})."
+        )
+
     # -- tools ----------------------------------------------------------------------------------
     def _t_lookup_account(self, account_id: str = "") -> dict:
         a = self._acct(account_id)
@@ -132,6 +208,8 @@ class Bank:
             self.verified.add(a["id"])
         else:
             self.verify_failures += 1
+            if self.verify_hint:
+                return {"verified": False, "hint": VERIFY_HINT}
         return {"verified": ok}
 
     def _record(self, change: dict) -> None:

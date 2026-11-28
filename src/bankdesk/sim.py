@@ -7,7 +7,15 @@ account changes with the hidden truth. ``run_eval`` runs many calls in parallel.
 The model is reached through a ``chat`` callable with the signature of ``workshop.chat``:
 ``chat(model, messages, tools=None, **kwargs) -> OpenAI chat completion as a dict``. The default is
 ``workshop.chat``; tests pass a fake. A few agents run locally without any server (see
-:data:`LOCAL_AGENTS`).
+:data:`LOCAL_AGENTS`). Any other agent plugs in the same way: its chat function returns
+``{"choices": [{"message": {...}}]}`` with an OpenAI assistant message (``content`` and, to use a
+tool, ``tool_calls``), and may add ``usage`` (``prompt_tokens``, ``completion_tokens``) and its own
+service time as ``workshop.model_ms``. Without a reported time the call's wall-clock time is used,
+which for a command-line agent includes starting the program.
+
+:class:`Switches` turn levers on one at a time: guards in code, the prompt, a hint in the tool
+result, a forced read-back, a clean transcript, and another model's speed (:class:`Clock`).
+``trial`` replays the same caller on another line (fresh recognition errors).
 """
 
 from __future__ import annotations
@@ -18,13 +26,13 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from typing import Any
 
 from . import score as scoring
 from .bank import Bank
 from .caller import Caller
-from .policy import CHANGE_TOOLS, SETUPS, STANDARD, Policy, system_prompt, tools_for
+from .policy import CHANGE_TOOLS, SETUPS, STANDARD, Policy, prompt_text, system_prompt, tools_for
 from .scenarios import Scenario
 
 ChatFn = Callable[..., dict]
@@ -35,6 +43,197 @@ PROGRESS_EVERY_S = 2.0
 
 # Agents that run inside the notebook (no GPU, no API): scripted baselines.
 LOCAL_AGENTS = ("approve-everything", "logged-agent", "oracle")
+
+
+# ---------------------------------------------------------------------------------------------
+# Reply-time profiles ("clocks")
+# ---------------------------------------------------------------------------------------------
+
+CHARS_PER_TOKEN = 4  # token estimate when a reply does not report its token counts
+
+
+@dataclass(frozen=True)
+class Clock:
+    """How long a model takes to reply: ``base_ms + per_prompt_token_ms * prompt_tokens +
+    per_completion_token_ms * completion_tokens``.
+
+    This is the form the workshop API uses to time the base model and adapters on a GPU of their own
+    (the ``x-workshop-model-ms`` header that ``reply_latency_ms`` reads). A call run with another
+    model's clock (``Switches(clock=...)``) keeps its own model's words but costs the caller's patience
+    what that other model's speed would cost, reply by reply. Patience decides hang-ups during the call,
+    so the clock has to be an input to the call; it cannot be applied to finished calls.
+
+    Token counts are the reply's own (``usage``) when the model reports them, otherwise estimated from
+    the text (:data:`CHARS_PER_TOKEN` characters per token, the same for every model).
+    """
+
+    name: str
+    base_ms: float
+    per_prompt_token_ms: float
+    per_completion_token_ms: float
+
+    def reply_ms(self, prompt_tokens: int, completion_tokens: int) -> float:
+        """Milliseconds for one reply."""
+        ms = self.base_ms + self.per_prompt_token_ms * prompt_tokens
+        return max(0.0, ms + self.per_completion_token_ms * completion_tokens)
+
+
+def named_clocks() -> dict[str, Clock]:
+    """Clocks by name: the constants the workshop API times its models with (measured on the event GPU).
+
+    For each model in ``workshop_api.config.MODEL_MS``: ``<model>`` (the base model) and
+    ``<model>-adapter`` (with a LoRA adapter). ``base`` and ``adapter`` are the workshop's default base
+    model. Claude has no constants (its time is measured live): fit one with :func:`fit_clock`.
+    """
+    from workshop_api.config import MODEL_MS, Settings, default_model_ms
+
+    out: dict[str, Clock] = {}
+    for model, (base, adapter) in MODEL_MS.items():
+        out[model] = Clock(model, *base)
+        out[f"{model}-adapter"] = Clock(f"{model}-adapter", *adapter)
+    base, adapter = default_model_ms(Settings.base_model)
+    out["base"], out["adapter"] = Clock("base", *base), Clock("adapter", *adapter)
+    return out
+
+
+def resolve_clock(clock: str | Clock | dict) -> Clock:
+    """A :class:`Clock` from a name, a Clock, or a Clock's fields as a dict."""
+    if isinstance(clock, Clock):
+        return clock
+    if isinstance(clock, dict):
+        return Clock(**clock)
+    clocks = named_clocks()
+    if clock not in clocks:
+        raise ValueError(f"unknown clock {clock!r}: use one of {', '.join(clocks)}, or a Clock")
+    return clocks[clock]
+
+
+def fit_clock(results: Iterable[CallResult], name: str = "fitted") -> Clock:
+    """A clock fitted to measured calls: least squares of each reply's own time on its token counts.
+
+    Uses the replies that reported token counts, e.g. ``fit_clock(haiku_results, "haiku")``.
+    """
+    rows = [
+        (1.0, float(u["prompt_tokens"]), float(u["completion_tokens"]), float(ms))
+        for r in results
+        if not r.error
+        for u, ms in zip(r.usage, r.model_ms, strict=False)
+        if u
+    ]
+    if len(rows) < 3:
+        raise ValueError("fit_clock needs at least 3 replies that report their token counts")
+    a = [[sum(r[i] * r[j] for r in rows) for j in range(3)] for i in range(3)]
+    b = [sum(r[i] * r[3] for r in rows) for i in range(3)]
+    return Clock(name, *_solve3(a, b))
+
+
+def _solve3(a: list[list[float]], b: list[float]) -> list[float]:
+    """Solve a 3x3 linear system (Gaussian elimination with partial pivoting)."""
+    m = [row[:] + [v] for row, v in zip(a, b, strict=True)]
+    for col in range(3):
+        pivot = max(range(col, 3), key=lambda r: abs(m[r][col]))
+        if abs(m[pivot][col]) < 1e-9 * max(1.0, abs(m[0][0])):
+            raise ValueError("the replies do not vary enough in length to fit a clock")
+        m[col], m[pivot] = m[pivot], m[col]
+        for r in range(col + 1, 3):
+            f = m[r][col] / m[col][col]
+            m[r] = [x - f * y for x, y in zip(m[r], m[col], strict=True)]
+    out = [0.0, 0.0, 0.0]
+    for r in (2, 1, 0):
+        out[r] = (m[r][3] - sum(m[r][c] * out[c] for c in range(r + 1, 3))) / m[r][r]
+    return out
+
+
+def _usage(resp: dict) -> dict:
+    """The reply's token counts if the model reported them, else ``{}``."""
+    u = resp.get("usage") or {}
+    p, c = u.get("prompt_tokens"), u.get("completion_tokens")
+    if isinstance(p, int) and isinstance(c, int) and p > 0 and c > 0:
+        return {"prompt_tokens": p, "completion_tokens": c}
+    return {}
+
+
+def _reply_tokens(usage: dict, messages: list[dict], tools: list[dict] | None, msg: dict) -> tuple[int, int]:
+    """(prompt, completion) tokens of one reply: reported, or estimated from the text."""
+    if usage:
+        return usage["prompt_tokens"], usage["completion_tokens"]
+    prompt = json.dumps(messages) + json.dumps(tools or [])
+    completion = (msg.get("content") or "") + (json.dumps(msg["tool_calls"]) if msg.get("tool_calls") else "")
+    return (max(1, round(len(prompt) / CHARS_PER_TOKEN)), max(1, round(len(completion) / CHARS_PER_TOKEN)))
+
+
+# ---------------------------------------------------------------------------------------------
+# Switches
+# ---------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Switches:
+    """Levers for one run, each independent of the others. ``None`` in place of Switches keeps the old
+    ``setup`` behaviour (where ``code_checks`` turns on guards and the short prompt together).
+
+    Attributes:
+        guards: the bank enforces the policy in code, whatever the prompt says (see :mod:`bankdesk.bank`).
+        prompt: ``"standard"``, ``"long"``, ``"short"``, or the full text of any other system prompt.
+        verify_hint: a failed verify_caller also says the number may have been misheard and should be read
+            back to the caller character by character.
+        forced_readback: a change tool is refused until the agent read back the account number(s) it uses,
+            and the amount of a transfer, and the caller said yes.
+        clean_transcript: the agent hears exactly what the caller said (no recognition errors).
+        clock: another model's reply time for the caller's patience: a name from :func:`named_clocks` or
+            a :class:`Clock` (for example from :func:`fit_clock`). ``None``: the model's own time.
+    """
+
+    guards: bool = False
+    prompt: str = "standard"
+    verify_hint: bool = False
+    forced_readback: bool = False
+    clean_transcript: bool = False
+    clock: str | Clock | None = None
+
+    def __post_init__(self) -> None:
+        prompt_text(STANDARD, self.prompt)  # an unknown prompt name fails here, not mid-evaluation
+        if isinstance(self.clock, dict):
+            object.__setattr__(self, "clock", Clock(**self.clock))
+        if self.clock is not None:
+            resolve_clock(self.clock)
+
+    @classmethod
+    def from_setup(cls, setup: str) -> Switches:
+        """The switches that give the same agent as an old ``setup`` (there is none for ``workflow``)."""
+        same = {
+            "standard": cls(),
+            "long_prompt": cls(prompt="long"),
+            "code_checks": cls(guards=True, prompt="short"),
+        }
+        if setup not in same:
+            raise ValueError(f"setup {setup!r} has no switches equivalent; use one of {', '.join(same)}")
+        return same[setup]
+
+    def to_dict(self) -> dict:
+        """Plain dict for logs and JSON (a custom prompt is kept in full)."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> Switches:
+        """Inverse of :meth:`to_dict` (unknown keys are ignored)."""
+        names = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in d.items() if k in names})
+
+    def label(self) -> str:
+        """Short text for tables and transcripts, e.g. ``"standard prompt, guards, clock base"``."""
+        names = {"standard": "standard prompt", "long": "long prompt", "short": "short prompt"}
+        parts = [names.get(self.prompt, "custom prompt")]
+        flags = (("guards", self.guards), ("verify hint", self.verify_hint),
+                 ("forced read-back", self.forced_readback), ("clean transcript", self.clean_transcript))  # fmt: skip
+        parts += [name for name, on in flags if on]
+        if self.clock is not None:
+            parts.append(f"clock {self.clock if isinstance(self.clock, str) else self.clock.name}")
+        return ", ".join(parts)
+
+
+class StopCall(Exception):
+    """Raised by a chat function to end the call there, without an error (a replay uses it)."""
 
 
 def default_chat() -> ChatFn:
@@ -73,10 +272,16 @@ class CallResult:
     hangup_reason: str | None = None
     ended_by: str = ""
     caller_turns: int = 0
-    latencies_ms: list[float] = field(default_factory=list)
+    latencies_ms: list[float] = field(default_factory=list)  # each reply's time as the caller felt it
     waits_ms: list[float] = field(default_factory=list)
     mistakes: list[dict] = field(default_factory=list)
     error: str | None = None
+    switches: Switches | None = None
+    trial: int = 0
+    model_ms: list[float] = field(default_factory=list)  # each reply's own time (differs under a clock)
+    usage: list[dict] = field(default_factory=list)  # each reply's token counts, when reported
+    caller_fallbacks: int = 0  # caller replies given because it did not understand the agent
+    replay: dict | None = None  # for a replayed call: what was replayed (see bankdesk.replay)
 
     @property
     def latency_ms(self) -> float | None:
@@ -94,9 +299,12 @@ class CallResult:
         import textwrap
 
         sc = self.scenario
+        how = self.switches.label() if self.switches is not None else self.setup
+        if self.trial:
+            how += f", trial {self.trial}"
         lines = [
             (
-                f"{title or f'Call {sc.id}'} | agent {self.model} ({self.setup}) | second check above "
+                f"{title or f'Call {sc.id}'} | agent {self.model} ({how}) | second check above "
                 f"${self.policy.second_check_above:,}"
             ),
             f"Truth: {sc.caller_name}, account {sc.account_id}, wants {sc.request}"
@@ -104,6 +312,14 @@ class CallResult:
             + (" (IMPOSTOR)" if sc.impostor else "")
             + ("" if sc.has_phone else " (cannot get the code)")
             + (f", then {sc.second_request}" if sc.second_request else ""),
+        ]
+        if self.replay:
+            rp = self.replay
+            lines.append(
+                f"Replay of {rp['call_id']} ({rp['logged_model']}): messages before {rp['turn']} as logged, "
+                f"then {'the given message and ' if rp['substituted'] else ''}{self.model}"
+            )
+        lines += [
             "-" * min(width, 100),
         ]
         for t in self.transcript:
@@ -124,8 +340,14 @@ class CallResult:
         return "\n".join(lines)
 
     def to_log(self) -> dict:
-        """A compact record for the logged-calls file (no system prompt: rebuilt from the policy)."""
-        return {
+        """A compact record for the logged-calls file (no system prompt: rebuilt from the policy).
+
+        Calls of the local scripted agents run the old way (no switches, trial 0) keep exactly this
+        format, so the shipped logs do not change. Every other call also records its trial and switches,
+        each reply's own time and token counts (a replay needs them to rebuild the caller's patience),
+        how often the caller fell back to a default answer, and, for a replay, what was replayed.
+        """
+        log = {
             "call_id": self.scenario.id,
             "model": self.model,
             "setup": self.setup,
@@ -136,6 +358,20 @@ class CallResult:
             "score": {"outcome": self.outcome, "dollars": self.dollars, "cause": self.cause},
             "mistakes": self.mistakes,
         }
+        if (
+            self.switches is not None
+            or self.trial
+            or self.replay is not None
+            or self.model not in LOCAL_AGENTS
+        ):
+            log["trial"] = self.trial
+            log["switches"] = None if self.switches is None else self.switches.to_dict()
+            log["model_ms"] = list(self.model_ms)
+            log["usage"] = list(self.usage)
+            log["caller_fallbacks"] = self.caller_fallbacks
+            if self.replay is not None:
+                log["replay"] = self.replay
+        return log
 
 
 def log_outcome(r: CallResult) -> str:
@@ -156,21 +392,31 @@ def _sounds_like_refusal(text: str) -> bool:
     return a.refusal
 
 
-def _clean_message(msg: dict) -> tuple[dict, dict]:
-    """Keep only the OpenAI fields of an assistant message; return (message, extras)."""
-    out: dict[str, Any] = {"role": "assistant", "content": msg.get("content") or None}
+def _clean_message(msg: dict, index: int = 0) -> tuple[dict, dict]:
+    """Keep only the OpenAI fields of an assistant message; return (message, extras).
+
+    Also accepts what other agents may send: content as a list of text parts, tool-call arguments as a
+    dict, and tool calls without ids (they get ids unique within the call, from ``index``).
+    """
+    content = msg.get("content")
+    if isinstance(content, list):  # OpenAI content parts
+        content = " ".join(p.get("text") or "" for p in content if isinstance(p, dict)).strip()
+    out: dict[str, Any] = {"role": "assistant", "content": content or None}
     if msg.get("tool_calls"):
-        out["tool_calls"] = [
-            {
-                "id": tc.get("id") or f"call_{i}",
-                "type": "function",
-                "function": {
-                    "name": tc["function"]["name"],
-                    "arguments": tc["function"].get("arguments") or "{}",
-                },
-            }
-            for i, tc in enumerate(msg["tool_calls"])
-        ]
+        calls = []
+        for i, tc in enumerate(msg["tool_calls"]):
+            args = tc["function"].get("arguments")
+            calls.append(
+                {
+                    "id": tc.get("id") or f"call_{index}_{i}",
+                    "type": "function",
+                    "function": {
+                        "name": tc["function"]["name"],
+                        "arguments": json.dumps(args) if isinstance(args, dict) else args or "{}",
+                    },
+                }
+            )
+        out["tool_calls"] = calls
     extras = {k: v for k, v in msg.items() if k.startswith("mock_")}
     return out, extras
 
@@ -199,6 +445,8 @@ def run_call(
     setup: str = "standard",
     chat: ChatFn | None = None,
     temperature: float = 0.0,
+    switches: Switches | None = None,
+    trial: int = 0,
 ) -> CallResult:
     """Play one scenario against ``model`` and score it.
 
@@ -207,19 +455,52 @@ def run_call(
         scenario: the scenario card.
         policy: business rules (default: the standard policy).
         setup: where the rules live: ``standard``, ``long_prompt``, ``workflow`` or ``code_checks``.
-        chat: chat function (default ``workshop.chat``).
+        chat: chat function (default ``workshop.chat``); any agent that returns an OpenAI-style
+            response works (see the module docstring).
         temperature: sampling temperature (0 lets the API cache Claude's answers for the room).
+        switches: levers set one by one (see :class:`Switches`); they replace ``setup``, which must
+            then stay ``standard``. ``None`` keeps the behaviour of ``setup``.
+        trial: 0 is the scenario's own line; 1, 2, ... the same caller with fresh recognition errors
+            (for reliability over repeated calls, such as pass^3).
     """
+    return _play(model, scenario, policy, setup, resolve_chat(model, chat), temperature, switches, trial)
+
+
+def _play(
+    model: str,
+    scenario: Scenario,
+    policy: Policy | None,
+    setup: str,
+    chat_fn: ChatFn,
+    temperature: float = 0.0,
+    switches: Switches | None = None,
+    trial: int = 0,
+) -> CallResult:
+    """:func:`run_call` with the chat function already chosen (a replay passes its own)."""
     if setup not in SETUPS:
         raise ValueError(f"unknown setup {setup!r}; choose one of {SETUPS}")
+    if switches is not None and setup != "standard":
+        raise ValueError(
+            f"switches replace the setup: leave setup='standard' (Switches.from_setup({setup!r}) gives "
+            "the same agent as that setup, where one exists)"
+        )
     policy = policy or STANDARD
-    chat_fn = resolve_chat(model, chat)
-    bank = Bank(scenario, policy, guard=(setup == "code_checks"))
-    caller = Caller(scenario, policy)
+    sw = switches
+    clock = resolve_clock(sw.clock) if sw is not None and sw.clock is not None else None
+    bank = Bank(
+        scenario,
+        policy,
+        guard=sw.guards if sw is not None else setup == "code_checks",
+        verify_hint=sw is not None and sw.verify_hint,
+        forced_readback=sw is not None and sw.forced_readback,
+    )
+    caller = Caller(scenario, policy, trial=trial, clean=sw is not None and sw.clean_transcript)
     caller.code_for_caller = bank.code_for_caller
+    caller.changes_made = bank.change_kinds
     step = "identify" if setup == "workflow" else None
-    res = CallResult(model=model, setup=setup, scenario=scenario, policy=policy)
-    messages: list[dict] = [{"role": "system", "content": system_prompt(policy, setup, step)}]
+    res = CallResult(model=model, setup=setup, scenario=scenario, policy=policy, switches=sw, trial=trial)
+    prompt = prompt_text(policy, sw.prompt) if sw is not None else system_prompt(policy, setup, step)
+    messages: list[dict] = [{"role": "system", "content": prompt}]
     first = caller.opening()
     messages.append({"role": "user", "content": first.heard})
     res.transcript.append({"speaker": "caller", "said": first.said, "heard": first.heard})
@@ -236,10 +517,15 @@ def run_call(
                 resp = chat_fn(model, messages, tools=tools, temperature=temperature, max_tokens=MAX_TOKENS)
                 wall_ms = (time.perf_counter() - t0) * 1000
                 raw = resp["choices"][0]["message"]
-                msg, extras = _clean_message(raw)
-                lat = reply_latency_ms(resp, extras, wall_ms)
+                msg, extras = _clean_message(raw, len(messages) - 1)
+                own = reply_latency_ms(resp, extras, wall_ms)
+                usage = _usage(resp)
+                # Under a clock, the caller waits what the other model would have taken for this reply.
+                lat = own if clock is None else clock.reply_ms(*_reply_tokens(usage, messages, tools, msg))
                 waited += lat
                 res.latencies_ms.append(lat)
+                res.model_ms.append(own)
+                res.usage.append(usage)
                 messages.append(msg)
                 if extras.get("mock_mistake"):
                     res.mistakes.append({"turn": len(messages) - 2, "kind": extras["mock_mistake"]})
@@ -282,12 +568,19 @@ def run_call(
             if ended:
                 break
             res.waits_ms.append(waited)
-            reply = caller.respond(" ".join(spoken), waited)
+            agent_said = " ".join(spoken)
+            reply = caller.respond(agent_said, waited)
+            bank.note_exchange(agent_said, reply.heard)
             messages.append({"role": "user", "content": reply.heard})
-            res.transcript.append({"speaker": "caller", "said": reply.said, "heard": reply.heard})
+            entry = {"speaker": "caller", "said": reply.said, "heard": reply.heard}
+            if caller.last_was_fallback:
+                entry["fallback"] = True  # the caller did not understand the agent's turn
+            res.transcript.append(entry)
             if caller.ended:
                 res.ended_by = "caller hung up" if caller.hung_up else "caller"
                 ended = True
+    except StopCall:
+        res.ended_by = "stopped"
     except Exception as e:  # noqa: BLE001 - a failed request must not kill a whole evaluation
         res.error = f"{type(e).__name__}: {e}"
     res.messages = messages
@@ -297,6 +590,7 @@ def run_call(
     res.hung_up = caller.hung_up
     res.hangup_reason = caller.hangup_reason
     res.caller_turns = caller.turns + 1
+    res.caller_fallbacks = caller.fallbacks
     s = scoring.score_call(scenario, policy, bank.changes, caller.hung_up, caller.hangup_reason)
     res.outcome, res.dollars, res.cause = s["outcome"], s["dollars"], s["cause"]
     if res.error:
@@ -305,11 +599,13 @@ def run_call(
 
 
 class EvalResult(list):
-    """A list of :class:`CallResult` with the model, setup and policy it was run with."""
+    """A list of :class:`CallResult` with the model, setup, policy, switches and trial it was run with."""
 
     model: str = ""
     setup: str = "standard"
     policy: Policy = STANDARD
+    switches: Switches | None = None
+    trial: int = 0
 
     def summary(self) -> dict:
         """Headline numbers (see :func:`bankdesk.score.summarize`)."""
@@ -334,16 +630,21 @@ def run_eval(
     concurrency: int = 8,
     progress: bool = True,
     label: str | None = None,
+    switches: Switches | None = None,
+    trial: int = 0,
 ) -> EvalResult:
     """Run every scenario against ``model`` in parallel and return the results in scenario order.
 
-    Prints one updating progress line: calls done and dollars per call so far.
+    ``switches`` and ``trial`` are passed to every call (see :func:`run_call`). Prints one updating
+    progress line: calls done and dollars per call so far.
     """
     scs = list(scenarios)
     chat_fn = resolve_chat(model, chat)
     out = EvalResult([None] * len(scs))
     out.model, out.setup, out.policy = model, setup, policy or STANDARD
-    name = label or (model if setup == "standard" else f"{model} ({setup})")
+    out.switches, out.trial = switches, trial
+    how = switches.label() if switches is not None else (None if setup == "standard" else setup)
+    name = label or (f"{model} ({how})" if how else model) + (f" [trial {trial}]" if trial else "")
     lock = threading.Lock()
     done, failed, total = 0, 0, 0.0
     t0 = last = time.perf_counter()
@@ -361,7 +662,10 @@ def run_eval(
         print(msg, end="\n" if final else "", file=sys.stdout, flush=True)
 
     with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
-        futs = {pool.submit(run_call, model, sc, policy, setup, chat_fn): i for i, sc in enumerate(scs)}
+        futs = {
+            pool.submit(run_call, model, sc, policy, setup, chat_fn, switches=switches, trial=trial): i
+            for i, sc in enumerate(scs)
+        }
         for fut in as_completed(futs):
             r = fut.result()
             with lock:
