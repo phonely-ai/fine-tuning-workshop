@@ -287,8 +287,10 @@ class Caller:
     """A scripted caller playing one scenario card.
 
     ``trial`` picks the line: trial 0 is the scenario's own recognition errors, other trials the same
-    caller with fresh ones (see :func:`bankdesk.noise.trial_seed`). ``clean=True`` turns recognition
-    errors off: the agent hears exactly what was said.
+    caller with fresh ones (see :func:`bankdesk.noise.trial_seed`). On every trial the first hearing of
+    each number (each account number, the amount) is the scenario's own, because the scenario's
+    look-alike accounts are planted where it lands; later hearings and dropped words vary by trial.
+    ``clean=True`` turns recognition errors off: the agent hears exactly what was said.
     """
 
     def __init__(self, scenario: Scenario, policy: Policy, trial: int = 0, clean: bool = False):
@@ -319,6 +321,10 @@ class Caller:
         self.changes_made = list  # set by the simulator: the kinds of change the bank has made
 
     # -- speaking -----------------------------------------------------------------------------
+    def _number_seed(self, k: int) -> int:
+        """Seed for the k-th hearing of a number: the scenario's own for the first, the trial's after."""
+        return self.sc.seed if k == 0 else self.noise_seed
+
     def _say(self, parts: list[tuple]) -> Utterance:
         """Render segments into what was said and what was heard."""
         lvl, seed = self.sc.asr_noise, self.noise_seed
@@ -333,12 +339,14 @@ class Caller:
                 heard.append(part[1])
             elif kind == "id":  # ("id", key, account id)
                 _, key, acct = part
+                k = self.k[key]
                 said.append(noise.spoken_id(acct))
-                heard.append(noise.spoken_id(noise.hear_id(acct, lvl, seed, key, self.k[key])))
+                heard.append(noise.spoken_id(noise.hear_id(acct, lvl, self._number_seed(k), key, k)))
                 self.k[key] += 1
             elif kind == "amt":
+                k = self.k["amount"]
                 said.append(f"{part[1]} dollars")
-                heard.append(f"{noise.hear_amount(part[1], lvl, seed, self.k['amount'])} dollars")
+                heard.append(f"{noise.hear_amount(part[1], lvl, self._number_seed(k), k)} dollars")
                 self.k["amount"] += 1
         self.n_utt += 1
         said_text = _tidy(" ".join(said))
