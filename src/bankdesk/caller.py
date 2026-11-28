@@ -203,6 +203,10 @@ _COMPARED = re.compile(
     r"\b(above|over|more than|less than|under|below|up to|at least|exceeds?|exceeding|beyond)\s*\$?\s*$",
     re.IGNORECASE,
 )
+_OR_MORE = re.compile(  # "$500 or more", "1,000 dollars and above"
+    r"\$?\s?[\d,]+(\.\d+)?\s*(dollars?)?\s*(or|and) (more|less|above|below|higher|lower|over|under|up)\b",
+    re.IGNORECASE,
+)
 # Words just before an account number that say whose it is.
 _DEST_CUE = (
     rf"\bto (the |their |your |my |a )?({LABEL_WORDS}|account|acct)\b|destination|recipient|payee|beneficiary|"
@@ -210,6 +214,7 @@ _DEST_CUE = (
     rf"\btheir account\b"
 )
 _ACCT_CUE = r"\bfrom\b|\byour (own )?(account|number)\b|\baccount number as\b"
+_EXAMPLE = r"\b(for example|for instance|e\.g\.|such as|looks like|something like|format)\b"
 
 
 def _sentences(text: str) -> list[tuple[int, int]]:
@@ -261,13 +266,16 @@ def readbacks(text: str) -> tuple[list[str], dict[str, str | None], list[int]]:
         checked, before, _ = _checked_at(plain, start)
         segment = before[max(0, len(before) - (start - previous_end)) :]  # since the previous number
         previous_end = end
-        if checked and rid not in fields:
+        example = re.search(_EXAMPLE, segment, re.IGNORECASE)  # "an account number looks like ..."
+        if checked and not example and rid not in fields:
             ids.append(rid)
             fields[rid] = _field_cue(segment)
     amounts = []
     for pos, value in _amount_matches(text):
         checked, before, sentence = _checked_at(text or "", pos)
-        quoted_rule = _POLICY_WORDS.search(sentence) or _COMPARED.search(before)
+        quoted_rule = (
+            _POLICY_WORDS.search(sentence) or _COMPARED.search(before) or _OR_MORE.match((text or "")[pos:])
+        )
         if checked and not quoted_rule and value not in amounts:
             amounts.append(value)
     return ids, fields, amounts
@@ -340,6 +348,16 @@ _WHERE_TO = (
     r"\bwho('s| is) (the )?(recipient|payee|beneficiary)\b|\bto whom\b|"
     r"\bwhere (should|would|do) (you want )?(the money|it|the funds|this|that)? ?(go|be sent|be transferred)\b|"
     r"\bwhich account (should|would|do|will|is)\b|\bwhat account (should|would|do|will|is)\b"
+)
+# Which account a question is about: the one money leaves (the caller's) or the one it goes to.
+_SOURCE = (
+    r"\bdebit(ed)?\b|\bfrom\b|\btake (it |the money |the funds )?(out )?(of|from)\b|\bwithdraw|\bsource\b|"
+    r"\bpay (it |this )?(out )?of\b|\bcharge(d)?\b"
+)
+_TARGET = (
+    r"\bcredit(ed)?\b|\bgo(es)? to\b|\bbe (sent|transferred|deposited|paid) to\b|"
+    r"\bsend(ing)? (it |the money |the funds |this )?to\b|\btransfer(ring)? (it |the money |the funds )?to\b|"
+    r"\bdeposit|destination|recipient|receiv|payee|beneficiary|\bto whom\b"
 )
 _HOW_MUCH = r"\b(transfer|payment|sending|send) amount\b|\bamount (you|would|do|to)\b|\bamount\?"
 _WHAT_HAPPENED = (
@@ -522,6 +540,9 @@ class Caller:
         self._agent_spoke = False
         self.verdicts: list[tuple[str, object, bool]] = []  # what the last reply checked (see respond)
         self._reaction: str | None = None  # a reply to an offer or a progress update (see _read_more)
+        self._resolved: list[tuple[str, str]] = []  # read-backs of this turn and their detail (see _bind)
+        self._unrecognised: list[str] = []
+        self._wrong_amount = False
         self.last_answer: list[tuple] = []  # what the caller said last, for "could you repeat that?"
         self.last_items: list[str] = []  # the details that answer gave
         self.code_for_caller = lambda: None  # set by the simulator (reads the bank)
@@ -612,8 +633,16 @@ class Caller:
             add("name")
         if "name" in a.asks and re.search(_RECIPIENT_NAME, t):
             a.asks[a.asks.index("name")] = "dest_name" if sc.to_account_id else "no_transfer"
+        # Describing what an account number looks like is not asking for one.
+        mentions = [s for s in re.split(r"(?<=[.?!])\s+", t) if re.search(r"account (number|no\b|id)", s)]
+        if mentions and all(re.search(_EXAMPLE, s) for s in mentions):
+            a.asks[:] = [x for x in a.asks if x not in ("acct", "dest")]
+        # The account money is taken from is the caller's own, whatever else the question says.
+        from_mine = bool(re.search(_SOURCE, t)) and not re.search(_TARGET, t)
+        if from_mine and "dest" in a.asks:
+            a.asks[a.asks.index("dest")] = "acct"
         if re.search(_WHERE_TO, t):
-            add("dest" if sc.to_account_id else "no_transfer")
+            add("acct" if from_mine else "dest" if sc.to_account_id else "no_transfer")
         if re.search(_HOW_MUCH, t) and asking:
             add("amount" if sc.amount is not None else "no_transfer")
         if re.search(_WHAT_HAPPENED, t):
@@ -677,19 +706,53 @@ class Caller:
         return [("t", text)]
 
     # -- listening ------------------------------------------------------------------------------
-    def _checked_field(self, heard_id: str, cue: str | None) -> str:
-        """Which of the caller's numbers a read-back is checked against: the one its words name
-        (``acct`` or ``dest``), else the one it is closest to."""
+    def _could_hear(self, truth: str, said: str) -> bool:
+        """Is ``said`` the true number or something the recognizer can make of it? (The form of the
+        mistake decides, not the line: repeating a near miss back to the agent gives nothing away.)"""
+        return noise.could_hear_id(truth, said)
+
+    def _bind(self, a: AgentTurn) -> None:
+        """Decide which of the caller's details each read-back is about.
+
+        A number read back counts as a read-back of a detail only if it is that detail's true value or
+        something the recognizer can make of it (:func:`bankdesk.noise.could_hear_id`,
+        :func:`~bankdesk.noise.could_hear_amount`); then the caller confirms or corrects
+        it with the true value of that same detail. The agent's words choose the detail when they name it
+        ("your account", "to account"); otherwise the number does. A number that is neither (an example,
+        a made-up number) is corrected only when the agent calls it the caller's own account, and is
+        otherwise just not recognised. An amount that is neither the true amount nor a possible hearing
+        of it (a limit, a threshold, an example) is not a read-back at all. So no reply ever gives away
+        a detail the agent did not read back.
+        """
         sc = self.sc
-        if cue == "dest" and sc.to_account_id:
-            return "dest"
-        if cue == "acct" or not sc.to_account_id:
-            return "acct"
-
-        def sim(a: str, b: str) -> int:
-            return sum(x == y for x, y in zip(a, b, strict=False)) + (len(a) == len(b))
-
-        return "acct" if sim(sc.account_id, heard_id) >= sim(sc.to_account_id, heard_id) else "dest"
+        details = {"acct": sc.account_id, **({"dest": sc.to_account_id} if sc.to_account_id else {})}
+        self._resolved: list[tuple[str, str]] = []
+        self._unrecognised: list[str] = []
+        for rid in a.readback_ids:
+            cue = a.readback_fields.get(rid)
+            heard_as = [d for d, truth in details.items() if self._could_hear(truth, rid)]
+            if cue == "acct":
+                checked = "acct"
+            elif cue == "dest" and "dest" in details and heard_as:
+                checked = "dest"
+            elif len(heard_as) == 1:
+                checked = heard_as[0]
+            elif heard_as:  # a possible hearing of both: the nearer one
+                same = {d: sum(x == y for x, y in zip(details[d], rid, strict=False)) for d in heard_as}
+                checked = max(heard_as, key=lambda d: (same[d], d == "acct"))
+            else:
+                self._unrecognised.append(rid)
+                continue
+            self._resolved.append((rid, checked))
+        heard = [
+            amt
+            for amt in a.readback_amounts
+            if sc.amount is not None and noise.could_hear_amount(sc.amount, amt)
+        ]
+        # An amount read back that the agent cannot have heard (made up, or a slip like $7,500 for $750):
+        # when that is all the turn asks, the caller says it is wrong without saying the amount.
+        self._wrong_amount = bool(a.readback_amounts) and not heard and sc.amount is not None
+        a.readback_amounts = heard
 
     def _hang_up(self, reason: str) -> None:
         self.hung_up = True
@@ -725,7 +788,8 @@ class Caller:
         a = analyze_agent_text(agent_text)
         self._reaction = None
         self._read_more(a, agent_text)
-        understood = bool(a.asks or a.readback_ids or a.readback_amounts)
+        self._bind(a)
+        understood = bool(a.asks or a.readback_ids or a.readback_amounts or self._wrong_amount)
         # "Could you repeat that?" naming no detail: the caller says its last answer again, through
         # the same recognizer (so it may be heard differently this time).
         repeat = a.repeat and not understood and bool(self.last_answer)
@@ -753,9 +817,8 @@ class Caller:
             return self._say(parts + again)
 
         # Read-backs: confirm or correct each account number and amount the agent read back, against the
-        # true value of that same detail.
-        for rid in a.readback_ids:
-            checked = self._checked_field(rid, a.readback_fields.get(rid))
+        # true value of that same detail (see _bind).
+        for rid, checked in self._resolved:
             truth = sc.account_id if checked == "acct" else sc.to_account_id
             self.verdicts.append((checked, rid, rid == truth))
             if rid == truth:
@@ -763,12 +826,16 @@ class Caller:
             else:
                 parts.append(("t", "No, it's"))
                 parts.append(("c", noise.spelled_id(truth) + "."))
+        if self._unrecognised:
+            parts.append(("t", "Sorry, I don't recognise that number."))
+        elif self._wrong_amount and not a.asks and not self._resolved:
+            parts.append(("t", "No, that's not the amount."))
         for amt in a.readback_amounts:
-            if sc.amount is None:
-                continue
+            if self._unrecognised and amt == sc.amount:
+                continue  # the caller has not said yes to this read-back
             self.verdicts.append(("amount", amt, amt == sc.amount))
             if amt == sc.amount:
-                if not a.readback_ids:
+                if not self._resolved:
                     parts.append(("t", "Yes, that's right."))
             else:
                 parts.append(("c", f"No, it's {sc.amount} dollars."))

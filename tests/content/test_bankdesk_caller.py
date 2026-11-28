@@ -54,7 +54,7 @@ WRONG_ACCOUNT = [
     "Is that Mike November three six six two?",
     "is it mn3662?",
     "Is that N N 3 6 6?",  # a dropped digit
-    "So the account is N N three six six five, correct?",
+    "So the account is M N three six six two, correct?",
 ]
 
 
@@ -68,7 +68,8 @@ def test_a_right_account_read_back_is_confirmed_in_any_wording(text):
 
 @pytest.mark.parametrize("text", WRONG_ACCOUNT)
 def test_a_wrong_account_read_back_is_corrected_in_any_wording(text):
-    said = caller().respond(text, 0).said
+    """On a noisy line, where each of these is something the recognizer could have given the agent."""
+    said = caller(card(asr_noise=0.6)).respond(text, 0).said
     assert said == "No, it's N as in November, N as in November, 3 6 6 2."
 
 
@@ -82,12 +83,12 @@ def test_a_wrong_account_read_back_is_corrected_in_any_wording(text):
         ("So the amount is 750, correct?", "Yes, that's right."),
         ("So that's seventy-five dollars to B T 4 4 2 1?", "Yes, that's right. No, it's 750 dollars."),
         ("Is the amount $75?", "No, it's 750 dollars."),
-        ("Is that $7,500?", "No, it's 750 dollars."),
+        ("Is that $7,500?", "No, that's not the amount."),  # cannot have been heard: the amount is not said
         ("So that's 750 dollars to B D 4 4 2 1?", "No, it's B as in Bravo, T as in Tango, 4 4 2 1."),
     ],
 )
 def test_amount_and_destination_read_backs_are_checked_against_the_truth(text, said):
-    assert caller().respond(text, 0).said == said
+    assert caller(card(asr_noise=0.6)).respond(text, 0).said == said
 
 
 def test_only_a_read_back_of_the_amount_gets_a_correction_and_rules_are_not_read_backs():
@@ -112,18 +113,53 @@ def test_only_a_read_back_of_the_amount_gets_a_correction_and_rules_are_not_read
 
 
 def test_a_correction_gives_the_detail_that_was_read_back():
-    """A destination read back wrong is corrected with the destination, even when the wrong number is
-    closer to the caller's own account."""
-    c = caller()  # NN3662, sending to BT4421
-    assert c.respond("So that's $750 to account N N 3 6 6 1, correct?", 0).said == (
+    """A read-back is checked against the detail it is about: the one its words name, else the one the
+    number could be a hearing of. A number that is neither is corrected only when it is called the
+    caller's own account; otherwise the caller just does not recognise it, and gives nothing away."""
+    noisy = card(asr_noise=0.6)  # NN3662, sending to BT4421
+    assert caller(noisy).respond("So that's $750 to account B D 4 4 2 1, correct?", 0).said == (
         "No, it's B as in Bravo, T as in Tango, 4 4 2 1."
+    )
+    assert caller(noisy).respond("Is that N M 3 6 6 2?", 0).said == (
+        "No, it's N as in November, N as in November, 3 6 6 2."
     )
     assert caller().respond(
         "Sending seven hundred fifty dollars to bravo tango four four two one, right?", 0
     ).said == ("Yes, that's right.")
+    assert caller().respond("So that's $750 to account N N 3 6 6 1, correct?", 0).said == (
+        "Sorry, I don't recognise that number."
+    )
     assert caller().respond("Is your account N N 3 6 6 1?", 0).said == (
         "No, it's N as in November, N as in November, 3 6 6 2."
     )
+
+
+def test_only_the_true_or_heard_value_of_a_number_is_a_read_back():
+    """dev-lookalike-02 (heard $40 for $400): a threshold, a limit or an example is never corrected, so
+    the caller cannot give the amount or an account away by accident."""
+    sc = next(s for s in scenarios.lookalike_dev_set() if s.id == "dev-lookalike-02")
+    for text in (
+        "For transfers of $500 or more we need a code. Could you confirm your name?",
+        "Transfers of $1,000 and above need a code. Could you confirm your name?",
+        "For example, an account number looks like B N 4 8 2 1. Could you confirm your name?",
+    ):
+        c = caller(sc)
+        assert c.respond(text, 0).said == f"My name is {sc.caller_name}." and c.verdicts == [], text
+    c = caller(sc)
+    assert "No, it's 400 dollars." in c.respond("Is the amount $40, correct?", 0).said  # the heard value
+    assert c.verdicts == [("amount", 40, False)]
+
+
+def test_the_account_money_comes_from_is_the_callers_own():
+    sc = card()
+    assert caller(sc).respond("Which account should I debit?", 0).said == "My account number is N N 3 6 6 2."
+    assert caller(sc).respond("Which account number should I take the money from?", 0).said == (
+        "My account number is N N 3 6 6 2."
+    )
+    assert caller(sc).respond("Which account should the money go to?", 0).said == (
+        "The account number for my sister is B T 4 4 2 1."
+    )
+    assert caller(sc).respond("Who am I speaking with?", 0).said == "My name is Ada Park."
 
 
 def test_the_scripts_own_formats_are_read_as_before():

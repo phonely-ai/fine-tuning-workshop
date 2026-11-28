@@ -157,26 +157,28 @@ class Bank:
         return None
 
     def _readback_missing(self, name: str, args: dict) -> str | None:
-        """What the caller has not yet confirmed among the details this change uses, or ``None``."""
+        """What the caller has not yet confirmed among the details this change uses, or ``None``.
+
+        Each value must have been confirmed in its own role: a transfer's from-account as the caller's
+        account, its to-account as the destination, its amount as the amount; any other change's account
+        as the caller's account. Confirming both accounts does not allow the transfer the other way round.
+        """
         if name == "transfer_money":
-            ids = [
-                noise.normalize_id(args.get("from_account_id")),
-                noise.normalize_id(args.get("to_account_id")),
+            need = [
+                ("acct", noise.normalize_id(args.get("from_account_id")), "the caller's account {}"),
+                ("dest", noise.normalize_id(args.get("to_account_id")), "the destination {}"),
+                ("amount", _amount(args.get("amount")), "the amount ${:,}"),
             ]
-            amount = _amount(args.get("amount"))
         else:
-            ids, amount = [noise.normalize_id(args.get("account_id"))], None
-        ids = [i for i in ids if i]
-        confirmed_ids = {v for k, v in self.confirmed.items() if k in ("acct", "dest")}
-        missing = [i for i in ids if i not in confirmed_ids]
-        if amount is not None and self.confirmed.get("amount") != amount:
-            missing.append(f"${amount:,}")
+            need = [("acct", noise.normalize_id(args.get("account_id")), "the caller's account {}")]
+        missing = [
+            label.format(v)
+            for role, v, label in need
+            if v not in (None, "") and self.confirmed.get(role) != v
+        ]
         if not missing:
             return None
-        return (
-            f"before {name}, read {' and '.join(missing)} back to the caller and get a yes "
-            "(not confirmed yet)."
-        )
+        return f"before {name}, read {' and '.join(missing)} back to the caller and get a yes (not confirmed yet)."
 
     # -- tools ----------------------------------------------------------------------------------
     def _t_lookup_account(self, account_id: str = "") -> dict:
