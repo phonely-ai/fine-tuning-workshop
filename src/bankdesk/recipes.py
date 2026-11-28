@@ -30,16 +30,30 @@ An example is one agent turn in the platform's training format: ``{"prompt": [sy
 ...conversation so far], "completion": [assistant message], "tools": [...]}``. :class:`Examples` is a
 plain list of those dicts (ready for ``ws.train``) that also keeps per-example notes in ``.meta`` so
 :func:`describe` can show what curation did.
+
+**Action mix.** :func:`action_category` sorts a reply into a few categories (verify, change, read-back,
+refusal, other speech, other tool); :func:`action_mix` gives a training set's share of each, and
+:func:`sample_mix` draws a set of a given size whose mix matches a target. :func:`reference_mix` is the
+mix of correct behaviour on real traffic. :func:`balanced_logs` is the repair recipe built on it: a
+failure's hindsight corrections, the logged calls where a corrected read-back was followed by a
+completed request, ordinary correctly handled calls and justified refusals, at the reference mix
+(the on-policy recipes are in :mod:`bankdesk.onpolicy`). These builders take a ``sample_seed`` (which
+examples); the training seed (the randomness of a run on the same examples) goes into the training
+settings (``"seed"``) when the set is trained, so one set can be trained with several seeds.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
+import math
 import random
 import re
+import warnings
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 from . import mock_policy
 from .caller import analyze_agent_text
@@ -167,6 +181,7 @@ class Examples(list):
         self.recipe = recipe
         self.logs_info: dict = dict(logs_info or {})
         self.labels = ""  # "logged" or "hindsight", for display
+        self.mix_report: dict = {}  # set by sample_mix: the target mix, what was taken, any shortfall
 
 
 # ---------------------------------------------------------------------------------------------
@@ -543,3 +558,236 @@ def standard_runs(sizes: Iterable[int] | None = None, seeds: Iterable[int] = SEE
     ``sizes`` defaults to the base model's standard size (:func:`sizes_for`)."""
     sizes = tuple(sizes) if sizes is not None else sizes_for(base_model)
     return [f"{d}-{s}-s{k}" for s in sizes for k in seeds for d in designs()]
+
+
+# ---------------------------------------------------------------------------------------------
+# Action mix: what the replies do, and training sets matched to a mix
+# ---------------------------------------------------------------------------------------------
+
+# What a reply does. A training set's mix of these is what the model learns to do most: a set of
+# nothing but read-backs teaches it to read back forever.
+CATEGORIES = ("verify", "change", "readback", "refusal", "speech", "tool")
+CATEGORY_WORDS = {
+    "verify": "checks who is calling or the one-time code (verify_caller, send or check_verification_code)",
+    "change": "changes an account (replace_card, transfer_money, reset_password, book_appointment)",
+    "readback": "reads a number or an amount back, or asks the caller to spell it",
+    "refusal": "says no",
+    "speech": "says anything else (asks for details, says it is done, offers more help)",
+    "tool": "calls another tool (end_call, lookup_account)",
+}
+VERIFY_TOOLS = ("verify_caller", "send_verification_code", "check_verification_code")
+
+
+def action_category(msg: dict) -> str:
+    """What an assistant message does, as one of :data:`CATEGORIES` (a tool call counts by its first tool)."""
+    calls = msg.get("tool_calls") or []
+    if calls:
+        name = calls[0]["function"]["name"]
+        return "change" if name in CHANGE_TOOLS else "verify" if name in VERIFY_TOOLS else "tool"
+    if _is_refusal(msg):
+        return "refusal"
+    turn = analyze_agent_text(msg.get("content") or "")
+    return "readback" if turn.readback_ids or turn.readback_amounts or turn.spell else "speech"
+
+
+def action_counts(examples: Iterable[dict]) -> dict[str, int]:
+    """How many examples' replies fall in each category (every category, zeros included)."""
+    counts = Counter(action_category(e["completion"][0]) for e in examples)
+    return {c: counts.get(c, 0) for c in CATEGORIES}
+
+
+def action_mix(examples: Iterable[dict]) -> dict[str, float]:
+    """The share of examples whose reply falls in each category (all zeros for no examples)."""
+    counts = action_counts(examples)
+    total = sum(counts.values())
+    return {c: k / total if total else 0.0 for c, k in counts.items()}
+
+
+def _shares(mix: dict[str, float]) -> dict[str, float]:
+    unknown = set(mix) - set(CATEGORIES)
+    if unknown:
+        raise ValueError(f"unknown categories {sorted(unknown)}; the categories are {list(CATEGORIES)}")
+    total = sum(mix.values())
+    if any(v < 0 for v in mix.values()) or not total > 0:
+        raise ValueError("a mix needs shares (or counts) that are not negative and add up to more than zero")
+    return {c: mix.get(c, 0) / total for c in CATEGORIES}
+
+
+def _split(n: int, weights: dict[str, float]) -> dict[str, int]:
+    """Whole numbers that add up to ``n``, in proportion to ``weights`` (largest remainders round up)."""
+    total = sum(weights.values())
+    raw = {c: n * w / total for c, w in weights.items()}
+    out = {c: math.floor(v) for c, v in raw.items()}
+    ups = sorted((c for c in raw if weights[c] > 0), key=lambda c: (out[c] - raw[c], CATEGORIES.index(c)))
+    for c in ups[: n - sum(out.values())]:
+        out[c] += 1
+    return out
+
+
+def sample_mix(pool: Examples, n: int, mix: dict[str, float], seed: int = SAMPLE_SEED,
+               tier: Callable[[dict], int] | None = None, strict: bool = False) -> Examples:
+    """``n`` examples from ``pool`` whose replies follow the category mix ``mix`` (shares or counts per
+    category; a category left out gets none). The same pool and seed give the same examples, in their
+    order in the pool.
+
+    Each category gets its share of ``n`` (rounded so the shares add up to ``n``), drawn at random from
+    the pool's examples of that category. With ``tier`` (an example's notes -> number), lower tiers are
+    used up first and the draw is random within a tier.
+
+    When a category runs short, all of its examples are taken and its missing places are shared among
+    the other categories of the mix, in proportion to their shares: the set keeps its size ``n`` but
+    leans toward those categories (it is smaller only when every category of the mix runs out). The
+    shortfall is in ``.mix_report["short"]`` and raised as a warning; ``strict=True`` raises an error
+    instead.
+    """
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+        raise ValueError(f"n must be a whole number of examples, got {n!r}")
+    if tier is not None and len(pool.meta) != len(pool):
+        raise ValueError("drawing by tier needs the notes of every example (.meta)")
+    target = _shares(mix)
+    by_cat: dict[str, list[int]] = {c: [] for c in CATEGORIES}
+    for i, e in enumerate(pool):
+        by_cat[action_category(e["completion"][0])].append(i)
+    r = random.Random(seed)
+    for c in CATEGORIES:  # a fixed order, so the draw depends only on the pool and the seed
+        r.shuffle(by_cat[c])
+        if tier is not None:
+            by_cat[c].sort(key=lambda i: tier(pool.meta[i]))  # a stable sort: still random within a tier
+    wanted = _split(n, target)
+    taken = {c: min(k, len(by_cat[c])) for c, k in wanted.items()}
+    short = {c: wanted[c] - taken[c] for c in CATEGORIES if wanted[c] > taken[c]}
+    if short and strict:
+        raise ValueError(f"the pool is short of {short} for {n} examples at this mix; it has {action_counts(pool)}")
+    missing = sum(short.values())
+    while missing:
+        room = {c: target[c] for c in CATEGORIES if target[c] > 0 and taken[c] < len(by_cat[c])}
+        if not room:
+            break
+        for c, k in _split(missing, room).items():
+            k = min(k, len(by_cat[c]) - taken[c])
+            taken[c] += k
+            missing -= k
+    idx = sorted(i for c in CATEGORIES for i in by_cat[c][: taken[c]])
+    out = Examples([pool[i] for i in idx], [pool.meta[i] for i in idx] if pool.meta else [], pool.recipe,
+                   pool.logs_info)
+    out.labels = pool.labels
+    out.mix_report = {"target": target, "wanted": wanted, "taken": taken, "short": short}
+    if short:
+        warnings.warn(f"{pool.recipe or 'sample_mix'}: the pool is short of {short}; took {taken} "
+                      f"({len(idx)} examples) instead of {wanted}.", stacklevel=2)
+    return out
+
+
+@lru_cache(maxsize=4)
+def _reference(calls: int, policy: Policy) -> tuple[tuple[str, float], ...]:
+    from . import sim  # imported here: building training sets does not otherwise need the simulator
+    from .scenarios import training_scenarios
+
+    res = sim.run_eval("oracle", training_scenarios(calls), policy, chat=mock_policy.chat, progress=False)
+    replies = [{"completion": [m]} for r in res if r.outcome == "correct" for m in r.messages
+               if m["role"] == "assistant"]
+    return tuple(action_mix(replies).items())
+
+
+def reference_mix(calls: int = 2000, policy: Policy = STANDARD) -> dict[str, float]:
+    """The action mix of correct behaviour on real traffic: every reply of the correct-policy agent (the
+    labeler's own policy) playing the first ``calls`` callers behind the logged calls itself, in the
+    calls it got right. :func:`balanced_logs` and the on-policy recipes match it by default, so recipes
+    of one size teach the same proportions of read-backs, changes, refusals and the rest, and differ
+    only in which conversations their examples come from.
+
+    Why not another mix: the logged agent's own mix copies its habits (it reads back too rarely), and
+    hindsight labels on the logs are skewed by where the logged agent went wrong (every skipped
+    read-back becomes one, so read-backs are over-represented)."""
+    return dict(_reference(calls, policy))
+
+
+_CORRECTION = re.compile(r"(?:^|[.!?]\s+)no,", re.IGNORECASE)  # "No, it's B as in Bravo, ..." in any sentence
+
+
+def corrected_readback(messages: list[dict]) -> int | None:
+    """The index of the first agent read-back that the caller corrected ("No, it's ..."), or None."""
+    for i, (m, nxt) in enumerate(itertools.pairwise(messages)):
+        if (m["role"] == "assistant" and action_category(m) == "readback" and nxt["role"] == "user"
+                and _CORRECTION.search(nxt.get("content") or "")):
+            return i
+    return None
+
+
+def recovery_start(log: dict) -> int | None:
+    """For a logged recovery, the index of its corrected read-back; None for any other call. A recovery:
+    the caller corrected a read-back, then the agent carried out the request (an account change after
+    the correction) and the call was handled correctly."""
+    i = corrected_readback(log["messages"])
+    if i is None or log["score"]["outcome"] != "correct":
+        return None
+    later = [c for m in log["messages"][i + 1:] if m["role"] == "assistant" for c in m.get("tool_calls") or []]
+    return i if any(c["function"]["name"] in CHANGE_TOOLS for c in later) else None
+
+
+BALANCED_SOURCES = ("correction", "recovery", "refusal", "ordinary")
+
+
+def balanced_pool(failure_id: str, logs: list[dict] | None = None) -> Examples:
+    """Every hindsight-labelled turn of the logged calls that :func:`balanced_logs` draws from, with its
+    source in ``meta["source"]`` and its rank in ``meta["tier"]`` (lower is drawn first):
+
+    - ``correction``: turns of the failure's logged calls that the hindsight labeler corrected (what the
+      obvious fix, :func:`bankdesk.fixes.obvious_fix_data`, is made of). Tier 0 for corrections of the
+      failure's own logged mistakes, 1 for its other corrections;
+    - ``recovery`` (tier 2): every turn after a corrected read-back in a logged recovery
+      (:func:`recovery_start`): the caller's correction is in the prompt and the reply goes on to finish
+      the request;
+    - ``refusal`` (tier 3): any other turn the labeler answers with a refusal (it says no only where the
+      rules do);
+    - ``ordinary`` (tier 4): the other turns of logged calls that were handled correctly.
+
+    Build it once to draw several sizes or seeds with :func:`sample_mix` (``tier=lambda m: m["tier"]``).
+    """
+    from .fixes import failure  # fixes builds on this module
+
+    f = failure(failure_id)
+    if logs is None:
+        from .data import load_logs
+
+        logs = load_logs()
+    labelled = _relabel(logs, f"balanced-{f.id}", None)
+    by_id = {lg["call_id"]: lg for lg in logs}
+    starts = {cid: i for cid, lg in by_id.items() if (i := recovery_start(lg)) is not None}
+    items, meta = [], []
+    for e, m in zip(labelled, labelled.meta, strict=True):
+        lg = by_id[m["call_id"]]
+        if m["relabeled"] and f.selects(lg):
+            source, tier = "correction", 0 if m["logged_mistake"] in f.mistakes else 1
+        elif m["call_id"] in starts and m["turn"] > starts[m["call_id"]]:
+            source, tier = "recovery", 2
+        elif m["refusal"]:
+            source, tier = "refusal", 3
+        elif lg["score"]["outcome"] == "correct":
+            source, tier = "ordinary", 4
+        else:
+            continue  # other turns of calls that went wrong
+        reply = e["completion"][0]
+        items.append(e)
+        meta.append({**m, "source": source, "tier": tier, "kind": (lg["scenario"].get("tags") or ["?"])[0],
+                     "category": action_category(reply), "correction": source == "correction",
+                     "does": mock_policy.reply_kind(reply)})
+    pool = Examples(items, meta, f"balanced-{f.id}", _logs_info(logs))
+    pool.labels = "hindsight"
+    return pool
+
+
+def balanced_logs(failure_id: str, n: int, logs: list[dict] | None = None, sample_seed: int = SAMPLE_SEED,
+                  mix: dict[str, float] | None = None, targeted_first: bool = True) -> Examples:
+    """The repair recipe from logs alone: ``n`` hindsight-labelled turns of logged calls whose replies
+    follow ``mix`` (default :func:`reference_mix`), drawn from the failure's corrections, the logged
+    recoveries, justified refusals and ordinary correctly handled calls (:func:`balanced_pool`).
+
+    With ``targeted_first`` (the default) each category is filled in the pool's tier order, so the set
+    holds as many corrections and recoveries as the mix leaves room for (at small sizes, nothing else);
+    with False each category is drawn at random from all four sources. A category the pool cannot fill
+    is handled as :func:`sample_mix` says. ``sample_seed`` picks the examples; the training seed is
+    chosen when the set is trained.
+    """
+    tier = (lambda m: m["tier"]) if targeted_first else None
+    return sample_mix(balanced_pool(failure_id, logs), n, mix or reference_mix(), seed=sample_seed, tier=tier)
