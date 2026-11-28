@@ -257,6 +257,29 @@ def workflow_tools(step: str) -> list[dict]:
     return tools_named(_STEP_TOOLS[step])
 
 
+PROMPT_NAMES = ("standard", "long", "short")
+
+
+def prompt_text(policy: Policy, prompt: str = "standard") -> str:
+    """A system prompt by name, or the text itself.
+
+    ``standard`` (the default prompt), ``long`` (with procedures and an example) and ``short`` (the
+    code-checks prompt) are filled in with the policy's numbers. Any other text is used as written, so
+    a prompt edit can be tested; write the policy's amounts into it yourself.
+    """
+    if prompt == "standard":
+        return standard_prompt(policy)
+    if prompt == "long":
+        return long_prompt(policy)
+    if prompt == "short":
+        return short_prompt(policy)
+    if not isinstance(prompt, str) or len(prompt.split()) < 2:
+        raise ValueError(
+            f"unknown prompt {prompt!r}: use one of {', '.join(PROMPT_NAMES)}, or give the full prompt text"
+        )
+    return prompt
+
+
 def system_prompt(policy: Policy, setup: str = "standard", step: str | None = None) -> str:
     """System prompt for a setup. ``step`` is used only by the workflow setup."""
     if setup == "standard":

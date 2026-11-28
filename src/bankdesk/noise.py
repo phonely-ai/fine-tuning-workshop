@@ -32,6 +32,13 @@ NATO = {
     "T": "Tango", "V": "Victor", "W": "Whiskey", "X": "X-ray", "Z": "Zulu",
 }  # fmt: skip
 
+# Every spelling-alphabet word an agent might use, to the letter it stands for (callers use NATO above).
+SPELLING_WORDS = {
+    **{w.lower(): c for c, w in NATO.items()},
+    "alpha": "A", "alfa": "A", "echo": "E", "india": "I", "oscar": "O", "quebec": "Q", "uniform": "U",
+    "yankee": "Y", "juliett": "J", "xray": "X",
+}  # fmt: skip
+
 ID_RE = re.compile(r"^[A-Z]{2}\d{4}$")
 
 # Words the recognizer never drops (they carry the meaning of the turn).
@@ -45,6 +52,22 @@ def rng_for(*parts: object) -> random.Random:
     """A random generator seeded from any parts (stable across runs and machines)."""
     h = hashlib.sha256("|".join(map(str, parts)).encode()).digest()
     return random.Random(int.from_bytes(h[:8], "big"))
+
+
+def trial_seed(seed: int, trial: int = 0) -> int:
+    """The noise seed for one trial of a scenario.
+
+    Trial 0 is the scenario's own seed: the logged calls and the test sets were made with it. Trials 1,
+    2, ... are the same caller on another line: fresh recognition errors, the same for every run of that
+    trial. The look-alike accounts in a scenario sit where trial 0's first mishearing lands, so on other
+    trials a misheard number usually matches no account at all.
+    """
+    if trial < 0:
+        raise ValueError(f"trial must be 0 or more, not {trial}")
+    if trial == 0:
+        return seed
+    h = hashlib.sha256(f"trial|{seed}|{trial}".encode()).digest()
+    return int.from_bytes(h[:6], "big")
 
 
 def levels(level: float) -> tuple[float, float, float]:
