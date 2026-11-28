@@ -134,7 +134,9 @@ def play(run_one: RunOne, scenarios: Iterable[Scenario], policy_for: PolicyFor |
     call, in scenario order, shaped like a logged call: ``{"call_id", "scenario", "policy", "system",
     "tools", "messages"}``. ``system`` is the system prompt the model was given and ``tools`` the tools
     it was offered (``None`` when ``run_one`` does not say); ``messages`` leave the system prompt out. A
-    call that raised has an ``"error"`` and no messages.
+    call that raised has an ``"error"`` and no messages. When ``run_one`` returns a dict (such as a
+    logged call, :meth:`bankdesk.sim.CallResult.to_log`), its ``setup`` and ``switches`` are kept too, so
+    :func:`seen_prompt` can rebuild the prompt the model saw when the dict has no system prompt.
 
     ``policy_for(scenario)`` gives each call's rules (default: the standard policy). Callers that share
     an account with a set models are scored on are refused, since training on them would leak the test.
@@ -154,8 +156,10 @@ def play(run_one: RunOne, scenarios: Iterable[Scenario], policy_for: PolicyFor |
         msgs = out["messages"] if isinstance(out, dict) else out
         if msgs and msgs[0].get("role") == "system":
             rec["system"] = _text(msgs[0].get("content"))
-        if isinstance(out, dict) and out.get("tools") is not None:
-            rec["tools"] = list(out["tools"])
+        if isinstance(out, dict):
+            for key in ("system", "tools", "setup", "switches"):
+                if out.get(key) is not None:
+                    rec[key] = list(out[key]) if key == "tools" else out[key]
         rec["messages"] = plain_messages(msgs)
         return rec
 

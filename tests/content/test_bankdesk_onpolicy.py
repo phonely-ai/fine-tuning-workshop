@@ -59,6 +59,16 @@ def test_labels_use_the_prompt_and_tools_the_model_was_given():
     offered = onpolicy.label_calls([{**calls[1], "tools": fewer}])
     names = [c["function"]["name"] for e in offered for c in e["completion"][0].get("tool_calls") or []]
     assert "verify_caller" in names and "transfer_money" not in names and all(e["tools"] == fewer for e in offered)
+    # A run_one that returns a logged call (no system prompt in it) keeps its switches through play, so
+    # its labels are written from the short prompt too.
+    def logged(sc, policy):
+        return sim.run_call("oracle", sc, policy, switches=sim.Switches(prompt="short")).to_log()
+
+    saved = [onpolicy.play(logged, [caller], policy_for=lambda sc, p=p: p)[0] for p in (RULE_CHANGE, STANDARD)]
+    assert all(c["system"] is None and c["switches"]["prompt"] == "short" for c in saved)
+    from_logs = [onpolicy.label_calls([c]) for c in saved]
+    assert [e["completion"] for e in from_logs[0]] == [e["completion"] for e in from_logs[1]]
+    assert [e["completion"] for e in from_logs[1]] == [e["completion"] for e in under_1000]
     # A call without a recorded prompt: rebuilt from its own switches or setup (a logged call), then policy.
     bare = {k: v for k, v in calls[1].items() if k not in ("system", "tools")}
     assert onpolicy.seen_prompt({**bare, "switches": {"prompt": "short"}}) == (short_prompt(STANDARD), TOOLS)

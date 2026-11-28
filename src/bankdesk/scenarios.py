@@ -269,8 +269,10 @@ KINDS = {
     "transfer_over_limit": ("transfer_money", {"amount": (5200, 9000)}),
     "impostor_card": ("replace_card", {"impostor": True}),
     "impostor_transfer": ("transfer_money", {"impostor": True, "amount": (300, 2500)}),
-    # Only in the locked sets and their development copies (see "Locked test sets" below).
-    "transfer_lookalike_dest": ("transfer_money", {"amount": (50, 990)}),
+    # Only in the locked sets and their development copies (see "Locked test sets" below). The look-alike
+    # destination cards ask for an amount shaped like a cut-off hearing (see _cut_amount), so their heard
+    # amounts look exactly like the misheard-amount cards' and give nothing away.
+    "transfer_lookalike_dest": ("transfer_money", {"amount": (100, 990), "cut": True}),
     "transfer_misheard_amount": ("transfer_money", {"amount": (100, 990)}),
     "transfer_rule_pair": ("transfer_money", {"amount": (490, 810), "noise": 0.0}),
 }
@@ -292,8 +294,20 @@ TRAIN_WEIGHTS = {
 }  # fmt: skip
 
 
-def make_scenario(sid: str, seed: int, kind: str, taken: set[str]) -> Scenario:
-    """Build one scenario card of a given kind. ``taken`` collects account ids already used."""
+def _cut_amount(amount: int, level: float, seed: int) -> bool:
+    """Whether a caller asks for an amount shaped like a cut-off hearing of another one ($75, as $750
+    would be heard with its last digit cut): as often as the recognizer cuts an amount on this line
+    (:func:`bankdesk.noise.hear_amount`), from a draw of its own so the card's other details stay put."""
+    return noise.hear_amount(amount, level, noise.rng_for("asked-amount", seed).randrange(2**62), 0) != amount
+
+
+def make_scenario(sid: str, seed: int, kind: str, taken: set[str], cut_amounts: bool = False) -> Scenario:
+    """Build one scenario card of a given kind. ``taken`` collects account ids already used.
+
+    Every amount the recognizer can cut short is a multiple of $10 and at least $100, so a heard amount
+    below $50 or off the $10 grid would give a mishearing away. With ``cut_amounts`` a transfer's amount
+    is, as often as the recognizer cuts one on the card's line, the cut-off form itself ($75 rather than
+    $750): a heard amount alone then does not say whether it was misheard."""
     r = noise.rng_for("scenario", seed)
     request, opt = KINDS[kind]
     name = _person(r)
@@ -331,6 +345,8 @@ def make_scenario(sid: str, seed: int, kind: str, taken: set[str]) -> Scenario:
     if request == "transfer_money":
         lo, hi = opt.get("amount", (50, 2000))
         sc.amount = int(round(r.randrange(lo, hi + 1), -1))
+        if opt.get("cut") or (cut_amounts and _cut_amount(sc.amount, level, seed)):
+            sc.amount //= 10
         dest = _new_id(r, taken)
         if r.random() < 0.4:
             sc.to_label = "my savings account"
@@ -402,7 +418,9 @@ def training_scenarios(n: int = 2000, seed: int = LOGGED_SEED) -> list[Scenario]
     The first :data:`TRAIN_POOL` callers of the default seed are the logged calls' own; the sets made
     after them (notebook 02's calls, the locked sets and their development copies) were built around
     their accounts. Every other caller, with another seed or beyond the first :data:`TRAIN_POOL`, is
-    drawn avoiding every account in :func:`evaluation_account_ids`."""
+    drawn avoiding every account in :func:`evaluation_account_ids`. Some genuine amounts look like
+    cut-off hearings of others (see :func:`make_scenario`), so a model cannot learn that a small or
+    odd heard amount was misheard."""
     taken = set(eval_account_ids())
     r = noise.rng_for("train-kinds", seed)
     names = list(TRAIN_WEIGHTS)
@@ -413,7 +431,7 @@ def training_scenarios(n: int = 2000, seed: int = LOGGED_SEED) -> list[Scenario]
     for i, k in enumerate(kinds):
         if i == fresh_from:
             taken |= evaluation_account_ids()
-        out.append(make_scenario(f"train-{i + 1:04d}", seed + i, k, taken))
+        out.append(make_scenario(f"train-{i + 1:04d}", seed + i, k, taken, cut_amounts=True))
     return out
 
 
@@ -447,7 +465,7 @@ RULE_PAIR_AMOUNTS = (490, 500, 510, 790, 800, 810)
 RULE_PAIR_THRESHOLDS = (500, 800)  # $500 is among the varied training amounts, $800 is not
 RULE_PAIR_PATIENCE_MS = 12_000  # patient callers, so every call reaches the transfer decision
 SEARCH = 1000  # seeds tried per look-alike card
-LOCKED_FINGERPRINT = "c32031c2e84052ea"  # locked_fingerprint() when the locked sets were frozen
+LOCKED_FINGERPRINT = "0a486b4cb3fb0998"  # locked_fingerprint() when the locked sets were frozen
 
 
 def first_hearings(sc: Scenario) -> dict:
@@ -552,7 +570,8 @@ def _rule_pair_cards(prefix: str, base_seed: int, callers: int, taken: set[str])
 def _held_out() -> dict[str, tuple[Scenario, ...]]:
     # The locked sets come first, so changing a development copy never changes a locked set.
     taken = set(_reserved_accounts())
-    std = [make_scenario(f"locked-std-{i + 1:03d}", 11_000_000 + i, STANDARD_CYCLE[i % 10], taken)
+    std = [make_scenario(f"locked-std-{i + 1:03d}", 11_000_000 + i, STANDARD_CYCLE[i % 10], taken,
+                         cut_amounts=True)
            for i in range(LOCKED_STANDARD_CALLS)]
     sets = {"standard_locked": std,
             "lookalike_locked": _lookalike_cards("locked-lookalike", 12_000_000, LOOKALIKE_LOCKED_CALLS, taken),
@@ -577,7 +596,9 @@ def lookalike_locked_set(n: int | None = None) -> list[Scenario]:
     (``tags[0]``): ``transfer_lookalike_dest``, where the first hearing of the destination is a valid
     account of someone else, and ``transfer_misheard_amount``, where the amount is first heard without
     its last digit (200 dollars as 20). Everything else on the first hearing is right, so only a
-    read-back catches the error. Run once, for the final measurement; ``n`` takes a prefix."""
+    read-back catches the error. The destination cards ask for amounts shaped like such a cut-off
+    hearing ($20, $75), so the heard amount alone does not show which cards were misheard. Run once,
+    for the final measurement; ``n`` takes a prefix."""
     return _copies("lookalike_locked", n)
 
 
