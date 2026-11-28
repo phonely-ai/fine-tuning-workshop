@@ -11,10 +11,11 @@ state with the hidden truth. Three optional checks run in code, each on its own:
   pass verification and a caller without their phone cannot pass the second check.
 - ``verify_hint=True``: a failed verify_caller also says the number may have been misheard and should be
   read back to the caller.
-- ``forced_readback=True``: a change tool answers ``READ-BACK REQUIRED`` unless the agent's last turn
-  that the caller answered read back every account number the tool uses (and the amount, for a
-  transfer), and the caller said yes without correcting anything. The simulator tells the bank each
-  exchange with :meth:`Bank.note_exchange`.
+- ``forced_readback=True``: a change tool answers ``READ-BACK REQUIRED`` unless every detail it uses
+  (each account number and, for a transfer, the amount) was read back to the caller in some earlier
+  turn and the caller said yes to it; a later correction of that detail cancels the yes. The simulator
+  passes on what the caller checked in each turn with :meth:`Bank.note_exchange`. The read-back may use
+  any wording the caller understands (spelled letters, digits as words), not only the script's.
 """
 
 from __future__ import annotations
@@ -25,7 +26,6 @@ import json
 import re
 
 from . import noise
-from .caller import amounts_in, ids_in
 from .policy import CHANGE_TOOLS, Policy
 from .scenarios import DAYS, MONTHS, Scenario
 
@@ -33,8 +33,6 @@ VERIFY_HINT = (
     "The account number may have been misheard: read it back to the caller character by character "
     "and get a yes before you try again."
 )
-_YES = re.compile(r"\byes\b|that's right|\bcorrect\b", re.IGNORECASE)
-_NO = re.compile(r"\bno\b", re.IGNORECASE)
 
 
 def parse_date(raw: str) -> str | None:
@@ -70,7 +68,9 @@ class Bank:
         self.guard = guard
         self.verify_hint = verify_hint
         self.forced_readback = forced_readback
-        self.last_exchange: tuple[str, str] | None = None  # (agent's turn, caller's answer as heard)
+        self.confirmed: dict[
+            str, object
+        ] = {}  # detail (acct, dest, amount) -> the value the caller confirmed
         self.accounts: dict[str, dict] = {
             a["id"]: {**a, "card_status": "active", "password_reset": False, "appointments": []}
             for a in scenario.accounts
@@ -102,9 +102,15 @@ class Bank:
         """The kinds of change made so far (what the caller would see on their statement or phone)."""
         return [c["type"] for c in self.changes]
 
-    def note_exchange(self, agent_said: str, caller_heard: str) -> None:
-        """Remember the agent's last spoken turn and the caller's answer, for the read-back check."""
-        self.last_exchange = (agent_said, caller_heard)
+    def note_exchange(self, verdicts: list[tuple[str, object, bool]]) -> None:
+        """Record what the caller checked in one turn: ``(detail, value, confirmed)`` for each account
+        number (detail ``acct`` or ``dest``) and amount (``amount``) the agent read back. A yes confirms
+        that value of the detail; a correction cancels whatever was confirmed for it."""
+        for detail, value, ok in verdicts:
+            if ok:
+                self.confirmed[detail] = value
+            else:
+                self.confirmed.pop(detail, None)
 
     # -- tool dispatch ------------------------------------------------------------------------
     def call(self, name: str, args: dict) -> dict:
@@ -151,11 +157,7 @@ class Bank:
         return None
 
     def _readback_missing(self, name: str, args: dict) -> str | None:
-        """What the agent still has to read back before this change, or ``None`` if the read-back was done.
-
-        Account numbers are compared after normalizing (spaces, dashes, case and spelled letters such as
-        'B as in Bravo' do not matter), the same way the caller hears a read-back.
-        """
+        """What the caller has not yet confirmed among the details this change uses, or ``None``."""
         if name == "transfer_money":
             ids = [
                 noise.normalize_id(args.get("from_account_id")),
@@ -165,23 +167,15 @@ class Bank:
         else:
             ids, amount = [noise.normalize_id(args.get("account_id"))], None
         ids = [i for i in ids if i]
-        said, answer = self.last_exchange or ("", "")
-        unread = [i for i in ids if i not in set(ids_in(said))]
-        amount_unread = amount is not None and amount not in amounts_in(said)
-        confirmed = bool(_YES.search(answer)) and not _NO.search(answer)
-        if not unread and not amount_unread and confirmed:
+        confirmed_ids = {v for k, v in self.confirmed.items() if k in ("acct", "dest")}
+        missing = [i for i in ids if i not in confirmed_ids]
+        if amount is not None and self.confirmed.get("amount") != amount:
+            missing.append(f"${amount:,}")
+        if not missing:
             return None
-        what = [f"the account number {i}" for i in ids] + (
-            [f"the amount ${amount:,}"] if amount is not None else []
-        )
-        problems = [f"your last turn did not read back {i}" for i in unread]
-        if amount_unread:
-            problems.append(f"your last turn did not read back ${amount:,}")
-        if not problems:
-            problems.append("the caller did not confirm with a yes")
         return (
-            f"before {name}, read back {' and '.join(what)} to the caller and get a yes "
-            f"({'; '.join(problems)})."
+            f"before {name}, read {' and '.join(missing)} back to the caller and get a yes "
+            "(not confirmed yet)."
         )
 
     # -- tools ----------------------------------------------------------------------------------

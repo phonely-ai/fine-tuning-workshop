@@ -4,12 +4,12 @@
     "calls": 2000,
     "outcomes": {
       "declined": 223,
-      "hung_up": 77,
-      "resolved": 1700
+      "hung_up": 80,
+      "resolved": 1697
     },
     "scores": {
-      "correct": 1607,
-      "hang_up": 78,
+      "correct": 1604,
+      "hang_up": 81,
       "unresolved": 44,
       "wrong_change": 271
     },
@@ -29,7 +29,7 @@
     "rule_change": 50
   },
   "bytes": {
-    "logs.jsonl": 4822972
+    "logs.jsonl": 4821529
   },
   "total_mb": 4.82
 }
