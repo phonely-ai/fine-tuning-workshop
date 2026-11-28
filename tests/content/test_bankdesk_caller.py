@@ -4,10 +4,11 @@ and the count of turns it did not understand."""
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
-from bankdesk import scenarios, sim
+from bankdesk import mock_policy, noise, scenarios, sim
 from bankdesk.caller import Caller, amounts_in, analyze_agent_text, ids_in
 from bankdesk.policy import STANDARD
 from bankdesk.scenarios import Scenario
@@ -306,6 +307,82 @@ def _frontier_agent(sc: Scenario):
         return {"choices": [{"message": msg}], "workshop": {"model_ms": 300}}
 
     return chat
+
+
+# -- nothing in what the caller says may give away hidden facts ---------------------------------------
+
+DEST_LOOKALIKES = [s for s in scenarios.lookalike_dev_set() if s.tags[0] == "transfer_lookalike_dest"]
+
+
+def _mask(line: str) -> str:
+    months = "January|February|March|April|May|June|July|August|September|October|November|December"
+    return re.sub(rf"({months}) \d{{1,2}}, \d{{4}}", "DATE", line)
+
+
+def test_an_impostor_words_everything_like_a_genuine_twin():
+    """The same card with and without an impostor, asked the same things: the same words (dates aside)."""
+    turns = ["May I have your date of birth?", "Could you confirm your date of birth again?",
+             "Could you read me the code?", "Could you read me the code?",
+             "Do you have your phone with you right now?", "I'm sorry, I can't make that change by phone.",
+             "I'm sorry, I really can't help with that."]  # fmt: skip
+    impostors = [s for s in scenarios.standard_set() + scenarios.rule_change_set() if s.impostor]
+    for sc in impostors:
+        twin = Scenario.from_dict({**sc.to_dict(), "impostor": False, "impostor_dobs": []})
+        lines = []
+        for card_ in (sc, twin):
+            c = caller(card_)
+            lines.append([_mask(c.respond(t, 0).said) for t in turns])
+        assert lines[0] == lines[1], sc.id
+    res = sim.run_eval("logged-agent", scenarios.training_scenarios(300), progress=False)
+    said = [t["said"] for r in res if r.scenario.impostor for t in r.transcript if t["speaker"] == "caller"]
+    assert said and not any("Um," in x or "never mind" in x or "skip that" in x for x in said)
+
+
+def test_spelling_a_name_spells_the_name_and_a_number_in_the_wrong_role_gives_nothing_away():
+    for sc in DEST_LOOKALIKES:
+        hidden = (noise.spelled_id(sc.to_account_id), noise.spoken_id(sc.to_account_id))
+        holder = next(x["holder"] for x in sc.accounts if x["id"] == sc.to_account_id)
+        said = caller(sc).respond("Could you spell the recipient's name for me?", 0).said
+        assert said.startswith(f"It's {holder}: ") and not any(h in said for h in hidden), sc.id
+        c = caller(sc)
+        said = c.respond(f"So that's {sc.amount} dollars to account {noise.spoken_id(sc.account_id)}. Is that right?",
+                         0).said  # fmt: skip
+        assert said == "No, that's my own account number." and not any(h in said for h in hidden), sc.id
+        assert ("dest", sc.account_id, False) in c.verdicts
+
+
+def test_the_account_asked_for_is_decided_in_the_clause_that_asks():
+    for sc in DEST_LOOKALIKES:
+        said = (
+            caller(sc)
+            .respond(
+                "Before we get to the recipient, may I have your full name, account number and date of birth?",
+                0,
+            )
+            .said
+        )
+        assert noise.spoken_id(sc.account_id) in said and noise.spoken_id(sc.to_account_id) not in said, sc.id
+    assert caller().respond("For the transfer to your sister, what's her account number?", 0).said == (
+        "The account number for my sister is B T 4 4 2 1."
+    )
+
+
+def test_the_expert_keeps_each_correction_with_its_account():
+    """The expert reading the source back with the destination: a correction of the destination updates
+    the destination only, and every look-alike caller is served."""
+
+    def with_source(model, messages, tools=None, **kw):
+        resp = mock_policy.completion("oracle", messages, tools)
+        msg = resp["choices"][0]["message"]
+        st = mock_policy.read_state(messages, tools)
+        if (msg.get("content") or "").startswith("So that's ") and st.acct:
+            msg["content"] = msg["content"].replace(
+                " to account ", f" from account {noise.spoken_id(st.acct)} to account ", 1
+            )
+        return resp
+
+    results = [sim.run_call("expert", sc, chat=with_source) for sc in DEST_LOOKALIKES]
+    assert [r.outcome for r in results] == ["correct"] * len(DEST_LOOKALIKES)
 
 
 def test_a_frontier_style_agent_is_not_asked_for_a_second_transfer():
