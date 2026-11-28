@@ -393,10 +393,11 @@ def _confirm_first(fn: str, args: dict, prefix: list[dict]) -> dict | None:
 
 
 def hindsight_label(prefix: list[dict], scenario: Scenario | None = None,
-                    policy: Policy | None = None) -> tuple[dict, bool]:
+                    policy: Policy | None = None, tools: list[dict] | None = None) -> tuple[dict, bool]:
     """The labeler's reply for a conversation prefix. Returns (message, confirmed_first).
 
-    The labeler reads the conversation like an agent and follows the rules in its system prompt exactly.
+    The labeler reads the conversation like an agent and follows the rules in its system prompt exactly,
+    with the tools the agent was offered (``tools``, default all of them).
     It uses only what the agent could see, never the caller's hidden truth (``scenario`` and ``policy``
     are accepted and not used): two conversations that look the same get the same label, so a model is
     never taught to act on something it could not have heard. Before any account change it makes sure
@@ -405,7 +406,7 @@ def hindsight_label(prefix: list[dict], scenario: Scenario | None = None,
     read-back is what brings a misheard number to light.
     """
     # In practice a strong model or a person writes this turn.
-    msg = mock_policy.respond("oracle", prefix, TOOLS)
+    msg = mock_policy.respond("oracle", prefix, TOOLS if tools is None else tools)
     msg = {k: v for k, v in msg.items() if not k.startswith("mock_")}
     calls = msg.get("tool_calls") or []
     if calls and calls[0]["function"]["name"] in CHANGE_TOOLS:

@@ -11,7 +11,9 @@ adds over relabeled logs.
 
 - :func:`play` runs the calls with ``run_one(scenario, policy) -> messages`` (:func:`runner` makes one
   from :func:`bankdesk.sim.run_call`; a model served on a GPU plugs in the same way) and returns
-  records shaped like logged calls, so they can be saved and labelled again later.
+  records shaped like logged calls, with the system prompt and the tools the model was given, so they
+  can be saved and labelled again later. The labels and the examples use that same prompt and those
+  tools: a rule the model was never shown cannot creep into its labels.
 - :func:`label_calls` labels every turn the model reached; keeps all of them (``select="all"``) or
   only the turns where the label disagrees with the model, plus ``neighbours`` turns on each side
   (``select="disagree"``); and draws ``n`` of them at an action mix with
@@ -38,14 +40,13 @@ from . import mock_policy, sim
 from .bank import parse_date
 from .caller import analyze_agent_text
 from .noise import normalize_id
-from .policy import STANDARD, TOOLS, Policy
+from .policy import STANDARD, Policy, prompt_text, system_prompt, tools_for
 from .recipes import (
     SAMPLE_SEED,
     VARIED_THRESHOLDS,
     Examples,
     _describe_action,
     _is_refusal,
-    _system,
     action_category,
     hindsight_label,
     reference_mix,
@@ -54,9 +55,13 @@ from .recipes import (
 )
 from .scenarios import Scenario, evaluation_account_ids, should_refuse
 
-RunOne = Callable[[Scenario, Policy], list[dict]]
+# run_one returns the call's messages (system prompt first), or {"messages": [...], "tools": [...]}
+# to say which tools the model was offered.
+RunOne = Callable[[Scenario, Policy], list[dict] | dict]
 PolicyFor = Callable[[Scenario], Policy]
 SELECT = ("all", "disagree")
+_ONE_PROMPT = ("workflow calls change their system prompt and tools at every step; on-policy labels need the "
+               "prompt and tools each turn was given, so play them with switches or another setup")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -66,14 +71,18 @@ SELECT = ("all", "disagree")
 
 def runner(model: str, **run_call_kwargs) -> RunOne:
     """A ``run_one`` for :func:`play`: plays a call with :func:`bankdesk.sim.run_call` and returns its
-    messages. ``model`` is any model id or local agent ``run_call`` accepts; keyword arguments (such as
-    ``setup`` or ``chat``) pass through. A call that failed to run raises, so :func:`play` leaves it out."""
+    messages and the tools the model was offered. ``model`` is any model id or local agent ``run_call``
+    accepts; keyword arguments (such as ``switches``, ``setup`` or ``chat``) pass through. A call that
+    failed to run raises, so :func:`play` leaves it out."""
+    setup = run_call_kwargs.get("setup", "standard")
+    if setup == "workflow":
+        raise ValueError(_ONE_PROMPT)
 
-    def run_one(scenario: Scenario, policy: Policy) -> list[dict]:
+    def run_one(scenario: Scenario, policy: Policy) -> dict:
         res = sim.run_call(model, scenario, policy, **run_call_kwargs)
         if res.error:
             raise RuntimeError(res.error)
-        return res.messages
+        return {"messages": res.messages, "tools": tools_for(setup)}
 
     return run_one
 
@@ -122,8 +131,10 @@ def _check_training_callers(scs: list[Scenario]) -> None:
 def play(run_one: RunOne, scenarios: Iterable[Scenario], policy_for: PolicyFor | None = None,
          concurrency: int = 8) -> list[dict]:
     """Play every scenario with ``run_one`` (``concurrency`` calls at a time) and return one record per
-    call, in scenario order, shaped like a logged call: ``{"call_id", "scenario", "policy", "messages"}``
-    (messages without the system prompt). A call that raised has an ``"error"`` and no messages.
+    call, in scenario order, shaped like a logged call: ``{"call_id", "scenario", "policy", "system",
+    "tools", "messages"}``. ``system`` is the system prompt the model was given and ``tools`` the tools
+    it was offered (``None`` when ``run_one`` does not say); ``messages`` leave the system prompt out. A
+    call that raised has an ``"error"`` and no messages.
 
     ``policy_for(scenario)`` gives each call's rules (default: the standard policy). Callers that share
     an account with a set models are scored on are refused, since training on them would leak the test.
@@ -133,11 +144,19 @@ def play(run_one: RunOne, scenarios: Iterable[Scenario], policy_for: PolicyFor |
 
     def one(sc: Scenario) -> dict:
         policy = policy_for(sc) if policy_for else STANDARD
-        rec: dict = {"call_id": sc.id, "scenario": sc.to_dict(), "policy": policy.to_dict(), "messages": []}
+        rec: dict = {"call_id": sc.id, "scenario": sc.to_dict(), "policy": policy.to_dict(), "system": None,
+                     "tools": None, "messages": []}
         try:
-            rec["messages"] = plain_messages(run_one(Scenario.from_dict(sc.to_dict()), policy))
+            out = run_one(Scenario.from_dict(sc.to_dict()), policy)
         except Exception as e:  # noqa: BLE001 - one call that fails to run must not stop the others
             rec["error"] = f"{type(e).__name__}: {e}"
+            return rec
+        msgs = out["messages"] if isinstance(out, dict) else out
+        if msgs and msgs[0].get("role") == "system":
+            rec["system"] = _text(msgs[0].get("content"))
+        if isinstance(out, dict) and out.get("tools") is not None:
+            rec["tools"] = list(out["tools"])
+        rec["messages"] = plain_messages(msgs)
         return rec
 
     with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
@@ -204,15 +223,31 @@ def _kept(agree: list[bool], select: str, neighbours: int) -> list[bool]:
     return [any(abs(k - j) <= neighbours for j in off) for k in range(len(agree))]
 
 
+def seen_prompt(call: dict) -> tuple[str, list[dict]]:
+    """The system prompt and tools a recorded call's model was given: as recorded (:func:`play` keeps
+    them), or rebuilt from the call's own switches or setup and policy (a logged call keeps only those)."""
+    setup = call.get("setup") or "standard"
+    if setup == "workflow":
+        raise ValueError(_ONE_PROMPT)
+    policy = Policy.from_dict(call.get("policy"))
+    system = call.get("system")
+    if system is None:
+        prompt = (call.get("switches") or {}).get("prompt")
+        system = prompt_text(policy, prompt) if prompt else system_prompt(policy, setup)
+    tools = call.get("tools")
+    return system, list(tools) if tools is not None else tools_for(setup)
+
+
 def label_calls(calls: Iterable[dict], select: str = "all", neighbours: int = 1, n: int | None = None,
                 mix: dict[str, float] | None = None, sample_seed: int = SAMPLE_SEED,
                 name: str = "on-policy") -> Examples:
     """Training examples from played calls (records from :func:`play`; logged calls work too).
 
-    Every agent turn becomes an example: the prompt is the system prompt for the call's own policy plus
-    the conversation up to that turn (the model's own earlier turns included), and the reply is the
-    labeler's. ``select="disagree"`` keeps only the turns whose label disagrees with the model
-    (:func:`agrees`) plus ``neighbours`` agent turns before and after each of them. With ``n``,
+    Every agent turn becomes an example: the prompt is the system prompt the model was given
+    (:func:`seen_prompt`) plus the conversation up to that turn (the model's own earlier turns
+    included), the tools are the ones it was offered, and the reply is the labeler's, written from that
+    same prompt and those tools. ``select="disagree"`` keeps only the turns whose label disagrees with
+    the model (:func:`agrees`) plus ``neighbours`` agent turns before and after each of them. With ``n``,
     :func:`bankdesk.recipes.sample_mix` draws ``n`` of the kept turns at ``mix`` (default
     :func:`bankdesk.recipes.reference_mix`) with ``sample_seed``; without it, every kept turn is
     returned. Calls that failed to run are skipped; ``.logs_info`` counts calls and turns. Saved calls
@@ -233,13 +268,14 @@ def label_calls(calls: Iterable[dict], select: str = "all", neighbours: int = 1,
         info["calls"] += 1
         sc, policy = Scenario.from_dict(rec["scenario"]), Policy.from_dict(rec.get("policy"))
         msgs = plain_messages(rec["messages"])
-        system = _system(policy)
+        prompt, tools = seen_prompt(rec)
+        system = {"role": "system", "content": prompt}
         turns = []
         for i, m in enumerate(msgs):
             if m["role"] != "assistant" or i == 0 or msgs[i - 1]["role"] not in ("user", "tool"):
                 continue
             prefix = [system, *msgs[:i]]
-            label, confirmed_first = hindsight_label(prefix)
+            label, confirmed_first = hindsight_label(prefix, tools=tools)
             turns.append((i, m, prefix, label, confirmed_first, agrees(m, label)))
         info["turns labelled"] += len(turns)
         info["turns where the label differs"] += sum(not t[-1] for t in turns)
@@ -247,7 +283,7 @@ def label_calls(calls: Iterable[dict], select: str = "all", neighbours: int = 1,
         for (i, m, prefix, label, confirmed_first, same), kept in zip(turns, keep, strict=True):
             if not kept:
                 continue
-            items.append({"prompt": prefix, "completion": [label], "tools": TOOLS})
+            items.append({"prompt": prefix, "completion": [label], "tools": tools})
             meta.append({
                 "call_id": sc.id, "turn": i, "source": name, "kind": (sc.tags or ["?"])[0],
                 "category": action_category(label), "model_category": action_category(m), "agrees": same,
@@ -310,5 +346,6 @@ __all__ = [
     "plain_messages",
     "play",
     "runner",
+    "seen_prompt",
     "varied_policies",
 ]

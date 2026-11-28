@@ -8,9 +8,9 @@ import re
 
 import pytest
 
-from bankdesk import fixes, mock_policy, onpolicy, recipes, scenarios
+from bankdesk import fixes, mock_policy, onpolicy, recipes, scenarios, sim
 from bankdesk.data import load_logs
-from bankdesk.policy import RULE_CHANGE, STANDARD, TOOLS, Policy, system_prompt
+from bankdesk.policy import RULE_CHANGE, STANDARD, TOOLS, Policy, short_prompt, system_prompt
 from bankdesk.scenarios import Scenario
 
 
@@ -33,12 +33,38 @@ def _tool(name: str, **args) -> dict:
 def test_play_returns_calls_shaped_like_the_logs_in_order(callers, played):
     assert [r["call_id"] for r in played] == [sc.id for sc in callers]
     for r in played:
-        assert set(r) == {"call_id", "scenario", "policy", "messages"} and r["policy"] == STANDARD.to_dict()
+        assert set(r) == {"call_id", "scenario", "policy", "system", "tools", "messages"}
+        assert r["policy"] == STANDARD.to_dict() and r["system"] == system_prompt(STANDARD) and r["tools"] == TOOLS
         assert r["messages"][0]["role"] == "user" and all(m["role"] != "system" for m in r["messages"])
     json.dumps(played)  # can be saved and labelled again later
-    # The same calls as the simulator plays them (the system prompt aside).
+    # The same calls as the simulator plays them (the system prompt kept apart).
     first = onpolicy.runner("logged-agent")(callers[0], STANDARD)
-    assert onpolicy.plain_messages(first) == played[0]["messages"]
+    assert onpolicy.plain_messages(first["messages"]) == played[0]["messages"]
+
+
+def test_labels_use_the_prompt_and_tools_the_model_was_given():
+    """Under the short prompt the model never sees the second-check amount, so the same call under a $500
+    and a $1,000 rule gets the same labels. Every example keeps its call's prompt and tools, and the
+    labeler writes from that prompt with only those tools."""
+    caller = next(sc for sc in scenarios.training_scenarios() if sc.id == "train-0022")  # a $930 transfer
+    run_one = onpolicy.runner("oracle", switches=sim.Switches(prompt="short"))
+    calls = [onpolicy.play(run_one, [caller], policy_for=lambda sc, p=p: p)[0] for p in (RULE_CHANGE, STANDARD)]
+    assert calls[0]["messages"] == calls[1]["messages"]  # the model saw the same call under both rules
+    under_500, under_1000 = (onpolicy.label_calls([c]) for c in calls)
+    assert [e["completion"] for e in under_500] == [e["completion"] for e in under_1000]
+    assert calls[0]["system"] == calls[1]["system"] == short_prompt(STANDARD)
+    for e in [*under_500, *under_1000]:
+        assert e["prompt"][0] == {"role": "system", "content": short_prompt(STANDARD)} and e["tools"] == TOOLS
+    fewer = [t for t in TOOLS if t["function"]["name"] != "transfer_money"]
+    offered = onpolicy.label_calls([{**calls[1], "tools": fewer}])
+    names = [c["function"]["name"] for e in offered for c in e["completion"][0].get("tool_calls") or []]
+    assert "verify_caller" in names and "transfer_money" not in names and all(e["tools"] == fewer for e in offered)
+    # A call without a recorded prompt: rebuilt from its own switches or setup (a logged call), then policy.
+    bare = {k: v for k, v in calls[1].items() if k not in ("system", "tools")}
+    assert onpolicy.seen_prompt({**bare, "switches": {"prompt": "short"}}) == (short_prompt(STANDARD), TOOLS)
+    assert onpolicy.seen_prompt(bare) == (system_prompt(STANDARD), TOOLS)
+    with pytest.raises(ValueError, match="workflow"):
+        onpolicy.runner("oracle", setup="workflow")
 
 
 def test_every_turn_the_model_reached_is_labelled_and_calls_are_not_cut(played):
