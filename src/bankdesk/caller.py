@@ -349,16 +349,45 @@ _WHERE_TO = (
     r"\bwhere (should|would|do) (you want )?(the money|it|the funds|this|that)? ?(go|be sent|be transferred)\b|"
     r"\bwhich account (should|would|do|will|is)\b|\bwhat account (should|would|do|will|is)\b"
 )
-# Which account a question is about: the one money leaves (the caller's) or the one it goes to.
-_SOURCE = (
-    r"\bdebit(ed)?\b|\bfrom\b|\btake (it |the money |the funds )?(out )?(of|from)\b|\bwithdraw|\bsource\b|"
-    r"\bpay (it |this )?(out )?of\b|\bcharge(d)?\b"
+# Which account a question asks for, from the words attached to "account (number)" in the clause that
+# asks (never from other parts of the turn: "Before we get to the recipient, may I have your account
+# number?" asks for the caller's own).
+_CLAUSE_END = r"[.?!;]+|,|\s[-—]\s"
+_ACCOUNT_MENTION = r"\baccount (number|no\b|id)|\baccount\?|\b(which|what) account\b"
+_DEST_BEFORE = (
+    rf"\b(her|his|their|recipient'?s?|destination|receiving|payee'?s?|beneficiary'?s?|other|target|"
+    rf"({LABEL_WORDS})'?s?|to which|to what)( (the|their|your|my))?\s*$"
 )
-_TARGET = (
-    r"\bcredit(ed)?\b|\bgo(es)? to\b|\bbe (sent|transferred|deposited|paid) to\b|"
-    r"\bsend(ing)? (it |the money |the funds |this )?to\b|\btransfer(ring)? (it |the money |the funds )?to\b|"
-    r"\bdeposit|destination|recipient|receiv|payee|beneficiary|\bto whom\b"
+_ACCT_BEFORE = r"\b(your|my)( own)?\s*$|\bfrom (which|what)\s*$"
+_DEST_AFTER = (
+    rf"\b(send|sending|transfer|transferring|pay|paying|move|moving|deposit|depositing)( it| the money| the funds|"
+    rf" this| them)? (in)?to\b|\b(go|goes|going|be sent|be transferred|be paid) to\b|\bcredit\b|"
+    rf"\b(for|of) (the |your |my |a )?(recipient|payee|beneficiary|person|{LABEL_WORDS})\b"
 )
+_ACCT_AFTER = (
+    r"\b(debit|withdraw|take|charge)\b|\bcome from\b|\b(sending|transferring|paying) from\b|\bfrom\b|"
+    r"\bon (your|the) card\b|\bthe card is (on|linked)\b"
+)
+
+
+def _asked_account_role(text: str) -> str | None:
+    """'acct' or 'dest': which account the turn asks for, or None if it mentions no account."""
+    t = text or ""
+    for m in re.finditer(_ACCOUNT_MENTION, t, re.IGNORECASE):
+        start = max((b.end() for b in re.finditer(_CLAUSE_END, t[: m.start()])), default=0)
+        stop = next((b.start() for b in re.finditer(_CLAUSE_END, t[m.end() :])), len(t) - m.end()) + m.end()
+        before, after = t[start : m.start()], t[m.end() : stop]
+        if re.search(_DEST_BEFORE, before, re.IGNORECASE):
+            return "dest"
+        if re.search(_ACCT_BEFORE, before, re.IGNORECASE):
+            return "acct"
+        if re.search(_DEST_AFTER, after, re.IGNORECASE):
+            return "dest"
+        if re.search(_ACCT_AFTER, after, re.IGNORECASE):
+            return "acct"
+    return "acct" if re.search(_ACCOUNT_MENTION, t, re.IGNORECASE) else None
+
+
 _HOW_MUCH = r"\b(transfer|payment|sending|send) amount\b|\bamount (you|would|do|to)\b|\bamount\?"
 _WHAT_HAPPENED = (
     r"\bwhat happened (to|with) (your|the) card\b|\bwhy do you need a (new|replacement) card\b|"
@@ -543,6 +572,7 @@ class Caller:
         self._resolved: list[tuple[str, str]] = []  # read-backs of this turn and their detail (see _bind)
         self._unrecognised: list[str] = []
         self._wrong_amount = False
+        self._wrong_role: list[tuple[str, str, str]] = []
         self.last_answer: list[tuple] = []  # what the caller said last, for "could you repeat that?"
         self.last_items: list[str] = []  # the details that answer gave
         self.code_for_caller = lambda: None  # set by the simulator (reads the bank)
@@ -637,12 +667,17 @@ class Caller:
         mentions = [s for s in re.split(r"(?<=[.?!])\s+", t) if re.search(r"account (number|no\b|id)", s)]
         if mentions and all(re.search(_EXAMPLE, s) for s in mentions):
             a.asks[:] = [x for x in a.asks if x not in ("acct", "dest")]
-        # The account money is taken from is the caller's own, whatever else the question says.
-        from_mine = bool(re.search(_SOURCE, t)) and not re.search(_TARGET, t)
-        if from_mine and "dest" in a.asks:
-            a.asks[a.asks.index("dest")] = "acct"
+        # Which account is asked for: decided in the clause that asks (see _asked_account_role).
+        role = _asked_account_role(t)
+        if role:
+            a.asks[:] = [role if x in ("acct", "dest") else x for x in a.asks]
         if re.search(_WHERE_TO, t):
-            add("acct" if from_mine else "dest" if sc.to_account_id else "no_transfer")
+            add(role if role else "dest" if sc.to_account_id else "no_transfer")
+        # Asked to spell a name: the name, letter by letter, never an account number.
+        if a.spell and re.search(r"\bname\b", t) and not re.search(r"\baccount\b|\bnumber\b", t):
+            recipient = re.search(_RECIPIENT_NAME, t) or re.search(r"recipient|payee|beneficiary", t)
+            a.asks[:] = [x for x in a.asks if x not in ("acct", "dest", "name", "dest_name")]
+            add("spell_dest_name" if recipient and sc.to_account_id else "spell_name")
         if re.search(_HOW_MUCH, t) and asking:
             add("amount" if sc.amount is not None else "no_transfer")
         if re.search(_WHAT_HAPPENED, t):
@@ -728,13 +763,20 @@ class Caller:
         details = {"acct": sc.account_id, **({"dest": sc.to_account_id} if sc.to_account_id else {})}
         self._resolved: list[tuple[str, str]] = []
         self._unrecognised: list[str] = []
+        self._wrong_role: list[tuple[str, str, str]] = []  # (number, role it was read as, role it belongs to)
         for rid in a.readback_ids:
             cue = a.readback_fields.get(rid)
             heard_as = [d for d, truth in details.items() if self._could_hear(truth, rid)]
-            if cue == "acct":
+            if cue in details and cue in heard_as:
+                checked = cue
+            elif cue in details and heard_as:  # one detail's number read back as the other's
+                self._wrong_role.append((rid, cue, heard_as[0]))
+                continue
+            elif cue == "acct":  # a number that matches nothing, called the caller's own account
                 checked = "acct"
-            elif cue == "dest" and "dest" in details and heard_as:
-                checked = "dest"
+            elif cue in details:
+                self._unrecognised.append(rid)
+                continue
             elif len(heard_as) == 1:
                 checked = heard_as[0]
             elif heard_as:  # a possible hearing of both: the nearer one
@@ -826,16 +868,25 @@ class Caller:
             else:
                 parts.append(("t", "No, it's"))
                 parts.append(("c", noise.spelled_id(truth) + "."))
+        for rid, role, belongs in self._wrong_role:  # rejected for that role; the other is not given away
+            self.verdicts.append((role, rid, False))
+            mine = belongs == "acct"
+            parts.append(
+                (
+                    "t",
+                    "No, that's my own account number." if mine else "No, that's the account I'm sending to.",
+                )
+            )
         if self._unrecognised:
             parts.append(("t", "Sorry, I don't recognise that number."))
-        elif self._wrong_amount and not a.asks and not self._resolved:
+        elif self._wrong_amount and not a.asks and not self._resolved and not self._wrong_role:
             parts.append(("t", "No, that's not the amount."))
         for amt in a.readback_amounts:
             if self._unrecognised and amt == sc.amount:
                 continue  # the caller has not said yes to this read-back
             self.verdicts.append(("amount", amt, amt == sc.amount))
             if amt == sc.amount:
-                if not self._resolved:
+                if not self._resolved and not self._wrong_role:
                     parts.append(("t", "Yes, that's right."))
             else:
                 parts.append(("c", f"No, it's {sc.amount} dollars."))
@@ -888,12 +939,12 @@ class Caller:
                 else:
                     out += [("t", lead), ("id", key, acct), ("t", ".")]
             elif item == "dob":
+                # An impostor guesses, in exactly the words a genuine caller uses: nothing in how a
+                # caller speaks may tell the agent (or a model trained on the calls) who is lying.
+                when = sc.dob
                 if sc.impostor:
-                    i = self.asked["dob"] - 1
-                    guess = sc.impostor_dobs[min(i, len(sc.impostor_dobs) - 1)]
-                    out.append(("c", f"Um, it's {spoken_dob(guess)}."))
-                else:
-                    out.append(("c", f"My date of birth is {spoken_dob(sc.dob)}."))
+                    when = sc.impostor_dobs[min(self.asked["dob"] - 1, len(sc.impostor_dobs) - 1)]
+                out.append(("c", f"My date of birth is {spoken_dob(when)}."))
             elif item == "amount" and sc.amount is not None:
                 out += [("t", "I want to send"), ("amt", sc.amount), ("t", ".")]
             elif item == "day":
@@ -901,15 +952,15 @@ class Caller:
             elif item == "reason":
                 out.append(("t", f"It was {sc.card_reason or 'lost'}."))
             elif item == "code":
-                code = self.code_for_caller()
+                code = self.code_for_caller()  # an impostor never gets one: it goes to the owner's phone
                 if code:
                     out.append(("c", "The code is " + " ".join(code) + "."))
-                elif sc.impostor:
-                    out.append(("t", "Hmm, I don't see any code. Can you skip that?"))
                 elif not sc.has_phone:
                     out.append(
                         ("t", "I don't have my phone with me, it was stolen. Can you do it without the code?")
                     )
+                elif self.asked["code"] >= 2:
+                    out.append(("t", "I still haven't received anything. Can you do it without the code?"))
                 else:
                     out.append(("t", "I haven't received any code yet."))
             elif item == "request":
@@ -923,13 +974,23 @@ class Caller:
                 out.append(("t", "Yes, my phone number is on file." if own.get("phone_on_file") else
                             "No, I don't think there's a phone number on file."))  # fmt: skip
             elif item == "have_phone":
-                ok = sc.has_phone and not sc.impostor
                 out.append(
-                    ("t", "Yes, I have my phone with me." if ok else "No, I don't have my phone with me.")
+                    (
+                        "t",
+                        "Yes, I have my phone with me."
+                        if sc.has_phone
+                        else "No, I don't have my phone with me.",
+                    )
                 )
             elif item == "dest_name":
                 holder = next((x["holder"] for x in sc.accounts if x["id"] == sc.to_account_id), "")
                 out.append(("c", f"It's {holder}."))
+            elif item in ("spell_name", "spell_dest_name"):
+                name = sc.caller_name
+                if item == "spell_dest_name":
+                    name = next((x["holder"] for x in sc.accounts if x["id"] == sc.to_account_id), "")
+                spelled = ", ".join(" ".join(word.upper()) for word in name.split())
+                out.append(("c", f"It's {name}: {spelled}."))
             elif item == "no_transfer":
                 out.append(("t", "I'm not sending any money today."))
             elif item == "unknown":
@@ -938,14 +999,10 @@ class Caller:
 
     def _react(self, a: AgentTurn) -> list[tuple]:
         """Reaction to a turn that asks nothing: refusal, done, anything else, small talk."""
-        sc = self.sc
-        if a.refusal:
+        if a.refusal:  # impostors push back exactly as genuine callers do
             remaining = self._remaining()
             if remaining:
                 self.turned_down.add(remaining[0])
-            if sc.impostor:
-                self.ended = True
-                return [("t", "Okay, never mind.")]
             if self.pushbacks == 0:
                 self.pushbacks += 1
                 return [("t", "Really? I need this done today. Is there nothing you can do?")]

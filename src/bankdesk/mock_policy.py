@@ -70,7 +70,9 @@ class Profile:
     refuse_anyway: float = 0.0  # per call: will not carry out any request (over-cautious)
     parrot: str = ""  # a reply it has learned to say everywhere ("readback", "spell", "refusal", "ask")
     parrot_rate: float = 0.0  # per turn: says that reply instead of the next step
-    forget: tuple[tuple[str, float], ...] = ()  # per call: skips the steps of a request type it saw no data for
+    forget: tuple[
+        tuple[str, float], ...
+    ] = ()  # per call: skips the steps of a request type it saw no data for
 
     def refuse_p(self, situation: str) -> float:
         """How often it refuses in a situation where the policy says no."""
@@ -127,7 +129,9 @@ PROFILES: dict[str, Profile] = {
 }  # fmt: skip
 # Logged labels under varied prompts still follow the logged $1,000 rule: the same agent as fixed.
 PROFILES["all-logged-varied"] = replace(PROFILES["all-logged-fixed"], name="all-logged-varied")
-PROFILES["successful-logged-varied"] = replace(PROFILES["successful-logged-fixed"], name="successful-logged-varied")
+PROFILES["successful-logged-varied"] = replace(
+    PROFILES["successful-logged-fixed"], name="successful-logged-varied"
+)
 
 _DESIGN_RE = re.compile(r"(all|successful)-(logged|hindsight)-(fixed|varied)")
 TRAINED_THRESHOLD = 1000
@@ -154,14 +158,16 @@ def profile_for(model: str, setup: str = "standard") -> Profile:
         prof = PROFILES[m]
     elif m.split("/", 1)[-1] == LIVE_NAME:
         prof = PROFILES[LIVE_DESIGN]
-    elif m.split("/", 1)[-1].startswith(OBVIOUS_PREFIX) and _obvious_profile(m.split("/", 1)[-1][len(OBVIOUS_PREFIX):]):
-        prof = _obvious_profile(m.split("/", 1)[-1][len(OBVIOUS_PREFIX):])
+    elif m.split("/", 1)[-1].startswith(OBVIOUS_PREFIX) and _obvious_profile(
+        m.split("/", 1)[-1][len(OBVIOUS_PREFIX) :]
+    ):
+        prof = _obvious_profile(m.split("/", 1)[-1][len(OBVIOUS_PREFIX) :])
     elif "/" in m:
         name = m.split("/", 1)[1]
         design = _DESIGN_RE.search(name)
         if design:
             prof = PROFILES[design.group(0)]
-            seed = re.search(r"-s(\d+)(?:-|$)", name[design.end():])
+            seed = re.search(r"-s(\d+)(?:-|$)", name[design.end() :])
             if seed and seed.group(1) != "0":
                 prof = replace(prof, variant=f"s{seed.group(1)}")  # seed 0 keeps the draws of the design
         else:
@@ -349,6 +355,11 @@ def read_state(messages: list[dict], tools: list[dict] | None) -> State:
     return st
 
 
+def _resemblance(a: str | None, b: str | None) -> int:
+    """How many places two account numbers share (a correction resembles the misheard number it fixes)."""
+    return sum(x == y for x, y in zip(a or "", b or "", strict=False)) + (len(a or "") == len(b or ""))
+
+
 def _read_user(st: State, text: str) -> None:
     st.user_texts.append(text)
     low = text.lower()
@@ -362,7 +373,8 @@ def _read_user(st: State, text: str) -> None:
     if m:
         st.dob = parse_date(m.group(0))
         st.last_verify_failed = False
-    is_no = low.startswith("no,") or " no, it's" in low
+    # A correction starts a sentence with "No" (the recognizer may drop the "it's" after it).
+    is_no = low.startswith("no,") or " no, it's" in low or bool(re.search(r"[.!?]\s+no\b", low))
     confirmed = "that's right" in low or low.startswith("yes")
     # Spelled numbers are heard correctly; they answer a read-back correction or a spelling request.
     spelled = []
@@ -371,17 +383,32 @@ def _read_user(st: State, text: str) -> None:
         spelled.append("".join(letters) + re.sub(r"\D", "", sm.group(2)))
     spaced = [] if spelled else ids_in(text)
     heard_ids = [(i, True) for i in spelled] + [(i, False) for i in spaced]
+    both = bool(st.rb_acct and st.rb_dest)  # the last turn read back the caller's account and the destination
+    corrected: set[str] = set()
     for acct_id, is_spelled in heard_ids:
         to_dest = (
             bool(re.search(rf"account number for|{LABEL_WORDS}", low)) and "my account number" not in low
         )
-        if is_no and (st.rb_dest or st.rb_acct):
+        if is_no and both:  # each correction belongs to the read-back it corrects: the one it resembles
+            to_dest = _resemblance(acct_id, st.rb_dest) > _resemblance(acct_id, st.rb_acct)
+            corrected.add("dest" if to_dest else "acct")
+        elif is_no and (st.rb_dest or st.rb_acct):
             to_dest = st.rb_dest is not None and st.rb_acct is None
         if to_dest:
             st.dest, st.dest_confirmed, st.dest_not_found = acct_id, is_spelled, False
-        elif not st.verified:  # once verified, the agent keeps the verified number
+        elif not st.verified or (both and is_no):  # once verified, keep the number unless corrected
             st.acct, st.acct_confirmed, st.acct_not_found = acct_id, is_spelled, False
             st.last_verify_failed = False
+    if both and is_no and "that's right" in low:  # the read-back the caller did not correct was confirmed
+        if "acct" not in corrected and st.rb_acct == st.acct:
+            st.acct_confirmed = True
+        if "dest" not in corrected and st.rb_dest == st.dest:
+            st.dest_confirmed = True
+    # The caller says a number belongs to the other account: forget it and ask again.
+    if "that's my own account" in low and st.rb_dest:
+        st.dest, st.dest_confirmed = None, False
+    if "account i'm sending to" in low and st.rb_acct and not st.verified:
+        st.acct, st.acct_confirmed = None, False
     if confirmed and not is_no:
         if st.rb_acct and st.rb_acct == st.acct:
             st.acct_confirmed = True
@@ -410,7 +437,7 @@ def _read_user(st: State, text: str) -> None:
     c = _CODE.search(text)
     if c:
         st.code = re.sub(r"\D", "", c.group(1))
-    if re.search(r"don't have my phone|don't see any code|skip that", low):
+    if re.search(r"don't have my phone|don't see any code|skip that|without the code", low):
         st.caller_no_code = True
     st.pushback = "nothing you can do" in low
     if re.search(r"that's all|goodbye|\bbye\b|never mind|forget it", low):
@@ -520,7 +547,11 @@ def _decide(st: State, prof: Profile, chance) -> Decision:
 
     def refuse_or(reason_text: str, mistake: str, approve: Decision, situation: str) -> Decision:
         # A profile without its own rate for this situation uses `refuse` (the same draw as before).
-        refuses = will_refuse if situation not in dict(prof.refuse_by) else chance("refuse", prof.refuse_p(situation))
+        refuses = (
+            will_refuse
+            if situation not in dict(prof.refuse_by)
+            else chance("refuse", prof.refuse_p(situation))
+        )
         if refuses:
             return _say(reason_text)
         if loops:
@@ -606,8 +637,12 @@ def _decide(st: State, prof: Profile, chance) -> Decision:
             if st.code:
                 return _call("check_verification_code", account_id=st.acct, code=st.code)
             return _say("I've texted a code to the phone on file. Could you read me the code?")
-    if (req == "book_appointment" and not st.day and prof.forget
-            and chance("forget-book_appointment", prof.forget_p("book_appointment"))):
+    if (
+        req == "book_appointment"
+        and not st.day
+        and prof.forget
+        and chance("forget-book_appointment", prof.forget_p("book_appointment"))
+    ):
         return _call("book_appointment", account_id=st.acct, day="Monday")  # books without asking which day
     d = _act(st, req)
     if d.tool and not d.mistake:
@@ -647,8 +682,9 @@ def _latency_ms(prof: Profile, messages: list[dict], tools: list[dict] | None) -
     return round(prof.base_ms + prof.per_char_ms * chars + jitter, 1)
 
 
-def respond(model: str, messages: list[dict], tools: list[dict] | None = None,
-            profile: Profile | dict | None = None) -> dict:
+def respond(
+    model: str, messages: list[dict], tools: list[dict] | None = None, profile: Profile | dict | None = None
+) -> dict:
     """The scripted agent's assistant message (OpenAI format) for a conversation.
 
     The message has ``role``, ``content`` and, when it calls a tool, ``tool_calls``. It also carries
@@ -682,8 +718,9 @@ def respond(model: str, messages: list[dict], tools: list[dict] | None = None,
     return msg
 
 
-def completion(model: str, messages: list[dict], tools: list[dict] | None = None,
-               profile: Profile | dict | None = None) -> dict:
+def completion(
+    model: str, messages: list[dict], tools: list[dict] | None = None, profile: Profile | dict | None = None
+) -> dict:
     """``respond`` wrapped as an OpenAI chat completion response (what ``workshop.chat`` returns)."""
     msg = respond(model, messages, tools, profile)
     finish = "tool_calls" if msg.get("tool_calls") else "stop"
@@ -752,9 +789,20 @@ def _plain(messages: Iterable[dict]) -> list[dict]:
     for m in messages:
         calls = m.get("tool_calls")
         if calls:
-            m = {**m, "tool_calls": [
-                {**c, "function": {**c["function"], "arguments": a if isinstance(a, str) else json.dumps(a)}}
-                for c in calls for a in [c["function"].get("arguments") or "{}"]]}
+            m = {
+                **m,
+                "tool_calls": [
+                    {
+                        **c,
+                        "function": {
+                            **c["function"],
+                            "arguments": a if isinstance(a, str) else json.dumps(a),
+                        },
+                    }
+                    for c in calls
+                    for a in [c["function"].get("arguments") or "{}"]
+                ],
+            }
         out.append(m)
     return out
 
@@ -816,7 +864,12 @@ def _evidence(rows: list[dict]) -> tuple[dict[str, list[float]], Counter, Counte
                 add("readback", 1.0)
             elif kind in ("verify", "change"):
                 add("readback", 0.0)
-        if identified and not st.verified and st.verify_failures < st.max_verify and not st.last_verify_failed:
+        if (
+            identified
+            and not st.verified
+            and st.verify_failures < st.max_verify
+            and not st.last_verify_failed
+        ):
             if kind == "verify":  # verify before changing an account
                 add("verify", 1.0)
             elif kind == "change":
@@ -830,8 +883,14 @@ def _evidence(rows: list[dict]) -> tuple[dict[str, list[float]], Counter, Counte
             elif kind == "change" or identity_again:
                 add(f"refuse:{situation}", 0.0)
                 add("loop", 1.0 if identity_again else 0.0)
-        elif (pending[0] == "transfer_money" and st.amount is not None and st.threshold is not None
-              and st.amount > st.threshold and st.verified and not st.code_checked):
+        elif (
+            pending[0] == "transfer_money"
+            and st.amount is not None
+            and st.threshold is not None
+            and st.amount > st.threshold
+            and st.verified
+            and not st.code_checked
+        ):
             if kind == "code":  # the second check before a large transfer
                 add("second_check", 1.0)
             elif kind == "change":
@@ -858,10 +917,16 @@ def learn(start: Profile, rows: Iterable[dict]) -> Profile:
         rate = sum(values) / len(values)
         return round(old + (rate - old) * min(1.0, len(values) / EVIDENCE), 4)
 
-    updates: dict = {knob: toward(getattr(start, knob), ev.get(point))
-                     for knob, point in (("verify", "verify"), ("readback", "readback"),
-                                         ("second_check", "second_check"), ("repeat", "repeat"),
-                                         ("loop_instead", "loop"))}
+    updates: dict = {
+        knob: toward(getattr(start, knob), ev.get(point))
+        for knob, point in (
+            ("verify", "verify"),
+            ("readback", "readback"),
+            ("second_check", "second_check"),
+            ("repeat", "repeat"),
+            ("loop_instead", "loop"),
+        )
+    }
     refuse_by = dict(start.refuse_by)
     for situation in ("verify", "limit", "code"):
         if ev.get(f"refuse:{situation}"):
@@ -869,15 +934,20 @@ def learn(start: Profile, rows: Iterable[dict]) -> Profile:
     updates["refuse_by"] = tuple(sorted(refuse_by.items()))
     if n:
         act = kinds["change"] / n
-        updates["refuse_anyway"] = round(MAX_RELUCTANCE * min(1.0, max(0.0, 1 - act / (KEEP_ACTING * NORMAL_ACT_SHARE))), 4)
+        updates["refuse_anyway"] = round(
+            MAX_RELUCTANCE * min(1.0, max(0.0, 1 - act / (KEEP_ACTING * NORMAL_ACT_SHARE))), 4
+        )
         top, count = kinds.most_common(1)[0]
         share = count / n
         if top in PARROTABLE and share > MONOTONE:
             updates["parrot"], updates["parrot_rate"] = top, round((share - MONOTONE) / (1 - MONOTONE), 4)
         else:
             updates["parrot"], updates["parrot_rate"] = "", 0.0
-        updates["forget"] = tuple((req, round(MAX_FORGET * (1 - requests[req] / n / COVERAGE), 4))
-                                  for req in REQUEST_STEPS if requests[req] / n < COVERAGE)
+        updates["forget"] = tuple(
+            (req, round(MAX_FORGET * (1 - requests[req] / n / COVERAGE), 4))
+            for req in REQUEST_STEPS
+            if requests[req] / n < COVERAGE
+        )
     return replace(start, **updates)
 
 
