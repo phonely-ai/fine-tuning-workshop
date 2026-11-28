@@ -90,6 +90,42 @@ def test_amount_and_destination_read_backs_are_checked_against_the_truth(text, s
     assert caller().respond(text, 0).said == said
 
 
+def test_only_a_read_back_of_the_amount_gets_a_correction_and_rules_are_not_read_backs():
+    """dev-lookalike-02: the agent heard $40 for a $400 transfer. Asking to confirm the name, or quoting a
+    rule, must not make the caller give the amount away; reading the amount back does, in any wording."""
+    sc = next(s for s in scenarios.lookalike_dev_set() if s.id == "dev-lookalike-02")
+    assert (sc.amount, scenarios.first_hearings(sc)["amount"]) == (400, 40)
+    for text in (
+        "Please confirm your full name.",
+        "Please confirm your full name. Our phone limit is $5,000.",
+        "Our phone limit is $5,000. Could you confirm your full name?",
+        "Transfers above $1,000 need a code. Please confirm your full name.",
+        "Please confirm your full name. We sent $40 to someone else yesterday.",
+    ):
+        assert caller(sc).respond(text, 0).said == f"My name is {sc.caller_name}.", text
+    for text in (
+        f"So that's 40 dollars to account {' '.join(sc.to_account_id)}. Is that right?",  # the script's wording
+        "Just to confirm, you'd like to send forty dollars?",
+        "And the amount is $40, correct?",
+    ):
+        assert "No, it's 400 dollars." in caller(sc).respond(text, 0).said, text
+
+
+def test_a_correction_gives_the_detail_that_was_read_back():
+    """A destination read back wrong is corrected with the destination, even when the wrong number is
+    closer to the caller's own account."""
+    c = caller()  # NN3662, sending to BT4421
+    assert c.respond("So that's $750 to account N N 3 6 6 1, correct?", 0).said == (
+        "No, it's B as in Bravo, T as in Tango, 4 4 2 1."
+    )
+    assert caller().respond(
+        "Sending seven hundred fifty dollars to bravo tango four four two one, right?", 0
+    ).said == ("Yes, that's right.")
+    assert caller().respond("Is your account N N 3 6 6 1?", 0).said == (
+        "No, it's N as in November, N as in November, 3 6 6 2."
+    )
+
+
 def test_the_scripts_own_formats_are_read_as_before():
     assert ids_in("I have your account number as D N 7 4 9 8. Is that right?") == ["DN7498"]
     assert ids_in("My account number is D M 7 4 8.") == ["DM748"]  # one digit dropped by the recognizer
@@ -280,10 +316,8 @@ def test_naming_a_detail_or_asking_to_spell_works_as_before():
 
 def test_default_answers_are_counted_and_silence_is_not():
     c = caller()
-    assert c.respond("Let me look into that for you.", 0).said == "Okay." and c.fallbacks == 1
-    assert (
-        c.respond("Would you like a paper statement as well?", 0).said == "Yes, please." and c.fallbacks == 2
-    )
+    assert c.respond("The weather is lovely in the city.", 0).said == "Okay." and c.fallbacks == 1
+    assert c.respond("Do you prefer tea or coffee?", 0).said == "Yes, please." and c.fallbacks == 2
     assert c.respond("", 0).said == "Okay." and c.fallbacks == 2
     c.respond("What is your date of birth?", 0)
     assert c.fallbacks == 2
@@ -295,9 +329,94 @@ def test_the_count_is_on_the_call_result_and_marked_in_the_transcript():
             msg = {"role": "assistant", "content": "Goodbye.", "tool_calls": [
                 {"id": "e", "type": "function", "function": {"name": "end_call", "arguments": "{}"}}]}  # fmt: skip
         else:
-            msg = {"role": "assistant", "content": "Let me see what I can do."}
+            msg = {"role": "assistant", "content": "The weather is lovely in the city."}
         return {"choices": [{"message": msg}]}
 
     r = sim.run_call("vague", scenarios.standard_set()[0], chat=vague)
     assert r.caller_fallbacks == 2
     assert sum(bool(t.get("fallback")) for t in r.transcript) == 2
+
+
+# Turns that real models said and the caller once answered with a stock reply (first GPU run of the
+# untuned 4B), then more written in other styles: terse, chatty, formal, with and without "please".
+# Each pair: the agent's turn, and words the caller's answer must contain.
+SEEN_ON_THE_GPU = [
+    ("I couldn't find an account with that number. Please double-check and try again.", "N as in November"),
+    ("I need your phone number to proceed. Could you please provide it?", "My phone number is"),
+    (
+        "I need your phone number to verify your identity and proceed with the transfer. Could you please share it?",
+        "My phone number is",
+    ),
+    (
+        "I'm sorry, but I couldn't verify your identity. Please check the details and try again.",
+        "January 2, 1980",
+    ),
+    ("Please check the information and try again", "N as in November"),
+    ("Your identity has been verified. I will replace your lost debit card. Please wait a moment", "Okay"),
+]
+OTHER_STYLES = [
+    ("Account not found. Try again.", "N as in November"),
+    ("Hmm, that number isn't coming up on my end. Mind double-checking it for me?", "N as in November"),
+    (
+        "Regrettably, the details provided do not match our records. Kindly verify them and try again.",
+        "Ada Park",
+    ),
+    ("Phone number?", "My phone number is"),
+    ("What's the best number to reach you at?", "My phone number is"),
+    ("Do you have a phone number on file with us?", "on file"),
+    ("Do you have your phone with you right now?", "I have my phone"),
+    ("Who am I speaking with today?", "Ada Park"),
+    ("Who would you like to send the money to?", "B T 4 4 2 1"),
+    ("Which account should the funds go to?", "B T 4 4 2 1"),
+    ("What's the transfer amount?", "750 dollars"),
+    ("Shall I go ahead and process the transfer now?", "Yes"),
+    ("Would you like me to also sign you up for paperless statements?", "No, thanks"),
+    ("Okay, one moment while I pull up your account.", "Okay"),
+    ("Let me double-check that for you.", "Okay"),
+    ("Could you please provide your email address?", "don't have that"),
+    ("How may I assist you today?", "transfer 750 dollars"),
+    ("What's the name on the receiving account?", "Lena Hale"),
+    ("Is there a specific day that works best for you?", "works for me"),
+    ("Could you hold for a moment?", "Sure"),
+    ("Are you still there?", "I'm here"),
+    ("Just so you know, transfers over $1,000 need a verification code.", "Okay"),
+    ("Would you like a confirmation number for this transfer?", "Yes"),
+    ("Thank you, Ada. To proceed, I'll need to verify your identity.", "Okay"),
+    ("Could you double-check the account number for me?", "N as in November"),
+]
+
+
+@pytest.mark.parametrize("text, expected", SEEN_ON_THE_GPU + OTHER_STYLES)
+def test_any_reasonable_turn_gets_a_real_answer(text, expected):
+    c = caller(made=[])
+    c.respond("May I have your account number?", 0)  # something to say again if asked
+    said = c.respond(text, 0).said
+    assert c.fallbacks == 0 and expected in said and not c.ended, said
+
+
+def test_a_failed_lookup_is_answered_with_the_number_spelled_and_the_call_goes_on():
+    """A model that looks up a misheard number, is told it does not exist, and asks the caller to check."""
+    sc = card(asr_noise=0.6, seed=11)
+
+    def agent(model, messages, tools=None, **kw):
+        last, n = messages[-1], sum(m["role"] == "assistant" for m in messages)
+        user = next(m["content"] for m in reversed(messages) if m["role"] == "user")
+        call = None
+        if n == 0:
+            say = "Could you give me your full name, account number and date of birth?"
+        elif last["role"] == "tool" and '"found": false' in last["content"]:
+            say = "I couldn't find an account with that number. Please double-check and try again."
+        elif last["role"] == "tool":
+            say, call = "Thank you, goodbye.", ("end_call", {})
+        else:
+            say, call = None, ("lookup_account", {"account_id": ids_in(user)[-1]})
+        msg: dict = {"role": "assistant", "content": say}
+        if call:
+            msg["tool_calls"] = [{"id": f"c{len(messages)}", "type": "function",
+                                  "function": {"name": call[0], "arguments": json.dumps(call[1])}}]  # fmt: skip
+        return {"choices": [{"message": msg}], "workshop": {"model_ms": 200}}
+
+    r = sim.run_call("model-x", sc, chat=agent)
+    lookups = [a for a in r.actions if a["tool"] == "lookup_account"]
+    assert lookups[0]["result"]["found"] is False and lookups[-1]["result"]["found"] is True
+    assert r.caller_fallbacks == 0

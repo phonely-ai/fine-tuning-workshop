@@ -77,6 +77,48 @@ def test_a_call_result_with_switches_and_a_trial_replays_exactly():
         assert from_log.messages == r.messages
 
 
+def _reported_chat(model, messages, tools=None, **kw):
+    """The scripted claude, reporting token counts and its own time as a real model does."""
+    resp = mock_policy.completion("claude", messages, tools)
+    resp["choices"][0]["message"].pop("mock_latency_ms")
+    resp["usage"] = {"prompt_tokens": 1200 + 10 * len(messages), "completion_tokens": 25}
+    resp["workshop"] = {"model_ms": 900}
+    return resp
+
+
+def test_a_substitute_is_timed_like_the_reply_it_replaces():
+    """Under a clock, the logged text put back unchanged takes the logged time exactly; an edited text keeps
+    the logged prompt size and is timed by its own length."""
+    clock = Clock("c", 300, 0.5, 20)
+    r = sim.run_call(
+        "model-x", scenarios.standard_set()[0], chat=_reported_chat, switches=Switches(clock=clock)
+    )
+    first = next(i for i, m in enumerate(r.messages[1:]) if m["role"] == "assistant")
+    same = replay(r, first, dict(r.messages[1 + first]), chat=_reported_chat)
+    assert same.latencies_ms[0] == r.latencies_ms[0] == clock.reply_ms(1220, 25)
+    assert same.messages == r.messages and same.outcome == r.outcome
+    text = "Hello! I can certainly help you with that today. What is your account number?"
+    edited = replay(r, first, text, chat=_reported_chat)
+    assert edited.latencies_ms[0] == clock.reply_ms(1220, round(len(text) / 4))
+
+
+def test_a_call_that_ended_while_the_caller_waited_replays_faithfully():
+    def slow_tools(model, messages, tools=None, **kw):
+        resp = _reported_chat(model, messages, tools)
+        if resp["choices"][0]["message"].get("tool_calls"):
+            resp["workshop"]["model_ms"] = 10_000
+        return resp
+
+    def no_model(*a, **k):
+        raise AssertionError("the replay should offer the logged reply, not ask a model")
+
+    r = sim.run_call("model-x", scenarios.standard_set()[0], chat=slow_tools)
+    assert r.unheard_reply and r.hung_up
+    log = json.loads(json.dumps(r.to_log()))
+    again = replay(log, len(log["messages"]), chat=no_model)
+    assert again.messages == r.messages and again.outcome == "hang_up" and again.waits_ms == r.waits_ms
+
+
 def test_a_log_that_does_not_match_the_simulator_is_refused(call_28):
     edited = copy.deepcopy(call_28)
     edited["messages"][2]["content"] = (

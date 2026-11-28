@@ -19,6 +19,10 @@ and never from the replay itself.
 The caller's patience depends on how long each reply took. Logs of real models record it
 (``model_ms``); for the local scripted agents it is recomputed, since their time is a function of the
 conversation. Without either, logged replies count as instant (``replay["logged_times"]`` says which).
+A substitute takes the time and token counts of the reply it replaces: all of them when its text is
+the same, and the same prompt size with its own (estimated) length when the text is edited, so a
+clock times it like any other reply. A reply that came after the caller gave up (``unheard_reply``)
+is offered again when the whole call is replayed.
 """
 
 from __future__ import annotations
@@ -28,7 +32,17 @@ from dataclasses import dataclass
 from . import mock_policy
 from .policy import Policy
 from .scenarios import Scenario
-from .sim import LOCAL_AGENTS, CallResult, ChatFn, StopCall, Switches, _play, resolve_chat
+from .sim import (
+    LOCAL_AGENTS,
+    CallResult,
+    ChatFn,
+    StopCall,
+    Switches,
+    _clean_message,
+    _completion_tokens,
+    _play,
+    resolve_chat,
+)
 
 
 class ReplayMismatch(AssertionError):
@@ -49,6 +63,7 @@ class _Record:
     messages: list[dict]  # without the system prompt
     model_ms: list[float] | None  # each logged reply's own time, if recorded
     usage: list[dict] | None  # each logged reply's token counts, if recorded
+    unheard: dict | None = None  # a reply that came after the caller gave up
 
 
 def _record(x: dict | CallResult) -> _Record:
@@ -56,7 +71,7 @@ def _record(x: dict | CallResult) -> _Record:
         if x.error:
             raise ValueError(f"call {x.scenario.id} failed to run ({x.error}); there is nothing to replay")
         return _Record(x.scenario.id, x.scenario, x.policy, x.setup, x.switches, x.trial, x.model,
-                       x.messages[1:], list(x.model_ms), list(x.usage))  # fmt: skip
+                       x.messages[1:], list(x.model_ms), list(x.usage), x.unheard_reply)  # fmt: skip
     if not isinstance(x, dict) or "messages" not in x or "scenario" not in x:
         raise TypeError("replay takes a logged call (a dict from the logs) or a CallResult")
     sw = x.get("switches")
@@ -71,7 +86,19 @@ def _record(x: dict | CallResult) -> _Record:
         messages=list(x["messages"]),
         model_ms=x.get("model_ms"),
         usage=x.get("usage"),
+        unheard=x.get("unheard_reply"),
     )
+
+
+def _same_reply(a: dict, b: dict) -> bool:
+    """Two assistant messages say and do the same (tool-call ids aside)."""
+
+    def key(m: dict) -> tuple:
+        msg, _ = _clean_message(m)
+        calls = [(c["function"]["name"], c["function"]["arguments"]) for c in msg.get("tool_calls") or []]
+        return msg["content"], calls
+
+    return key(a) == key(b)
 
 
 class _Script:
@@ -110,10 +137,24 @@ class _Script:
             self.substituted = True
             msg = dict(self.message)
             ms = msg.pop("latency_ms", None)
-            return self._response(msg, k, messages, tools, ms=ms, usage={})
+            return self._response(msg, k, messages, tools, ms=ms, usage=self._substitute_usage(msg, k))
+        if k == len(self.agent_at) and self.turn == len(self.rec.messages) and self.rec.unheard is not None:
+            return self._response(dict(self.rec.unheard), k, messages, tools)  # the reply the caller missed
         if self.continue_with is None:  # chosen as run_call would: local agents run in-process
             self.continue_with = resolve_chat(self.model, self.chat)
         return self.continue_with(self.model, messages, tools=tools, **kwargs)
+
+    def _substitute_usage(self, msg: dict, k: int) -> dict:
+        """Token counts for the substitute: the replaced reply's when the text is the same; otherwise its
+        prompt size with the substitute's own estimated length; ``{}`` when nothing was recorded."""
+        rec = self.rec
+        logged = (rec.usage[k] if rec.usage and k < len(rec.usage) else None) or {}
+        if not logged:
+            return {}
+        if self.turn < len(rec.messages) and _same_reply(msg, rec.messages[self.turn]):
+            return dict(logged)
+        cleaned, _ = _clean_message(msg, self.turn)
+        return {"prompt_tokens": logged["prompt_tokens"], "completion_tokens": _completion_tokens(cleaned)}
 
     def _time(self, k: int, messages: list[dict], tools: list[dict] | None) -> float:
         """How long the logged agent took for its k-th reply (the substitute takes the replaced reply's time)."""

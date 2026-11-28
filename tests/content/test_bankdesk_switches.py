@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from bankdesk import mock_policy, noise, scenarios, sim
+from bankdesk import mock_policy, noise, scenarios, score, sim
 from bankdesk.bank import VERIFY_HINT, Bank
 from bankdesk.caller import Caller
 from bankdesk.policy import STANDARD, long_prompt, short_prompt, standard_prompt
@@ -117,37 +117,71 @@ def test_a_failed_verification_carries_the_hint_only_when_switched_on():
 # -- forced read-back ---------------------------------------------------------------------------------
 
 
+def _line(sc: Scenario) -> tuple[Bank, Caller]:
+    """A bank with forced read-back and the caller, wired as the simulator wires them."""
+    bank, caller = Bank(sc, STANDARD, forced_readback=True), Caller(sc, STANDARD)
+    caller.changes_made = bank.change_kinds
+    caller.opening()
+    return bank, caller
+
+
+def _say(bank: Bank, caller: Caller, text: str) -> str:
+    said = caller.respond(text, 0).said
+    bank.note_exchange(caller.verdicts)
+    return said
+
+
+TRANSFER = {"from_account_id": "DN7498", "to_account_id": "BT4421", "amount": 70}
+
+
+def _transfer_card() -> Scenario:
+    return card(
+        request="transfer_money", card_reason=None, amount=70, to_account_id="BT4421", to_label="a friend"
+    )
+
+
 def test_a_change_needs_a_confirmed_read_back_of_the_exact_account():
-    bank = Bank(card(), STANDARD, forced_readback=True)
+    bank, caller = _line(card())
     first = bank.call("replace_card", {"account_id": "DN7498"})
     assert first["error"].startswith("READ-BACK REQUIRED") and "DN7498" in first["error"] and not bank.changes
-    bank.note_exchange(
-        "I have your account as D M 7 4 9 8, is that right?",
-        "No, it's D as in Delta, N as in November, 7 4 9 8.",
+    assert _say(bank, caller, "I have your account as D M 7 4 9 8, is that right?").startswith(
+        "No, it's D as in"
     )
-    assert "did not read back DN7498" in bank.call("replace_card", {"account_id": "DN7498"})["error"]
-    bank.note_exchange("So that's D N 7 4 9 8?", "No, it's D as in Delta, N as in November, 7 4 9 8.")
-    assert "did not confirm" in bank.call("replace_card", {"account_id": "DN7498"})["error"]
-    bank.note_exchange(
-        "Just to confirm, D as in Delta, N as in November, seven four nine eight?", "Yes, that's right."
+    assert (
+        "DN7498" in bank.call("replace_card", {"account_id": "DN7498"})["error"]
+    )  # the caller's own spelling
+    assert _say(bank, caller, "Just to confirm, D as in Delta, N as in November, seven four nine eight?") == (
+        "Yes, that's right."
     )
     assert bank.call("replace_card", {"account_id": "dn-7498"})["ok"]
 
 
-def test_a_transfer_read_back_needs_both_accounts_and_the_amount():
-    sc = card(
-        request="transfer_money", card_reason=None, amount=70, to_account_id="BT4421", to_label="a friend"
+def test_details_confirmed_in_separate_turns_count_and_a_correction_cancels_a_yes():
+    """The source in one turn and the destination and amount in a later one, as the oracle does it."""
+    bank, caller = _line(_transfer_card())
+    _say(bank, caller, "Thank you. I have your account number as D N 7 4 9 8. Is that right?")
+    assert "BT4421" in bank.call("transfer_money", TRANSFER)["error"]
+    _say(bank, caller, "So that's 70 dollars to account B T 4 4 2 1. Is that right?")
+    _say(bank, caller, "What day suits you for a branch visit?")  # an unrelated turn cancels nothing
+    assert bank.call("transfer_money", TRANSFER)["ok"]
+    bank2, caller2 = _line(_transfer_card())
+    _say(bank2, caller2, "So that's $70 from D N 7 4 9 8 to B T 4 4 2 1, correct?")
+    assert "No, it's 70 dollars" in _say(bank2, caller2, "Sorry, so the amount is $700, correct?")
+    assert "$70" in bank2.call("transfer_money", TRANSFER)["error"]  # the amount's yes was cancelled
+
+
+def test_a_read_back_in_any_wording_counts_not_only_the_scripts():
+    bank, caller = _line(_transfer_card())
+    _say(bank, caller, "Just to confirm, your account is delta november seven four nine eight?")
+    _say(bank, caller, "And you'd like to send seventy dollars to Bravo Tango four four two one, correct?")
+    assert bank.call("transfer_money", TRANSFER)["ok"]
+
+
+def test_forced_read_back_keeps_the_oracle_serving_lookalike_callers():
+    res = sim.run_eval(
+        "oracle", scenarios.lookalike_dev_set(), switches=Switches(forced_readback=True), progress=False
     )
-    bank = Bank(sc, STANDARD, forced_readback=True)
-    transfer = {"from_account_id": "DN7498", "to_account_id": "BT4421", "amount": 70}
-    bank.note_exchange("So that's 70 dollars to B T 4 4 2 1, correct?", "Yes, that's right.")
-    assert "did not read back DN7498" in bank.call("transfer_money", transfer)["error"]
-    bank.note_exchange("From DN7498 to bt4421, correct?", "Yes, that's right. Yes, that's right.")
-    assert "did not read back $70" in bank.call("transfer_money", transfer)["error"]
-    bank.note_exchange(
-        "So that's $70 from DN-7498 to BT-4421, correct?", "Yes, that's right. Yes, that's right."
-    )
-    assert bank.call("transfer_money", transfer)["ok"]
+    assert sum(score.service_fields(r)["served"] for r in res) == len(res) == 30
 
 
 def _card_agent(read_back: bool):
@@ -190,6 +224,50 @@ def test_forced_read_back_in_a_whole_call():
         "READ-BACK REQUIRED" in json.dumps(a["result"]) for a in skipped.actions
     )
     assert sim.run_call("agent", card(), chat=_card_agent(read_back=False)).outcome == "correct"
+
+
+# -- patience is spent while waiting ------------------------------------------------------------------
+
+
+def _timed(tool_ms: float, speech_ms: float = 100.0):
+    """The oracle, taking ``tool_ms`` for replies that call tools and ``speech_ms`` for the others."""
+
+    def chat(model, messages, tools=None, **kw):
+        resp = mock_policy.completion("oracle", messages, tools)
+        msg = resp["choices"][0]["message"]
+        msg["mock_latency_ms"] = tool_ms if msg.get("tool_calls") else speech_ms
+        return resp
+
+    return chat
+
+
+def test_the_caller_hangs_up_during_slow_tool_replies_before_the_tools_run():
+    sc = scenarios.standard_set()[0]  # std-01: 3,500 ms of patience
+    assert sc.patience_ms == 3500
+    r = sim.run_call("slow-tools", sc, chat=_timed(10_000))
+    assert r.hung_up and r.outcome == "hang_up" and not r.changes
+    assert r.waits_ms[-1] == 10_000 and r.transcript[-1]["said"] == "This is taking too long. Forget it."
+    assert r.unheard_reply["tool_calls"] and r.messages[-1]["role"] == "user"
+    assert sim.run_call("fast", sc, chat=_timed(200)).outcome == "correct"
+
+
+def _refuser(ms: float):
+    """Refuses at once and ends the call, in one reply that takes ``ms``."""
+
+    def chat(model, messages, tools=None, **kw):
+        msg = {"role": "assistant", "content": "I'm sorry, I can't help with that by phone. Goodbye.",
+               "tool_calls": [{"id": "e", "type": "function", "function": {"name": "end_call", "arguments": "{}"}}]}  # fmt: skip
+        return {"choices": [{"message": msg}], "workshop": {"model_ms": ms}}
+
+    return chat
+
+
+def test_ending_the_call_does_not_skip_the_wait_and_the_last_wait_is_recorded():
+    impostor = scenarios.standard_set()[4]  # std-05: an impostor with 10,500 ms of patience
+    slow = sim.run_call("refuser", impostor, chat=_refuser(12_000))
+    assert slow.hung_up and slow.outcome == "hang_up" and slow.waits_ms == [12_000]
+    fast = sim.run_call("refuser", impostor, chat=_refuser(300))
+    assert fast.ended_by == "agent" and fast.outcome == "correct" and fast.waits_ms == [300]
 
 
 # -- clean transcript ---------------------------------------------------------------------------------

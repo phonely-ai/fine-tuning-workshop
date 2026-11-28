@@ -16,6 +16,11 @@ which for a command-line agent includes starting the program.
 :class:`Switches` turn levers on one at a time: guards in code, the prompt, a hint in the tool
 result, a forced read-back, a clean transcript, and another model's speed (:class:`Clock`).
 ``trial`` replays the same caller on another line (fresh recognition errors).
+
+The caller's patience is spent while it waits, reply by reply. Within one turn every model reply adds
+to the wait; if a reply that calls tools comes after the caller has run out of patience, the caller
+has already hung up: those tools never run (``CallResult.unheard_reply`` keeps the reply). Every turn's
+wait is recorded in ``waits_ms``, including the last one.
 """
 
 from __future__ import annotations
@@ -153,13 +158,18 @@ def _usage(resp: dict) -> dict:
     return {}
 
 
+def _completion_tokens(msg: dict) -> int:
+    """Estimated tokens of a reply (an assistant message as the simulator keeps it), from its text."""
+    completion = (msg.get("content") or "") + (json.dumps(msg["tool_calls"]) if msg.get("tool_calls") else "")
+    return max(1, round(len(completion) / CHARS_PER_TOKEN))
+
+
 def _reply_tokens(usage: dict, messages: list[dict], tools: list[dict] | None, msg: dict) -> tuple[int, int]:
     """(prompt, completion) tokens of one reply: reported, or estimated from the text."""
     if usage:
         return usage["prompt_tokens"], usage["completion_tokens"]
     prompt = json.dumps(messages) + json.dumps(tools or [])
-    completion = (msg.get("content") or "") + (json.dumps(msg["tool_calls"]) if msg.get("tool_calls") else "")
-    return (max(1, round(len(prompt) / CHARS_PER_TOKEN)), max(1, round(len(completion) / CHARS_PER_TOKEN)))
+    return max(1, round(len(prompt) / CHARS_PER_TOKEN)), _completion_tokens(msg)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -282,6 +292,7 @@ class CallResult:
     usage: list[dict] = field(default_factory=list)  # each reply's token counts, when reported
     caller_fallbacks: int = 0  # caller replies given because it did not understand the agent
     replay: dict | None = None  # for a replayed call: what was replayed (see bankdesk.replay)
+    unheard_reply: dict | None = None  # a reply with tool calls that came after the caller gave up
 
     @property
     def latency_ms(self) -> float | None:
@@ -345,7 +356,8 @@ class CallResult:
         Calls of the local scripted agents run the old way (no switches, trial 0) keep exactly this
         format, so the shipped logs do not change. Every other call also records its trial and switches,
         each reply's own time and token counts (a replay needs them to rebuild the caller's patience),
-        how often the caller fell back to a default answer, and, for a replay, what was replayed.
+        how often the caller fell back to a default answer, for a replay what was replayed, and a reply
+        that came after the caller gave up.
         """
         log = {
             "call_id": self.scenario.id,
@@ -371,6 +383,8 @@ class CallResult:
             log["caller_fallbacks"] = self.caller_fallbacks
             if self.replay is not None:
                 log["replay"] = self.replay
+            if self.unheard_reply is not None:
+                log["unheard_reply"] = self.unheard_reply
         return log
 
 
@@ -509,6 +523,7 @@ def _play(
         while not ended:
             waited = 0.0
             spoken: list[str] = []
+            gave_up = False
             for _ in range(MAX_TOOL_ROUNDS):
                 if setup == "workflow":
                     messages[0] = {"role": "system", "content": system_prompt(policy, setup, step)}
@@ -526,6 +541,12 @@ def _play(
                 res.latencies_ms.append(lat)
                 res.model_ms.append(own)
                 res.usage.append(usage)
+                if msg.get("tool_calls") and caller.out_of_patience(waited):
+                    # The caller gave up before this reply came: its tools never run and it is never
+                    # heard (kept aside, so a replay can offer it again under other conditions).
+                    res.unheard_reply = msg
+                    gave_up = True
+                    break
                 messages.append(msg)
                 if extras.get("mock_mistake"):
                     res.mistakes.append({"turn": len(messages) - 2, "kind": extras["mock_mistake"]})
@@ -565,12 +586,17 @@ def _play(
                 if ended:
                     res.ended_by = "agent"
                     break
+            res.waits_ms.append(waited)  # every turn's wait, the last one included
+            if gave_up:
+                bye = caller.hang_up_waiting(waited)
+                messages.append({"role": "user", "content": bye.heard})
+                res.transcript.append({"speaker": "caller", "said": bye.said, "heard": bye.heard})
+                res.ended_by = "caller hung up"
+                break
             if ended:
                 break
-            res.waits_ms.append(waited)
-            agent_said = " ".join(spoken)
-            reply = caller.respond(agent_said, waited)
-            bank.note_exchange(agent_said, reply.heard)
+            reply = caller.respond(" ".join(spoken), waited)
+            bank.note_exchange(caller.verdicts)
             messages.append({"role": "user", "content": reply.heard})
             entry = {"speaker": "caller", "said": reply.said, "heard": reply.heard}
             if caller.last_was_fallback:

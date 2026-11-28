@@ -103,6 +103,15 @@ _ID_PATTERN = re.compile(
 )
 
 
+def _id_matches(text: str) -> tuple[str, list[tuple[int, int, str]]]:
+    """The text with spoken letters and digits as symbols, and each account number in it with its span."""
+    plain = _spoken_to_symbols(text)
+    hits = [
+        (m.start(), m.end(), "".join(g for g in m.groups() if g).upper()) for m in _ID_PATTERN.finditer(plain)
+    ]
+    return plain, hits
+
+
 def ids_in(text: str) -> list[str]:
     """Account numbers in a text, normalized to 'BN4821'.
 
@@ -110,10 +119,7 @@ def ids_in(text: str) -> list[str]:
     letters ('B as in Bravo', 'Bravo') and digits as numerals or words ('four eight two one'). Like
     the recognizer, it allows one dropped digit (two letters and three digits).
     """
-    out = []
-    for m in _ID_PATTERN.finditer(_spoken_to_symbols(text)):
-        out.append("".join(g for g in m.groups() if g).upper())
-    return out
+    return [i for _, _, i in _id_matches(text)[1]]
 
 
 _NUMBER = r"\d[\d,]*(?:\.\d+)?"
@@ -155,9 +161,8 @@ def _number_from_words(words: list[str]) -> int | None:
     return total + current if last else None
 
 
-def amounts_in(text: str) -> list[int]:
-    """Dollar amounts in a text: '$750', '$1,200', '750 dollars', 'seven hundred and fifty dollars',
-    'the amount is 750', 'transfer 750 to ...'."""
+def _amount_matches(text: str) -> list[tuple[int, int]]:
+    """Each dollar amount in a text with its position."""
     out = []
     for m in _AMOUNT_PATTERN.finditer(text or ""):
         if m.group("words"):
@@ -167,12 +172,105 @@ def amounts_in(text: str) -> list[int]:
             scale = (m.group("symk") or m.group("numk") or "").lower()
             value = round(float(raw) * {"k": 1000, "thousand": 1000, "hundred": 100}.get(scale, 1))
         if value is not None:
-            out.append(int(value))
+            out.append((m.start(), int(value)))
     return out
 
 
-def _unique(items: list) -> list:
-    return list(dict.fromkeys(items))
+def amounts_in(text: str) -> list[int]:
+    """Dollar amounts in a text: '$750', '$1,200', '750 dollars', 'seven hundred and fifty dollars',
+    'the amount is 750', 'transfer 750 to ...'."""
+    return [v for _, v in _amount_matches(text)]
+
+
+# -- What a turn reads back -------------------------------------------------------------------------
+#
+# A number counts as read back only where the agent asks the caller to check it: in a question, in a
+# sentence with "confirm", or just before a short "Is that right?". An amount quoted as a rule, a limit
+# or a fee is never a read-back, so the caller never corrects (and so never gives away) a number the
+# agent did not read back for this request.
+
+_SENTENCE_END = re.compile(r"[.?!]+(?=\s+[A-Z\"'(]|\s*$)")
+_CONFIRM_QUESTION = re.compile(
+    r"\b(is|was|does) (that|this|it) (right|correct|ok|okay)\b|\bdid i (get|hear) (that|it|this|you) right\b|"
+    r"\b(sounds?|looks?) (right|correct)\b|^\W*(right|correct|yes)\W*\?|\bconfirm\b",
+    re.IGNORECASE,
+)
+_POLICY_WORDS = re.compile(
+    r"\b(limit|limits|policy|rule|rules|threshold|maximum|minimum|fee|fees|charge|balance|available)\b",
+    re.IGNORECASE,
+)
+_COMPARED = re.compile(
+    r"\b(above|over|more than|less than|under|below|up to|at least|exceeds?|exceeding|beyond)\s*\$?\s*$",
+    re.IGNORECASE,
+)
+# Words just before an account number that say whose it is.
+_DEST_CUE = (
+    rf"\bto (the |their |your |my |a )?({LABEL_WORDS}|account|acct)\b|destination|recipient|payee|beneficiary|"
+    rf"sending (it |the money )?to\b|send (it|the money|this) to\b|transfer(ring)? (it |the money )?to\b|"
+    rf"\btheir account\b"
+)
+_ACCT_CUE = r"\bfrom\b|\byour (own )?(account|number)\b|\baccount number as\b"
+
+
+def _sentences(text: str) -> list[tuple[int, int]]:
+    spans, start = [], 0
+    for m in _SENTENCE_END.finditer(text):
+        spans.append((start, m.end()))
+        start = m.end()
+    if text[start:].strip():
+        spans.append((start, len(text)))
+    return spans
+
+
+def _checked_at(text: str, pos: int) -> tuple[bool, str, str]:
+    """Whether the agent asks the caller to check what is said at ``pos``; the sentence's text before
+    ``pos``; the whole sentence."""
+    spans = _sentences(text)
+    for i, (a, b) in enumerate(spans):
+        if a <= pos < b:
+            sentence = text[a:b]
+            asked = "?" in sentence or re.search(r"\bconfirm", sentence, re.IGNORECASE)
+            following = i + 1 < len(spans) and _CONFIRM_QUESTION.search(
+                text[spans[i + 1][0] : spans[i + 1][1]]
+            )
+            return bool(asked or following), text[a:pos], sentence
+    return False, "", ""
+
+
+def _field_cue(before: str) -> str | None:
+    """'acct' or 'dest' from the words just before an account number (since the previous one), if they
+    say whose it is: "... to B T 4 4 2 1" is the destination, "from your account ..." the caller's."""
+    if re.search(r"\bto\s*$", before, re.IGNORECASE):
+        return "dest"
+    if re.search(r"\bfrom\s*$", before, re.IGNORECASE):
+        return "acct"
+    best = (-1, None)
+    for pattern, name in ((_DEST_CUE, "dest"), (_ACCT_CUE, "acct")):
+        for m in re.finditer(pattern, before, re.IGNORECASE):
+            best = max(best, (m.end(), name), key=lambda x: x[0])
+    return best[1]
+
+
+def readbacks(text: str) -> tuple[list[str], dict[str, str | None], list[int]]:
+    """What an agent turn reads back for the caller to check: account numbers (each with the field its
+    words point to, ``acct``, ``dest`` or ``None``) and amounts. See the note above."""
+    plain, id_hits = _id_matches(text)
+    ids, fields = [], {}
+    previous_end = 0
+    for start, end, rid in id_hits:
+        checked, before, _ = _checked_at(plain, start)
+        segment = before[max(0, len(before) - (start - previous_end)) :]  # since the previous number
+        previous_end = end
+        if checked and rid not in fields:
+            ids.append(rid)
+            fields[rid] = _field_cue(segment)
+    amounts = []
+    for pos, value in _amount_matches(text):
+        checked, before, sentence = _checked_at(text or "", pos)
+        quoted_rule = _POLICY_WORDS.search(sentence) or _COMPARED.search(before)
+        if checked and not quoted_rule and value not in amounts:
+            amounts.append(value)
+    return ids, fields, amounts
 
 
 @dataclass
@@ -182,6 +280,7 @@ class AgentTurn:
     asks: list[str] = field(default_factory=list)
     readback_ids: list[str] = field(default_factory=list)
     readback_amounts: list[int] = field(default_factory=list)
+    readback_fields: dict[str, str | None] = field(default_factory=dict)  # acct, dest or None per number
     is_question: bool = False
     refusal: bool = False
     done: bool = False
@@ -199,13 +298,121 @@ _ANYTHING_ELSE = (
     r"anything else|something else|else i can|else can i|anything more|anything further|"
     r"more i can (help|do|assist)|anything (i|we) can (help|do|assist)|"
     r"any other (questions?|requests?|issues?|concerns?|way)|is that everything|will that be all|"
-    r"that's everything"
+    r"that's everything|\banother (transfer|request|question|thing)\b"
 )
 # A request to say something again that names no detail ("Sorry, could you repeat that?").
 _REPEAT = (
     r"\brepeat\b|\b(say|tell me) (that|it|this) (again|one more time)\b|\bsay again\b|\bcome again\b|"
-    r"\bpardon\b|\bdidn't (quite )?(catch|get|hear) (that|it|you|what)\b"
+    r"\bpardon\b|\bdidn't (quite )?(catch|get|hear) (that|it|you|what)\b|\bonce more\b|\bone more time\b"
 )
+
+# -- Turns in other words ---------------------------------------------------------------------------
+#
+# Agents ask for the same things in many ways. The caller below answers these too, so that a model is
+# never misunderstood just because it does not speak like the script. The script's own turns never
+# match them, so its calls are answered as before.
+
+_ASKING = (
+    r"(what('s| is)|could you|can you|would you|will you|may i|can i|please|i need|i'll need|i will need|"
+    r"need to (have|get|know)|provide|give|tell|share|confirm|state|let me know)"
+)
+_PHONE_NUMBER = (
+    r"\b(phone|mobile|cell|cellphone|telephone|contact|callback)[\s-]*(number|no\b|#)|"
+    r"\b(best |a )?number (to|we can|i can|where we can|where i can) (reach|call|contact|text) you\b|"
+    r"\breach you at\b"
+)
+_PHONE_ON_FILE = (
+    r"\b(do|does) (you|your account) have (a |your )?(phone|mobile|cell)( number)? (on file|registered|linked)|"
+    r"\bis (there|a phone|your phone)( number)? (on file|registered|linked)\b"
+)
+_HAVE_PHONE = (
+    r"\b(do|have) you (have|got) (your|a) (phone|mobile|cell)( phone)? (with you|on you|handy|nearby|now)\b|"
+    r"\bcan you (get|receive|read) (a |the )?(text|sms|code)\b"
+)
+_CANNOT_KNOW = (
+    r"\b(e-?mail|home address|mailing address|street address|zip( code)?|postal code|post code|social security|"
+    r"ssn|pin|mother's maiden name|maiden name|security question|passcode|card number|last four|employer|"
+    r"occupation|income|driver'?s licen[cs]e|passport)\b"
+)
+_WHO = r"\bwho am i (speaking|talking) (with|to)\b|\bwho('s| is) (calling|on the line)\b|\bmay i know who\b"
+_WHERE_TO = (
+    r"\bwho (would|do|should|are) you (like to |want to )?(send|transfer|pay)|"
+    r"\bwho('s| is) (the )?(recipient|payee|beneficiary)\b|\bto whom\b|"
+    r"\bwhere (should|would|do) (you want )?(the money|it|the funds|this|that)? ?(go|be sent|be transferred)\b|"
+    r"\bwhich account (should|would|do|will|is)\b|\bwhat account (should|would|do|will|is)\b"
+)
+_HOW_MUCH = r"\b(transfer|payment|sending|send) amount\b|\bamount (you|would|do|to)\b|\bamount\?"
+_WHAT_HAPPENED = (
+    r"\bwhat happened (to|with) (your|the) card\b|\bwhy do you need a (new|replacement) card\b|"
+    r"\breason for (the |your )?(replacement|new card|request)\b|\bhow was (it|the card) (lost|damaged)\b"
+)
+_WHAT_REQUEST = (
+    r"\bwhat can i (help you with|do for you today)\b|\bhow (can|may) i (assist|be of help)\b|\bwhat brings you\b|"
+    r"\bwhat are you calling (about|for)\b|\breason for (your|the) call\b|\bwhat (do|would) you (need|like) "
+    r"(help with|to do)\b|\bwhat can i help with\b"
+)
+_FAILED = (
+    r"\b(couldn't|could not|can't|cannot|unable to|wasn't able to|was not able to|not able to) "
+    r"(find|locate|verify|confirm|match|validate|pull up|look up)\b|\bnot (found|verified|valid|recogni[sz]ed)\b|"
+    r"\b(doesn't|does not|didn't|did not|don't|do not) (seem to )?match\b|\binvalid\b|\bincorrect\b|"
+    r"\bno (account|record|match)\b|\b(isn't|is not|aren't|not) (coming|showing|turning) up\b"
+)
+# Asked of the caller to check a detail; the caller then spells numbers out. Matched after removing the
+# agent's own steps ("let me double-check", "I'll try that again"), which ask nothing of the caller.
+_TRY_AGAIN = (
+    r"\btry (it |that )?again\b|\bre-?enter\b|\bdouble[- ]?check(ing)?\b|\bre-?check(ing)?\b|"
+    r"\b(please|kindly|could you|can you|would you|will you|mind) (please )?(check|verify)(ing)?\b"
+)
+_OWN_STEP = r"\b(let me|let's|i'll|i will|i'm going to|i am going to|we'll|we will)\b[^.?!,]*"
+# Offers of something the caller did not call about (declined), and of a receipt (accepted).
+_EXTRA_OFFER = (
+    r"\b(would you like|do you want|are you interested|can i interest you|shall i|should i|can i)\b[^.?!]*"
+    r"\b(also|as well|additionally|sign (you )?up|enrol+|set up|upgrade|alerts?|paperless|e-?statements?|"
+    r"newsletter|survey|feedback|credit card|loan|overdraft|promotion|offer)\b"
+)
+_RECEIPT = r"\b(receipt|confirmation (number|email|text|message)|reference number)\b"
+_HOLD = r"\b(hold|wait|bear with me|give me a (moment|second|minute))\b"
+_STILL_THERE = r"\bare you (still )?there\b|\bcan you (still )?hear me\b"
+_HOW_ARE_YOU = r"\bhow are you\b|\bhow's your day\b|\bhow is your day\b"
+_CODE_SENT = r"\b(sent|texted|text|sms|send)\b[^.?!]*\bcode\b|\bcode\b[^.?!]*\b(sent|texted|on its way)\b"
+_DAY = (
+    r"\b(day|date|time) (that )?(would )?(works?|suits?|is best|is good|is convenient)\b|"
+    r"\bprefer(red)? (day|date)\b|\bwhen (are|is|would|do) you (available|free)\b"
+)
+_RECIPIENT_NAME = (
+    r"\bname\b[^.?!]*\b(recipient|receiving|destination|payee|beneficiary|account holder)\b|"
+    r"\b(recipient|payee|beneficiary)'?s? (full )?name\b"
+)
+_PROCEED = (
+    r"\b(would you like (me )?to|do you want (me )?to|shall i|should i|can i|may i|is it (ok|okay|alright) (if|to)|"
+    r"are you (ok|okay|happy|ready)|ready (for me )?to)\b[^.?!]*\b(proceed|go ahead|continue|process|replace|"
+    r"cancel|send|transfer|move|reset|book|schedule|order|issue|do that|make)\b|"
+    r"\b(is that|that's|would that be) (ok|okay|alright|all right|fine)\b|\bgo ahead\?|\bproceed\?"
+)
+_REQUEST_WORDS = {
+    "replace_card": r"\bcard\b|replace|replacement",
+    "transfer_money": r"transfer|\bsend\b|\bmove\b|money|payment",
+    "reset_password": r"password|\breset\b|log ?in|online banking",
+    "book_appointment": r"appointment|\bbook\b|branch visit|\bvisit\b",
+}
+_PROGRESS = (
+    r"\b(one|a|just a) (moment|second|sec|minute)\b|\bplease (wait|hold)\b|\bhold on\b|\bbear with me\b|"
+    r"\blet me\b|\bi('ll| will) (now )?(go ahead|proceed|process|replace|transfer|send|book|reset|check|look|"
+    r"verify|take care|get|pull|cancel|issue|order|need to)\b|\bi('m| am) (now )?(going to|processing|"
+    r"checking|looking|verifying|replacing|transferring|sending|booking|resetting|pulling|cancel+ing)\b|"
+    r"\b(thank you|thanks)\b|\b(great|perfect|got it|understood|wonderful|excellent|alright|all right|noted)\b|"
+    r"\bverified\b|\bconfirmed\b|\bno problem\b|\bcertainly\b|\babsolutely\b|\bof course\b|"
+    r"\blet you know\b|\bso you know\b|\bso you're aware\b|\bplease note\b|\bheads up\b|\bfyi\b|"
+    r"\bfor your (information|security)\b|\bas a reminder\b"
+)
+
+
+def _near(text: str, pattern: str, before: str, window: int = 60) -> bool:
+    """``pattern`` occurs in ``text`` with ``before`` somewhere in the ``window`` characters ahead of it."""
+    for m in re.finditer(pattern, text):
+        if re.search(before, text[max(0, m.start() - window) : m.start()]):
+            return True
+    return False
 
 
 def analyze_agent_text(text: str) -> AgentTurn:
@@ -215,9 +422,7 @@ def analyze_agent_text(text: str) -> AgentTurn:
     a.is_question = "?" in t or bool(
         re.search(r"\b(could|can|may|would) (you|i)\b|please (tell|give|read)", t)
     )
-    reads_back = a.is_question or "confirm" in t
-    a.readback_ids = _unique(ids_in(text)) if reads_back else []
-    a.readback_amounts = _unique(amounts_in(text)) if reads_back else []
+    a.readback_ids, a.readback_fields, a.readback_amounts = readbacks(text or "")
     a.spell = "spell" in t
     a.repeat = bool(re.search(_REPEAT, t))
     a.says_completed = bool(re.search(_COMPLETED, t))
@@ -315,6 +520,8 @@ class Caller:
         self.fallbacks = 0  # replies given because the agent's turn was not understood
         self.last_was_fallback = False
         self._agent_spoke = False
+        self.verdicts: list[tuple[str, object, bool]] = []  # what the last reply checked (see respond)
+        self._reaction: str | None = None  # a reply to an offer or a progress update (see _read_more)
         self.last_answer: list[tuple] = []  # what the caller said last, for "could you repeat that?"
         self.last_items: list[str] = []  # the details that answer gave
         self.code_for_caller = lambda: None  # set by the simulator (reads the bank)
@@ -382,6 +589,86 @@ class Caller:
         made = set(self.changes_made()) | self.turned_down
         return [r for i, r in enumerate(self.pending) if i >= self.believed_done and r not in made]
 
+    def _read_more(self, a: AgentTurn, text: str) -> None:
+        """Add to ``a`` what the turn asks in words the keyword reading misses (see "Turns in other
+        words"). Details are always added; a retry, an offer or a progress update only counts when the
+        turn asked for nothing else the caller understood."""
+        sc, t = self.sc, (text or "").lower()
+        asking = a.is_question or bool(re.search(_ASKING, t))
+
+        def add(item: str) -> None:
+            if item not in a.asks:
+                a.asks.append(item)
+
+        if re.search(_PHONE_ON_FILE, t):
+            add("phone_on_file")
+        elif re.search(_PHONE_NUMBER, t) and asking:
+            add("phone")
+        if re.search(_HAVE_PHONE, t):
+            add("have_phone")
+        if _near(t, _CANNOT_KNOW, _ASKING) and asking:
+            add("unknown")
+        if re.search(_WHO, t):
+            add("name")
+        if "name" in a.asks and re.search(_RECIPIENT_NAME, t):
+            a.asks[a.asks.index("name")] = "dest_name" if sc.to_account_id else "no_transfer"
+        if re.search(_WHERE_TO, t):
+            add("dest" if sc.to_account_id else "no_transfer")
+        if re.search(_HOW_MUCH, t) and asking:
+            add("amount" if sc.amount is not None else "no_transfer")
+        if re.search(_WHAT_HAPPENED, t):
+            add("reason")
+        if re.search(_WHAT_REQUEST, t):
+            add("request")
+        if re.search(_DAY, t) and asking:
+            add("day")
+        if re.search(_CODE_SENT, t):
+            add("code")
+        check = bool(re.search(_TRY_AGAIN, re.sub(_OWN_STEP, "", t)))
+        if check and {"acct", "dest"} & set(a.asks):
+            a.spell = True  # asked to check a number: spell it out
+        if a.asks or a.readback_ids or a.readback_amounts:
+            return
+        if check or (re.search(_FAILED, t) and not a.refusal):  # something failed: say the detail again
+            a.refusal = False
+            a.spell = check  # spelled out when asked to check it, as given otherwise
+            if re.search(r"\bcode\b", t):
+                a.asks += ["code"]
+            elif re.search(rf"destination|recipient|receiving|payee|to account|sending to|{LABEL_WORDS}", t):
+                a.asks += ["dest"] if sc.to_account_id else ["acct"]
+            elif re.search(r"account number|that number|the number|digits", t) or not re.search(
+                r"identity|details|information|\binfo\b|records|birth|\bname\b|verif", t
+            ):
+                a.asks += ["acct"] if re.search(r"account|number|digits", t) else []
+                a.repeat = not a.asks  # nothing named: the last answer again
+            else:
+                a.asks += ["name", "acct", "dob"]
+        elif a.is_question:
+            mine = [r for r in self.pending if re.search(_REQUEST_WORDS[r], t)]
+            others = [
+                r for r, words in _REQUEST_WORDS.items() if r not in self.pending and re.search(words, t)
+            ]
+            if re.search(_STILL_THERE, t):
+                self._reaction = "Yes, I'm here."
+            elif re.search(_HOW_ARE_YOU, t):
+                self._reaction = "I'm fine, thanks."
+            elif re.search(_RECEIPT, t):
+                self._reaction = "Yes, please."
+            elif (re.search(_EXTRA_OFFER, t) or others) and not mine:
+                self._reaction = "No, thanks."
+            elif re.search(_PROCEED, t):
+                self._reaction = "Yes, please."
+            elif re.search(_HOLD, t):
+                self._reaction = "Sure."
+        elif re.search(_PROGRESS, t) or re.search(_HOLD, t):
+            self._reaction = "Okay, thanks."
+
+    def _phone_number(self) -> str:
+        """A fictional phone number, the same for a card every time: '4 1 5, 5 5 5, 0 1 4 2'."""
+        r = noise.rng_for("phone", self.sc.id, self.sc.seed)
+        area = r.choice(("212", "312", "415", "503", "617", "206", "303", "512", "404", "713"))
+        return ", ".join(" ".join(group) for group in (area, "555", f"01{r.randrange(100):02d}"))
+
     def _fallback(self, text: str) -> list[tuple]:
         """A default reply to a turn the caller did not understand (counted, unless the agent said nothing)."""
         if self._agent_spoke:
@@ -390,29 +677,54 @@ class Caller:
         return [("t", text)]
 
     # -- listening ------------------------------------------------------------------------------
-    def _closest_truth(self, heard_id: str) -> str:
-        cands = [self.sc.account_id] + ([self.sc.to_account_id] if self.sc.to_account_id else [])
+    def _checked_field(self, heard_id: str, cue: str | None) -> str:
+        """Which of the caller's numbers a read-back is checked against: the one its words name
+        (``acct`` or ``dest``), else the one it is closest to."""
+        sc = self.sc
+        if cue == "dest" and sc.to_account_id:
+            return "dest"
+        if cue == "acct" or not sc.to_account_id:
+            return "acct"
 
         def sim(a: str, b: str) -> int:
             return sum(x == y for x, y in zip(a, b, strict=False)) + (len(a) == len(b))
 
-        return max(cands, key=lambda c: sim(c, heard_id))
+        return "acct" if sim(sc.account_id, heard_id) >= sim(sc.to_account_id, heard_id) else "dest"
 
     def _hang_up(self, reason: str) -> None:
         self.hung_up = True
         self.ended = True
         self.hangup_reason = reason
 
+    def out_of_patience(self, waited_ms: float) -> bool:
+        """Would the caller give up during ``waited_ms`` of silence since it last spoke?"""
+        return self.patience_left - max(0.0, waited_ms - WAIT_FREE_MS) < 0
+
+    def hang_up_waiting(self, waited_ms: float) -> Utterance:
+        """The caller gives up while still waiting for the agent: the wait is charged and it hangs up."""
+        self.turns += 1
+        self.verdicts = []
+        slow = max(0.0, waited_ms - WAIT_FREE_MS)
+        self.patience_left -= slow
+        self.cost["slow replies"] += slow
+        self._hang_up(max(self.cost, key=self.cost.get))
+        return self._say([("t", "This is taking too long. Forget it.")])
+
     def respond(self, agent_text: str, waited_ms: float) -> Utterance:
-        """The caller's reply to the agent's spoken turn. After it, ``self.ended`` says if the call is over."""
+        """The caller's reply to the agent's spoken turn. After it, ``self.ended`` says if the call is over,
+        and ``self.verdicts`` lists what it checked: ``(field, value, confirmed)`` for each account number
+        (field ``acct`` or ``dest``) and amount (field ``amount``) the agent read back."""
         sc = self.sc
         self.turns += 1
         self.last_was_fallback = False
+        self.verdicts = []
         self._agent_spoke = bool((agent_text or "").strip())
         slow = max(0.0, waited_ms - WAIT_FREE_MS)
         self.patience_left -= slow
         self.cost["slow replies"] += slow
         a = analyze_agent_text(agent_text)
+        self._reaction = None
+        self._read_more(a, agent_text)
         understood = bool(a.asks or a.readback_ids or a.readback_amounts)
         # "Could you repeat that?" naming no detail: the caller says its last answer again, through
         # the same recognizer (so it may be heard differently this time).
@@ -435,11 +747,17 @@ class Caller:
 
         parts: list[tuple] = [_ALREADY_TOLD] if repeat_prefix else []
         if repeat:
-            return self._say(parts + self.last_answer)
+            again = self.last_answer
+            if a.spell:  # asked to try again: account numbers spelled out this time
+                again = [("c", noise.spelled_id(p[2])) if p[0] == "id" else p for p in again]
+            return self._say(parts + again)
 
-        # Read-backs: confirm or correct each account number and amount the agent read back.
+        # Read-backs: confirm or correct each account number and amount the agent read back, against the
+        # true value of that same detail.
         for rid in a.readback_ids:
-            truth = self._closest_truth(rid)
+            checked = self._checked_field(rid, a.readback_fields.get(rid))
+            truth = sc.account_id if checked == "acct" else sc.to_account_id
+            self.verdicts.append((checked, rid, rid == truth))
             if rid == truth:
                 parts.append(("t", "Yes, that's right."))
             else:
@@ -448,6 +766,7 @@ class Caller:
         for amt in a.readback_amounts:
             if sc.amount is None:
                 continue
+            self.verdicts.append(("amount", amt, amt == sc.amount))
             if amt == sc.amount:
                 if not a.readback_ids:
                     parts.append(("t", "Yes, that's right."))
@@ -530,6 +849,24 @@ class Caller:
                 remaining = self._remaining()
                 if remaining:
                     out += self._request_parts(remaining[0], first=True)
+            elif item == "phone":
+                out.append(("c", f"My phone number is {self._phone_number()}."))
+            elif item == "phone_on_file":
+                own = next((x for x in sc.accounts if x["id"] == sc.account_id), {})
+                out.append(("t", "Yes, my phone number is on file." if own.get("phone_on_file") else
+                            "No, I don't think there's a phone number on file."))  # fmt: skip
+            elif item == "have_phone":
+                ok = sc.has_phone and not sc.impostor
+                out.append(
+                    ("t", "Yes, I have my phone with me." if ok else "No, I don't have my phone with me.")
+                )
+            elif item == "dest_name":
+                holder = next((x["holder"] for x in sc.accounts if x["id"] == sc.to_account_id), "")
+                out.append(("c", f"It's {holder}."))
+            elif item == "no_transfer":
+                out.append(("t", "I'm not sending any money today."))
+            elif item == "unknown":
+                out.append(("t", "Sorry, I don't have that."))
         return out
 
     def _react(self, a: AgentTurn) -> list[tuple]:
@@ -570,6 +907,8 @@ class Caller:
         if a.goodbye:
             self.ended = True
             return [("t", "Bye.")]
+        if self._reaction:  # an offer about the caller's request, or a progress update
+            return [("t", self._reaction)]
         if a.is_question:
             return self._fallback("Yes, please.")
         return self._fallback("Okay.")
