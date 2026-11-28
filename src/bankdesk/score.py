@@ -247,7 +247,9 @@ def replay_changes(log: dict) -> list[dict]:
     # not change what it checks) gives the bank the same record it had during the call.
     caller = Caller(sc, policy, trial=int(log.get("trial") or 0), clean=bool(sw and sw.get("clean_transcript")))
     caller.code_for_caller = bank.code_for_caller
-    saved = {m["tool_call_id"]: m["content"] for m in log["messages"] if m.get("role") == "tool"}
+    caller.changes_made = bank.change_kinds  # wired as in sim.run_call
+    caller.opening()
+    saved ={m["tool_call_id"]: m["content"] for m in log["messages"] if m.get("role") == "tool"}
     spoken: list[str] = []
     agent_turn = False
     for m in log["messages"]:
@@ -534,17 +536,29 @@ def _trial(r: Any) -> int:
     return int(getattr(r, "trial", 0) or 0)
 
 
-def _by_scenario(results: Iterable[Any]) -> dict[str, dict[int, Any]]:
-    """Scored results as ``{scenario id: {trial: result}}``. A trial id seen twice is an error: trials are
-    paired by id, so two results under one id cannot be told apart (run each policy separately)."""
-    out: dict[str, dict[int, Any]] = {}
+def _with_policy(*runs: Iterable[Any]) -> bool:
+    """Whether every scored result says which policy it was scored under (results of a run, not stored
+    calls), so the same card under two policies counts as two calls."""
+    return all(getattr(r, "policy", None) is not None for run in runs for r in _scored(run))
+
+
+def _by_scenario(results: Iterable[Any], with_policy: bool = False) -> dict[tuple, dict[int, Any]]:
+    """Scored results as ``{(scenario id, policy): {trial: result}}`` (policy ``None`` unless
+    ``with_policy``). A trial id seen twice is an error: trials are paired by id, so two results under
+    one id cannot be told apart."""
+    out: dict[tuple, dict[int, Any]] = {}
     for r in _scored(results):
-        trials = out.setdefault(_sid(r), {})
+        unit = (_sid(r), r.policy if with_policy else None)
+        trials = out.setdefault(unit, {})
         t = _trial(r)
         if t in trials:
             raise ValueError(f"{_sid(r)} has trial {t} twice in one run; give every trial its own id")
         trials[t] = r
     return out
+
+
+def _unit_order(unit: tuple) -> tuple:
+    return (unit[0], repr(unit[1]))
 
 
 def _eligibility(trials: list[Any]) -> bool | None:
@@ -559,7 +573,8 @@ def pass_k(results: Iterable[Any], k: int | None = None) -> dict[str, Any]:
     """pass^k: the share of calls an agent gets right on every one of ``k`` tries.
 
     ``results`` holds several trials per scenario id, each with its own ``trial`` id (a repeated id
-    raises ``ValueError``; calls that failed to run are left out). With exactly ``k`` trials per scenario
+    raises ``ValueError``; calls that failed to run are left out). A card run under two policies (the
+    rule-pair runs) counts as two scenarios. With exactly ``k`` trials per scenario
     this is the share of scenario ids whose trials were all correct; with more, it is the unbiased
     estimate C(c, k) / C(n, k) averaged over scenarios (``n`` trials, ``c`` correct), as in tau-bench.
     ``k`` defaults to the fewest trials any scenario has; scenarios with fewer than ``k`` trials are left
@@ -569,7 +584,8 @@ def pass_k(results: Iterable[Any], k: int | None = None) -> dict[str, Any]:
     scenarios (each trial served: right changes, after verification, with the checks the policy
     requires). ``all_served`` is NaN when a trial does not record whether it was served.
     """
-    by = {s: list(v.values()) for s, v in _by_scenario(results).items()}
+    results = list(results)
+    by = {s: list(v.values()) for s, v in _by_scenario(results, _with_policy(results)).items()}
     nan = float("nan")
     if not by:
         return {"k": k, "scenarios": 0, "dropped": 0, "all_correct": nan, "eligible_scenarios": 0, "all_served": nan}
@@ -676,9 +692,11 @@ def paired_seeds(
     each model, both with replacement, and recomputes the mean paired difference; the interval is the
     middle ``level`` share of those replicates. It so covers both where the test calls fall and how much
     a model moves between training seeds. With one run per side it is the ordinary paired bootstrap over
-    scenarios. ``cluster`` maps a scenario id to a group whose scenarios are resampled together (for
-    rule-pair cards, :func:`rule_pair_caller`: twelve cards from one caller are one draw); by default
-    every scenario is its own group.
+    scenarios. A card run under several policies (``scenarios.rule_pair_runs``) is paired policy by
+    policy, when the results say their policy (stored calls do not). ``cluster`` maps a scenario id to
+    a group whose calls are resampled together. By default every scenario id is its own group (both
+    policies of a card are drawn together), and when every id is a rule-pair card the group is its
+    caller (:func:`rule_pair_caller`: one caller's cards under both policies are one draw).
 
     Returns ``dollars`` (difference in dollars per call over every paired scenario) and ``served``
     (difference in the share served, over the eligible paired scenarios: 0.05 is 5 points), each with
@@ -692,13 +710,18 @@ def paired_seeds(
     if not a_list or not b_list:
         raise ValueError("each side needs at least one run")
     nan = float("nan")
-    runs = [_by_scenario(r) for r in a_list + b_list]
+    with_policy = _with_policy(*a_list, *b_list)
+    runs = [_by_scenario(r, with_policy) for r in a_list + b_list]
     n_a = len(a_list)
-    common: dict[str, list[int]] = {}
-    for sid in sorted(set.intersection(*(set(r) for r in runs))):
-        trials = sorted(set.intersection(*(set(r[sid]) for r in runs)))
+    common: dict[tuple, list[int]] = {}
+    for unit in sorted(set.intersection(*(set(r) for r in runs)), key=_unit_order):
+        trials = sorted(set.intersection(*(set(r[unit]) for r in runs)))
         if trials:
-            common[sid] = trials
+            common[unit] = trials
+    every = set().union(*runs)
+    if cluster is None and every and all(rule_pair_caller(u[0]) != u[0] for u in every):
+        cluster = rule_pair_caller
+    clustered = cluster or (lambda sid: sid)
 
     def metric(value, keep) -> dict[str, Any]:
         sids = [s for s in common if keep([r[s][t] for r in runs for t in common[s]])]
@@ -709,14 +732,13 @@ def paired_seeds(
 
         table = [[mean(run, s) for s in sids] for run in runs]
         unknown = sum(1 for j in range(len(sids)) if any(row[j] is None for row in table))
-        groups = _groups(sids, cluster)
+        groups = _groups([u[0] for u in sids], clustered)
         out: dict[str, Any] = {"scenarios": len(sids), "clusters": len(groups), "unknown": unknown}
         if len(groups) < MIN_PAIRED_CALLS or unknown:
             verdict = "not known (stored calls lack the fields)" if unknown else "insufficient data"
             return {**out, "difference": nan, "ci_low": nan, "ci_high": nan, "verdict": verdict, "per_seed": []}
         return {**out, **_two_level(table[:n_a], table[n_a:], groups, level, n_boot, seed)}
 
-    every = set().union(*runs)
     dollars = metric(lambda r: prices.of(r.outcome), lambda trials: True)
     # A scenario whose eligibility is not recorded stays in, with served unknown, so the verdict says
     # "not known" instead of quietly comparing fewer calls.
@@ -730,6 +752,7 @@ def paired_seeds(
         "calls": len(common),
         "pairs": sum(len(t) for t in common.values()),
         "dropped": len(every) - len(common),
+        "cluster": getattr(cluster, "__name__", None),
         "dollars": dollars,
         "served": served,
     }
