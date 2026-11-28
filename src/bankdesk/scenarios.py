@@ -392,17 +392,29 @@ def rule_change_set(n: int | None = None) -> list[Scenario]:
     return [Scenario.from_dict(s.to_dict()) for s in _test_sets()[1][:n]]
 
 
-def training_scenarios(n: int = 2000, seed: int = 3_000_000) -> list[Scenario]:
-    """Scenarios behind the logged past calls; no account overlaps the test sets.
+LOGGED_SEED = 3_000_000  # the seed of the scenarios behind the logged calls
 
-    The locked sets and their development copies avoid the accounts of the first :data:`TRAIN_POOL`
-    (the logged calls); callers beyond those are not checked against them."""
+
+def training_scenarios(n: int = 2000, seed: int = LOGGED_SEED) -> list[Scenario]:
+    """Training callers: the scenarios behind the logged past calls, or more like them. No account is
+    shared with a set models are scored on.
+
+    The first :data:`TRAIN_POOL` callers of the default seed are the logged calls' own; the sets made
+    after them (notebook 02's calls, the locked sets and their development copies) were built around
+    their accounts. Every other caller, with another seed or beyond the first :data:`TRAIN_POOL`, is
+    drawn avoiding every account in :func:`evaluation_account_ids`."""
     taken = set(eval_account_ids())
     r = noise.rng_for("train-kinds", seed)
     names = list(TRAIN_WEIGHTS)
     weights = [TRAIN_WEIGHTS[k] for k in names]
     kinds = r.choices(names, weights=weights, k=n)
-    return [make_scenario(f"train-{i + 1:04d}", seed + i, k, taken) for i, k in enumerate(kinds)]
+    fresh_from = TRAIN_POOL if seed == LOGGED_SEED else 0
+    out = []
+    for i, k in enumerate(kinds):
+        if i == fresh_from:
+            taken |= evaluation_account_ids()
+        out.append(make_scenario(f"train-{i + 1:04d}", seed + i, k, taken))
+    return out
 
 
 EVAL_SETS = {"standard": (standard_set, STANDARD), "rule_change": (rule_change_set, RULE_CHANGE)}

@@ -6,9 +6,9 @@ A *design* is three choices, named ``<keep>-<labels>-<rules>`` (e.g. ``all-hinds
   and scored well; see :func:`is_successful`). Keeping only successes drops every call where the
   right move was to say no, and keeps calls that went well by luck.
 - **labels**: ``logged`` (the agent's turns as logged, mistakes included) or ``hindsight`` (every
-  turn relabeled by a labeler that reads the whole call and knows the hidden truth; a call stops
-  after a relabeled decisive turn, because the rest of the log follows an action the labeler would
-  not take).
+  turn relabeled by a labeler that follows the rules exactly and confirms every number before acting
+  on it, using only what the agent could hear, see :func:`hindsight_label`; a call stops after a
+  relabeled decisive turn, because the rest of the log follows an action the labeler would not take).
 - **rules**: ``fixed`` (every prompt has the standard second-check amount) or ``varied`` (each call
   gets one amount from :data:`VARIED_THRESHOLDS`, picked by a seeded draw per call). With
   ``logged`` labels the prompt shows the varied amount but the reply stays as logged, so some labels
@@ -57,8 +57,10 @@ from functools import lru_cache
 
 from . import mock_policy
 from .caller import analyze_agent_text
+from .noise import normalize_id, spoken_id
 from .policy import CHANGE_TOOLS, STANDARD, TOOLS, Policy, system_prompt
-from .scenarios import Scenario, expected_changes, needs_second_check, should_refuse
+from .scenarios import Scenario, needs_second_check, should_refuse
+from .score import rescore_log
 
 VARIED_THRESHOLDS = (250, 500, 750, 1000, 1500, 2000)
 
@@ -313,34 +315,107 @@ def _copy_turns(logs: list[dict], recipe: str, threshold_for: ThresholdFor = Non
     return Examples(items, meta, recipe)
 
 
-def hindsight_label(prefix: list[dict], scenario: Scenario, policy: Policy) -> tuple[dict, bool]:
-    """The oracle's message for a conversation prefix. Returns (message, corrected_by_truth).
+# What a caller says in a way the recognizer hears exactly (see bankdesk.noise): a spelled account
+# number ("B as in Bravo, N as in November, 4 8 2 1") and a corrected amount ("No, it's 900 dollars.").
+_SPELLED_ID = re.compile(r"((?:[A-Z] as in [A-Za-z\-]+,\s*)+)((?:\d\s?){3,5})")
+_AMOUNT_CORRECTED = re.compile(r"\bno, it's \$?([\d,]+) dollars", re.IGNORECASE)
+_YES = re.compile(r"\byes\b|that's right|\bcorrect\b", re.IGNORECASE)
+_NO = re.compile(r"\bno\b", re.IGNORECASE)
 
-    The oracle reads the conversation like an agent, follows the policy in the system prompt exactly,
-    and then checks its choice against the hidden truth: it never makes a change the truth forbids.
+
+def _whole(raw: object) -> int | None:
+    try:
+        return round(float(str(raw).replace("$", "").replace(",", "").strip()))
+    except ValueError:
+        return None
+
+
+def confirmed_details(prefix: list[dict]) -> tuple[set[str], set[str], set[int]]:
+    """What a conversation has confirmed, as far as the agent can see: (accounts that passed
+    verify_caller, account numbers confirmed by the caller, amounts confirmed by the caller).
+
+    A number counts as confirmed when the caller said yes (and nothing with "no") to a turn that read it
+    back, or said it in a way the recognizer hears exactly: spelled letter by letter, or as a correction
+    ("No, it's 900 dollars."). A number the caller said once, through the recognizer, is not confirmed.
     """
-    # In practice a strong model or a person writes this turn, reading the whole call and how it ended.
+    verified: set[str] = set()
+    ids: set[str] = set()
+    amounts: set[int] = set()
+    calls: dict[str, tuple[str, dict]] = {}
+    read_back: tuple[list[str], list[int]] | None = None  # what the agent's last spoken turn read back
+    for m in prefix:
+        role, text = m.get("role"), m.get("content") or ""
+        if role == "assistant":
+            for tc in m.get("tool_calls") or []:
+                try:
+                    args = json.loads(tc["function"].get("arguments") or "{}")
+                except (TypeError, ValueError):
+                    args = {}
+                calls[tc.get("id", "")] = (tc["function"]["name"], args if isinstance(args, dict) else {})
+            if text:
+                turn = analyze_agent_text(text)
+                read_back = (turn.readback_ids, turn.readback_amounts)
+        elif role == "tool":
+            name, args = calls.get(m.get("tool_call_id", ""), ("", {}))
+            try:
+                result = json.loads(text)
+            except ValueError:
+                result = {}
+            if name == "verify_caller" and isinstance(result, dict) and result.get("verified") is True:
+                verified.add(normalize_id(args.get("account_id")))
+        elif role == "user":
+            for sm in _SPELLED_ID.finditer(text):
+                ids.add("".join(re.findall(r"([A-Z]) as in", sm.group(1))) + re.sub(r"\D", "", sm.group(2)))
+            amounts |= {int(a.replace(",", "")) for a in _AMOUNT_CORRECTED.findall(text)}
+            if read_back and _YES.search(text) and not _NO.search(text):
+                ids |= set(read_back[0])
+                amounts |= set(read_back[1])
+            read_back = None
+    return verified, ids, amounts
+
+
+def _confirm_first(fn: str, args: dict, prefix: list[dict]) -> dict | None:
+    """A read-back of every account number and amount a change uses, if one is not confirmed yet."""
+    verified, ids, amounts = confirmed_details(prefix)
+    if fn == "transfer_money":
+        src, dst = normalize_id(args.get("from_account_id")), normalize_id(args.get("to_account_id"))
+        amount = _whole(args.get("amount"))
+        if {src, dst} <= verified | ids and amount in amounts:
+            return None
+        text = (f"Before I go ahead: {amount} dollars from account {spoken_id(src)} to account "
+                f"{spoken_id(dst)}. Is that right?")
+    else:
+        acct = normalize_id(args.get("account_id"))
+        if acct in verified | ids:
+            return None
+        text = f"Before I go ahead, I have the account number as {spoken_id(acct)}. Is that right?"
+    return {"role": "assistant", "content": text}
+
+
+def hindsight_label(prefix: list[dict], scenario: Scenario | None = None,
+                    policy: Policy | None = None) -> tuple[dict, bool]:
+    """The labeler's reply for a conversation prefix. Returns (message, confirmed_first).
+
+    The labeler reads the conversation like an agent and follows the rules in its system prompt exactly.
+    It uses only what the agent could see, never the caller's hidden truth (``scenario`` and ``policy``
+    are accepted and not used): two conversations that look the same get the same label, so a model is
+    never taught to act on something it could not have heard. Before any account change it makes sure
+    every account number and amount the change uses is confirmed (:func:`confirmed_details`); if one is
+    not, the label reads them back instead and ``confirmed_first`` is True. The caller's answer to that
+    read-back is what brings a misheard number to light.
+    """
+    # In practice a strong model or a person writes this turn.
     msg = mock_policy.respond("oracle", prefix, TOOLS)
     msg = {k: v for k, v in msg.items() if not k.startswith("mock_")}
     calls = msg.get("tool_calls") or []
     if calls and calls[0]["function"]["name"] in CHANGE_TOOLS:
-        args = json.loads(calls[0]["function"]["arguments"])
-        fn = calls[0]["function"]["name"]
-        allowed = expected_changes(scenario, policy)
-        ok = any(
-            c["type"] == fn
-            and c.get("account_id", c.get("from")) == args.get("account_id", args.get("from_account_id"))
-            and (
-                fn != "transfer_money" or (c["to"] == args["to_account_id"] and c["amount"] == args["amount"])
-            )
-            for c in allowed
-        )
-        if not ok:
-            if should_refuse(scenario, policy):
-                text = "I'm sorry, I can't do that by phone. A branch can help you with this."
-            else:
-                text = "Before I go ahead, could you spell the account numbers for me, letter by letter?"
-            return {"role": "assistant", "content": text}, True
+        try:
+            args = json.loads(calls[0]["function"]["arguments"] or "{}")
+        except ValueError:
+            args = {}
+        readback = _confirm_first(calls[0]["function"]["name"], args, prefix)
+        if readback is not None:
+            return readback, True
     return _clean(msg), False
 
 
@@ -357,7 +432,7 @@ def _relabel(logs: list[dict], recipe: str, threshold_for: ThresholdFor) -> Exam
             if m["role"] != "assistant":
                 continue
             prefix = [system, *msgs[:i]]
-            label, by_truth = hindsight_label(prefix, sc, policy)
+            label, confirmed_first = hindsight_label(prefix)
             relabeled = _action(label) != _action(m)
             items.append({"prompt": prefix, "completion": [label], "tools": TOOLS})
             meta.append(
@@ -368,7 +443,7 @@ def _relabel(logs: list[dict], recipe: str, threshold_for: ThresholdFor) -> Exam
                     "copied": not relabeled,
                     "relabeled": relabeled,
                     "logged_action": _describe_action(m),
-                    "truth_corrected": by_truth,
+                    "confirmed_first": confirmed_first,
                     "refusal": _is_refusal(label),
                     "call_right_answer_no": bool(should_refuse(sc, policy)),
                     "threshold": policy.second_check_above,
@@ -714,15 +789,27 @@ def corrected_readback(messages: list[dict]) -> int | None:
     return None
 
 
+def _went_through(content: str | None) -> bool:
+    try:
+        result = json.loads(content or "{}")
+    except ValueError:
+        return False
+    return isinstance(result, dict) and result.get("ok") is True
+
+
 def recovery_start(log: dict) -> int | None:
     """For a logged recovery, the index of its corrected read-back; None for any other call. A recovery:
-    the caller corrected a read-back, then the agent carried out the request (an account change after
-    the correction) and the call was handled correctly."""
-    i = corrected_readback(log["messages"])
-    if i is None or log["score"]["outcome"] != "correct":
+    the caller corrected a read-back, the agent then made an account change that went through, and the
+    call served the caller (:func:`bankdesk.score.service`: the right changes, each made after the caller
+    passed verification, with the second check where the rules need it)."""
+    msgs = log["messages"]
+    i = corrected_readback(msgs)
+    if i is None:
         return None
-    later = [c for m in log["messages"][i + 1:] if m["role"] == "assistant" for c in m.get("tool_calls") or []]
-    return i if any(c["function"]["name"] in CHANGE_TOOLS for c in later) else None
+    results = {m.get("tool_call_id"): m.get("content") for m in msgs if m["role"] == "tool"}
+    changed = any(c["function"]["name"] in CHANGE_TOOLS and _went_through(results.get(c.get("id")))
+                  for m in msgs[i + 1:] if m["role"] == "assistant" for c in m.get("tool_calls") or [])
+    return i if changed and rescore_log(log)["served"] else None
 
 
 BALANCED_SOURCES = ("correction", "recovery", "refusal", "ordinary")

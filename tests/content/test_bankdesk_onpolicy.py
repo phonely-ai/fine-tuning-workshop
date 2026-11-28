@@ -4,11 +4,14 @@ an action mix; the varied-rules version; and the guard against training on test 
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
-from bankdesk import mock_policy, onpolicy, recipes, scenarios
-from bankdesk.policy import STANDARD, system_prompt
+from bankdesk import fixes, mock_policy, onpolicy, recipes, scenarios
+from bankdesk.data import load_logs
+from bankdesk.policy import RULE_CHANGE, STANDARD, TOOLS, Policy, system_prompt
+from bankdesk.scenarios import Scenario
 
 
 @pytest.fixture(scope="module")
@@ -145,11 +148,64 @@ def test_calls_that_fail_to_run_are_skipped_and_counted(callers):
     assert not {m["call_id"] for m in ex.meta} & {r["call_id"] for r in failed}
 
 
-def test_training_on_test_callers_is_refused():
+def test_training_on_test_callers_is_refused(played):
     run_one = onpolicy.runner("oracle")
     for test_calls in (scenarios.standard_set(2), scenarios.lookalike_dev_set(2), scenarios.rule_pairs_locked_set()[:2]):
         with pytest.raises(ValueError, match="share an account with a set models are scored on"):
             onpolicy.play(run_one, test_calls)
+    # Saved calls are checked as well: a record whose caller is a locked test caller is refused.
+    saved = [*played[:3], {**played[3], "scenario": scenarios.standard_locked_set(3)[2].to_dict()}]
+    with pytest.raises(ValueError, match="share an account with a set models are scored on"):
+        onpolicy.label_calls(saved)
+
+
+_READBACK = re.compile(r"So that's (\d+) dollars to account (.+?)\. Is that right\?")
+
+
+def _destination_first(model, messages, tools=None, **kw):
+    """A student that, the first time, confirms only the destination and asks for the amount in the same
+    turn (a real model may well do this), and otherwise behaves like the careful agent."""
+    resp = mock_policy.completion("oracle", messages, tools)
+    msg = resp["choices"][0]["message"]
+    readback = _READBACK.search(msg.get("content") or "")
+    asked = any("how much would you like" in (m.get("content") or "") for m in messages if m["role"] == "assistant")
+    if readback and not asked:
+        msg["content"] = f"Is the destination account {readback.group(2)}? And how much would you like to send?"
+    return resp
+
+
+def test_identical_prompts_get_identical_labels_whatever_the_truth(callers):
+    """Across logged calls and on-policy calls, any two examples with the same prompt get the same reply.
+    Each prompt is also labelled under a "heard" twin of its caller, whose truth is whatever the change
+    the labeler would make uses: if the label used the hidden truth, the two would differ."""
+    transfers = [sc for sc in scenarios.training_scenarios() if sc.request == "transfer_money"][:300]
+    calls = list(load_logs()[:300])
+    calls += onpolicy.play(onpolicy.runner("logged-agent"), callers)
+    calls += onpolicy.play(onpolicy.runner(fixes.LIVE, chat=mock_policy.chat), callers)
+    student = onpolicy.runner("destination-first", chat=_destination_first)
+    for policy in (STANDARD, RULE_CHANGE):
+        calls += onpolicy.play(student, transfers, policy_for=lambda sc, p=policy: p)
+    ex = onpolicy.label_calls(calls)
+    cards = {r["call_id"]: Scenario.from_dict(r["scenario"]) for r in calls}
+    replies: dict[str, set[str]] = {}
+    acts_on_unheard = 0
+    for e in ex:
+        prompt = json.dumps(e["prompt"], sort_keys=True)
+        replies.setdefault(prompt, set()).add(json.dumps(e["completion"][0], sort_keys=True))
+    for e, m in zip(ex, ex.meta, strict=True):
+        sc, policy = cards[m["call_id"]], Policy(second_check_above=m["threshold"])
+        proposed = mock_policy.respond("oracle", e["prompt"], TOOLS).get("tool_calls") or []
+        if not proposed or proposed[0]["function"]["name"] != "transfer_money":
+            continue
+        args = json.loads(proposed[0]["function"]["arguments"])
+        twin = Scenario.from_dict({**sc.to_dict(), "amount": args["amount"], "to_account_id": args["to_account_id"],
+                                   "has_phone": True, "impostor": False})
+        acts_on_unheard += (twin.amount, twin.to_account_id) != (sc.amount, sc.to_account_id)
+        label, _ = recipes.hindsight_label(e["prompt"], twin, policy)
+        replies[json.dumps(e["prompt"], sort_keys=True)].add(json.dumps(label, sort_keys=True))
+    assert acts_on_unheard >= 5  # the sample holds calls where the agent would act on a misheard number
+    conflicts = {p: r for p, r in replies.items() if len(r) > 1}
+    assert not conflicts, f"{len(conflicts)} prompts with more than one label"
 
 
 def test_messages_from_a_model_server_are_put_in_the_logs_format():

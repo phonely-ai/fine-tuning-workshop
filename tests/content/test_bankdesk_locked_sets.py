@@ -9,6 +9,7 @@ from collections import Counter
 import pytest
 
 from bankdesk import fixes, mock_policy, scenarios, sim
+from bankdesk.data import load_logs
 from bankdesk.policy import STANDARD, Policy
 
 LOCKED = {"standard_locked": scenarios.standard_locked_set, "lookalike_locked": scenarios.lookalike_locked_set,
@@ -70,6 +71,14 @@ def test_no_account_is_shared_with_training_data_or_any_other_set():
             assert other == name or not accounts & theirs, f"{name} shares an account with {other}"
     assert scenarios.held_out_account_ids() == set().union(*new.values())
     assert scenarios.evaluation_account_ids() >= scenarios.held_out_account_ids() | used["notebook 02 test calls"]
+
+
+def test_training_callers_with_any_seed_avoid_every_scored_account():
+    scored = scenarios.evaluation_account_ids()
+    for drawn in (scenarios.training_scenarios(2000, seed=42), scenarios.training_scenarios(2400)[2000:]):
+        assert not _accounts(drawn) & scored
+    # The logged calls' own callers are unchanged (the sets made after them were built around them).
+    assert [sc.to_dict() for sc in scenarios.training_scenarios()] == [lg["scenario"] for lg in load_logs()]
 
 
 def test_the_locked_ordinary_calls_follow_the_standard_mix():
