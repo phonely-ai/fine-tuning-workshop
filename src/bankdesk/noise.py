@@ -107,6 +107,26 @@ def hear_id(account_id: str, level: float, seed: int, key: str, k: int) -> str:
     return "".join(out)
 
 
+def could_hear_id(account_id: str, heard: str) -> bool:
+    """Can the recognizer turn ``account_id`` into ``heard``? Letters it confuses (see :data:`CONFUSIONS`)
+    and at most one dropped digit, as in :func:`hear_id`."""
+    if heard == account_id:
+        return True
+    letters, digits = account_id[:2], account_id[2:]
+    if len(heard) not in (len(account_id), len(account_id) - 1) or len(heard) < 2:
+        return False
+    if any(h != t and h not in CONFUSIONS.get(t, "") for t, h in zip(letters, heard[:2], strict=True)):
+        return False
+    rest = heard[2:]
+    return rest == digits or any(digits[:i] + digits[i + 1 :] == rest for i in range(len(digits)))
+
+
+def could_hear_amount(amount: int, heard: int) -> bool:
+    """Can the recognizer turn ``amount`` into ``heard``? Itself, or without its last digit (see
+    :func:`hear_amount`)."""
+    return heard == amount or (amount >= 100 and heard == amount // 10)
+
+
 def hear_amount(amount: int, level: float, seed: int, k: int) -> int:
     """An amount as heard: on noisy lines the last digit is sometimes cut off (750 -> 75)."""
     r = rng_for(seed, "amount", k)

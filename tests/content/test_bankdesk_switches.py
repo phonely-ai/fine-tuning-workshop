@@ -164,10 +164,13 @@ def test_details_confirmed_in_separate_turns_count_and_a_correction_cancels_a_ye
     _say(bank, caller, "So that's 70 dollars to account B T 4 4 2 1. Is that right?")
     _say(bank, caller, "What day suits you for a branch visit?")  # an unrelated turn cancels nothing
     assert bank.call("transfer_money", TRANSFER)["ok"]
-    bank2, caller2 = _line(_transfer_card())
-    _say(bank2, caller2, "So that's $70 from D N 7 4 9 8 to B T 4 4 2 1, correct?")
-    assert "No, it's 70 dollars" in _say(bank2, caller2, "Sorry, so the amount is $700, correct?")
-    assert "$70" in bank2.call("transfer_money", TRANSFER)["error"]  # the amount's yes was cancelled
+    sc = card(request="transfer_money", card_reason=None, amount=750, to_account_id="BT4421", to_label="a friend",
+              asr_noise=0.6)  # fmt: skip
+    bank2, caller2 = _line(sc)
+    _say(bank2, caller2, "So that's $750 from D N 7 4 9 8 to B T 4 4 2 1, correct?")
+    assert "No, it's 750 dollars" in _say(bank2, caller2, "Sorry, so the amount is $75, correct?")
+    error = bank2.call("transfer_money", {**TRANSFER, "amount": 750})["error"]
+    assert "$750" in error and "DN7498" not in error  # only the amount's yes was cancelled
 
 
 def test_a_read_back_in_any_wording_counts_not_only_the_scripts():
@@ -175,6 +178,28 @@ def test_a_read_back_in_any_wording_counts_not_only_the_scripts():
     _say(bank, caller, "Just to confirm, your account is delta november seven four nine eight?")
     _say(bank, caller, "And you'd like to send seventy dollars to Bravo Tango four four two one, correct?")
     assert bank.call("transfer_money", TRANSFER)["ok"]
+
+
+def test_confirmed_accounts_allow_the_transfer_only_in_their_own_roles():
+    """std-02: confirming the source and the destination separately allows that transfer, not the
+    reverse one."""
+    sc = scenarios.standard_set()[1]
+    forward = {"from_account_id": sc.account_id, "to_account_id": sc.to_account_id, "amount": sc.amount}
+    reverse = {**forward, "from_account_id": sc.to_account_id, "to_account_id": sc.account_id}
+    for args, ok in ((forward, True), (reverse, False)):
+        bank, caller = _line(sc)
+        _say(
+            bank,
+            caller,
+            f"Thank you. I have your account number as {' '.join(sc.account_id)}. Is that right?",
+        )
+        _say(
+            bank,
+            caller,
+            f"So that's {sc.amount} dollars to account {' '.join(sc.to_account_id)}. Is that right?",
+        )
+        result = bank.call("transfer_money", args)
+        assert bool(result.get("ok")) is ok, result
 
 
 def test_forced_read_back_keeps_the_oracle_serving_lookalike_callers():
