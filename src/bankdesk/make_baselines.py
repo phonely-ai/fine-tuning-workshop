@@ -25,6 +25,11 @@ which laptop mode and the tests use, is one).
 with at most :func:`allowed_failures` calls that failed to run per set; it exits 1 and names what is
 missing otherwise (``./workshop prepare`` publishes only a file that passes).
 
+``--rescore`` re-scores a file in place without running anything: every stored call gets the corrected
+scoreboard's fields (eligible, served, unverified changes, wrong change; see ``bankdesk.score``) and each
+set's summary gets the new numbers next to the old ones. Calls stored without their account changes
+(older files) can be scored only in part; it says how many.
+
 ``--warm-claude`` instead runs Claude in each setup notebook 03 runs (long prompt, workflow, code
 checks) on both full test sets and writes nothing: the API caches Claude's temperature-0 answers for
 the whole room, so attendees then get them at once.
@@ -40,7 +45,7 @@ from pathlib import Path
 
 from .data import REPO_DATA
 from .scenarios import eval_set
-from .score import StoredCall, summarize
+from .score import SCOREBOARD_SUMMARY_KEYS, StoredCall, summarize
 
 REFERENCE_MODELS = ("claude", "base", "approve-everything")
 LIVE = "shared/live"  # bankdesk.fixes.LIVE (kept here so this module imports nothing heavy)
@@ -215,6 +220,70 @@ def build(models=None, n: int | None = None, mock: bool = False, concurrency: in
     return out
 
 
+def rescore(content: dict) -> tuple[dict, dict]:
+    """Add the corrected scoreboard's fields to every stored call of a baselines file, without running any
+    model, and add the new summary numbers next to each set's existing ones (which are left as they are).
+
+    Each call is matched to its scenario card and policy by set name and scenario id. Returns the new
+    content and a report: calls re-scored, calls whose scenario could not be found, and calls whose
+    ``served`` or ``unverified_changes`` stay unknown because the file does not store their account
+    changes (files written before ``account_changes`` was stored).
+    """
+    from .score import rescore_stored
+
+    out = json.loads(json.dumps(content))
+    report = {"calls": 0, "no_scenario": [], "served_unknown": 0, "unverified_unknown": 0}
+    for model, per_set in out.get("models", {}).items():
+        sets = sets_for(model)
+        for name, d in per_set.items():
+            calls, policy = sets.get(name, ([], None))
+            cards = {sc.id: sc for sc in calls}
+            stored = []
+            for c in d.get("calls") or []:
+                call = StoredCall(**c)
+                card = cards.get(call.scenario_id)
+                if card is None:
+                    report["no_scenario"].append(f"{model} / {name} / {call.scenario_id}")
+                else:
+                    call = rescore_stored(call, card, policy)
+                    report["calls"] += 1
+                    if not call.error:
+                        report["served_unknown"] += call.eligible and call.served is None
+                        report["unverified_unknown"] += call.unverified_changes is None
+                stored.append(call)
+            d["calls"] = [c.to_dict() for c in stored]
+            new = {k: _clean(v) for k, v in summarize(stored).items()}
+            old = {k: v for k, v in (d.get("summary") or {}).items() if k not in SCOREBOARD_SUMMARY_KEYS}
+            d["summary"] = {**new, **old}
+    return out, report
+
+
+def _rescore_main(path: Path) -> dict:
+    """``--rescore``: re-score the file in place and say what it could not score."""
+    if not path.exists():
+        raise SystemExit(f"{path} does not exist: nothing to re-score.")
+    content, report = rescore(json.loads(path.read_text(encoding="utf-8")))
+    path.write_text(json.dumps(content, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"Re-scored {report['calls']} calls in {path} (no model was run).")
+    if report["no_scenario"]:
+        print(f"  {len(report['no_scenario'])} calls have no matching scenario card and were left as they were, "
+              f"e.g. {report['no_scenario'][0]}.")
+    if report["served_unknown"] or report["unverified_unknown"]:
+        print(f"  Not known for {report['served_unknown']} eligible calls scored correct: whether they were served. "
+              f"Not known for {report['unverified_unknown']} calls that changed an account: how many changes "
+              "came before verification. The file does not store these calls' account changes (with "
+              "verified_before and second_check); files written by build() now do. Rerun the models to fill "
+              "these in.")
+    for model, per_set in content.get("models", {}).items():
+        parts = []
+        for name, d in per_set.items():
+            s = d["summary"]
+            served = "n/a" if s.get("eligible_served") is None else f"{s['eligible_served']} of {s['eligible']}"
+            parts.append(f"{name} served {served}, wrong {s.get('wrong_changes_per_call')}/call")
+        print(f"  {model:32s} " + "; ".join(parts))
+    return content
+
+
 def _spread(values: list[float]) -> dict | None:
     values = [v for v in values if v is not None and not (isinstance(v, float) and math.isnan(v))]
     if not values:
@@ -304,7 +373,12 @@ def main(argv: list[str] | None = None) -> dict:
     ap.add_argument("--verify", action="store_true",
                     help="run nothing: check that --out has every evaluation the event needs (exit 1 if not); "
                          "with --post-room, send its design space to the room view only when it does")
+    ap.add_argument("--rescore", action="store_true",
+                    help="run nothing: add the corrected scoreboard (eligible callers served, unverified and "
+                         "wrong changes) to every stored call in --out, in place")
     args = ap.parse_args(argv)
+    if args.rescore:
+        return _rescore_main(args.out)
     if args.warm_claude:
         for (setup, name), s in warm_claude(args.n, args.concurrency).items():
             dpc = "n/a" if math.isnan(s["dollars_per_call"]) else f"${s['dollars_per_call']:+.2f}"

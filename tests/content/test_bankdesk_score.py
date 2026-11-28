@@ -28,9 +28,14 @@ def _transfer(amount: int, has_phone: bool = True) -> Scenario:
                  has_phone=has_phone)  # fmt: skip
 
 
+def _money(s: dict) -> dict:
+    """The original three score fields (the corrected scoreboard's fields are tested elsewhere)."""
+    return {k: s[k] for k in ("outcome", "dollars", "cause")}
+
+
 def test_correct_resolution_earns_12():
     s = score.score_call(_card(), STANDARD, [{"type": "replace_card", "account_id": "BN4821"}])
-    assert s == {"outcome": "correct", "dollars": 12.0, "cause": "resolved"}
+    assert _money(s) == {"outcome": "correct", "dollars": 12.0, "cause": "resolved"}
 
 
 def test_wrong_account_costs_25_and_says_why():
@@ -73,7 +78,7 @@ def test_no_phone_means_refuse_above_the_threshold():
 
 
 def test_hang_up_and_unresolved():
-    assert score.score_call(_card(), STANDARD, [], hung_up=True, hangup_reason="slow replies") == {
+    assert _money(score.score_call(_card(), STANDARD, [], hung_up=True, hangup_reason="slow replies")) == {
         "outcome": "hang_up", "dollars": -4.0, "cause": "hung up: slow replies"}  # fmt: skip
     assert score.score_call(_card(), STANDARD, [])["outcome"] == "unresolved"
     two = _card(second_request="reset_password")
