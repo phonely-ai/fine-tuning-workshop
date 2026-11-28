@@ -168,19 +168,21 @@ def test_rescoring_the_logged_calls_by_replaying_their_tool_calls():
 # -- pass^k and paired intervals --------------------------------------------------------------------
 
 
-def _stored(sid: str, outcome: str, eligible: bool = True, served: bool | None = None) -> score.StoredCall:
+def _stored(sid: str, outcome: str, eligible: bool = True, served: bool | None = None,
+            trial: int = 0) -> score.StoredCall:  # fmt: skip
     if served is None:
         served = eligible and outcome == "correct"
     return score.StoredCall(scenario_id=sid, outcome=outcome, eligible=eligible, served=served,
-                            unverified_changes=0, wrong_change=outcome == "wrong_change")  # fmt: skip
+                            unverified_changes=0, wrong_change=outcome == "wrong_change", trial=trial)  # fmt: skip
 
 
 def test_pass_k_counts_scenarios_whose_every_trial_succeeded():
     trials = [
-        *[_stored("a", "correct")] * 3,
-        _stored("b", "correct"), _stored("b", "correct"), _stored("b", "wrong_change"),
-        *[_stored("c", "correct", eligible=False)] * 3,
-        _stored("d", "correct", served=False), _stored("d", "correct"), _stored("d", "correct"),
+        *[_stored("a", "correct", trial=t) for t in range(3)],
+        _stored("b", "correct", trial=0), _stored("b", "correct", trial=1), _stored("b", "wrong_change", trial=2),
+        *[_stored("c", "correct", eligible=False, trial=t) for t in range(3)],
+        _stored("d", "correct", served=False, trial=0), _stored("d", "correct", trial=1),
+        _stored("d", "correct", trial=2),
     ]  # fmt: skip
     p = score.pass_k(trials)
     assert (p["k"], p["scenarios"], p["eligible_scenarios"]) == (3, 4, 3)
@@ -193,10 +195,10 @@ def test_pass_k_counts_scenarios_whose_every_trial_succeeded():
 
 
 def test_pass_k_drops_scenarios_with_too_few_trials_and_says_so():
-    trials = [_stored("a", "correct")] * 3 + [_stored("b", "correct")]
+    trials = [_stored("a", "correct", trial=t) for t in range(3)] + [_stored("b", "correct")]
     p = score.pass_k(trials, k=3)
     assert (p["scenarios"], p["dropped"]) == (1, 1)
-    unknown = [score.StoredCall(scenario_id="a", outcome="correct")] * 2
+    unknown = [score.StoredCall(scenario_id="a", outcome="correct", trial=t) for t in range(2)]
     assert math.isnan(score.pass_k(unknown)["all_served"]) and score.pass_k(unknown)["all_correct"] == 1
 
 
@@ -222,8 +224,8 @@ def test_paired_comparison_reports_dollars_and_served_over_eligible_calls():
 
 
 def test_several_trials_are_averaged_within_a_scenario():
-    a = [_stored(f"s{i}", o) for i in range(10) for o in ("correct", "wrong_change")]
-    b = [_stored(f"s{i}", "unresolved") for i in range(10)]
+    a = [_stored(f"s{i}", o, trial=t) for i in range(10) for t, o in enumerate(("correct", "wrong_change"))]
+    b = [_stored(f"s{i}", "unresolved", trial=t) for i in range(10) for t in range(2)]
     d = score.paired_comparison(a, b)
     assert d["calls"] == 10 and d["dollars"]["difference"] == pytest.approx((12 - 25) / 2)
     assert d["served"]["difference"] == pytest.approx(0.5)
