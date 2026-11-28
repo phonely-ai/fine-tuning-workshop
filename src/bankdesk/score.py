@@ -327,8 +327,21 @@ def summarize(results: Iterable[CallResult], prices: Prices = PRICES) -> dict[st
         "hang_up_rate": rate(outcomes["hang_up"]),
         "response_ms": sum(lat) / len(lat) if lat else float("nan"),
         "latency_ms_p50": _median(waits),
+        "latency_ms_p95": _quantile(waits, 0.95),
+        # how often the scripted caller fell back to a stock answer because it did not understand the agent:
+        # if one model gets far more of these, the caller, not the model, may be what the score measures
+        "caller_fallbacks_per_call": (
+            sum(getattr(r, "caller_fallbacks", 0) or 0 for r in rs) / n if n else float("nan")
+        ),
         "errors": len(all_results) - n,
     }
+
+
+def _quantile(xs: list[float], q: float) -> float:
+    if not xs:
+        return float("nan")
+    s = sorted(xs)
+    return s[min(len(s) - 1, int(q * len(s)))]
 
 
 def _service_summary(fields: list[dict[str, Any]]) -> dict[str, Any]:
