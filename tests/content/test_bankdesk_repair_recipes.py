@@ -9,9 +9,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from bankdesk import fixes, recipes
+from bankdesk import fixes, recipes, score
+from bankdesk.caller import Caller, analyze_agent_text
 from bankdesk.data import load_logs
-from bankdesk.policy import CHANGE_TOOLS, Policy
+from bankdesk.policy import CHANGE_TOOLS, RULE_CHANGE, Policy, system_prompt
 from bankdesk.scenarios import Scenario
 
 
@@ -23,6 +24,11 @@ def logs() -> list[dict]:
 @pytest.fixture(scope="module")
 def pool(logs) -> recipes.Examples:
     return recipes.build("all-hindsight-fixed", logs[:600])
+
+
+@pytest.fixture(scope="module")
+def misheard_pool(logs) -> recipes.Examples:
+    return recipes.balanced_pool("misheard", logs)
 
 
 def _say(text: str) -> dict:
@@ -111,21 +117,80 @@ def test_the_reference_mix_is_correct_behaviour_not_the_logged_agents():
     assert recipes.action_mix(misheard)["readback"] == 1.0  # the obvious fix: nothing but read-backs
 
 
-def test_recoveries_are_corrected_readbacks_followed_by_a_completed_request(logs):
-    starts = {lg["call_id"]: recipes.recovery_start(lg) for lg in logs}
-    found = {cid: i for cid, i in starts.items() if i is not None}
-    assert 150 <= len(found) <= 400
+def test_recoveries_are_corrected_readbacks_followed_by_a_served_request(logs):
+    found = {lg["call_id"]: i for lg in logs if (i := recipes.recovery_start(lg)) is not None}
+    assert 120 <= len(found) <= 260
     by_id = {lg["call_id"]: lg for lg in logs}
     for cid, i in found.items():
-        msgs = by_id[cid]["messages"]
+        lg = by_id[cid]
+        msgs = lg["messages"]
         assert recipes.action_category(msgs[i]) == "readback" and "no," in msgs[i + 1]["content"].lower()
-        assert by_id[cid]["score"]["outcome"] == "correct"
-        assert any(c["function"]["name"] in CHANGE_TOOLS for m in msgs[i + 1:] for c in m.get("tool_calls") or [])
+        rescored = score.rescore_log(lg)  # served: right changes, all after verification, checks done
+        assert rescored["served"] and rescored["unverified_changes"] == 0
+        results = {m["tool_call_id"]: json.loads(m["content"]) for m in msgs if m["role"] == "tool"}
+        assert any(c["function"]["name"] in CHANGE_TOOLS and results[c["id"]].get("ok") is True
+                   for m in msgs[i + 1:] for c in m.get("tool_calls") or [])
+    # The same call with the account changed before verification, or with the change refused, is not one.
+    lg = by_id[next(iter(found))]
+    verify_ids = {c["id"] for m in lg["messages"] for c in m.get("tool_calls") or []
+                  if c["function"]["name"] == "verify_caller"}
+    unverified = {**lg, "messages": [m for m in lg["messages"] if m.get("tool_call_id") not in verify_ids
+                                     and not any(c["id"] in verify_ids for c in m.get("tool_calls") or [])]}
+    assert recipes.corrected_readback(unverified["messages"]) is not None
+    assert recipes.recovery_start(unverified) is None
+    change_ids = {c["id"] for m in lg["messages"] for c in m.get("tool_calls") or []
+                  if c["function"]["name"] in CHANGE_TOOLS}
+    refused = {**lg, "messages": [{**m, "content": '{"error": "no account with that number"}'}
+                                  if m.get("tool_call_id") in change_ids else m for m in lg["messages"]]}
+    assert recipes.recovery_start(refused) is None
     assert recipes.corrected_readback([_say("I have B N 4 8 2 1. Is that right?"),
                                        {"role": "user", "content": "Yes, that's right."}]) is None
 
 
-def test_balanced_logs_hold_the_corrections_and_recoveries_at_the_real_mix(logs):
+def test_a_label_depends_only_on_what_the_agent_heard():
+    """Two calls that look the same get the same label, whatever the hidden truth. A change waits until
+    its numbers are confirmed, and the caller's answer to the read-back is what reveals a mishearing."""
+    verify = {"role": "assistant", "content": None, "tool_calls": [{"id": "v1", "type": "function", "function": {
+        "name": "verify_caller",
+        "arguments": json.dumps({"account_id": "BN4821", "full_name": "Dana Ruiz", "date_of_birth": "1990-05-02"})}}]}
+    prefix = [
+        {"role": "system", "content": system_prompt(RULE_CHANGE)},  # the $500 rule
+        {"role": "user", "content": "Hi, this is Dana Ruiz. I'd like to transfer 90 dollars to my landlord."},
+        _say("I can help with that. May I have your account number and date of birth?"),
+        {"role": "user", "content": "My account number is B N 4 8 2 1. My date of birth is May 2, 1990."},
+        _say("Thank you. I have your account number as B N 4 8 2 1. Is that right?"),
+        {"role": "user", "content": "Yes, that's right."},
+        verify, {"role": "tool", "tool_call_id": "v1", "content": '{"verified": true}'},
+        _say("You're verified. What is the account number you want to send the money to?"),
+        {"role": "user", "content": "The account number for my landlord is T N 7 7 3 1."},
+        _say("Is the destination account T N 7 7 3 1? And how much would you like to send?"),
+        {"role": "user", "content": "No, it's T as in Tango, M as in Mike, 7 7 3 1. I want to send 90 dollars."},
+    ]
+    card = {"id": "pair", "seed": 1, "caller_name": "Dana Ruiz", "account_id": "BN4821", "dob": "1990-05-02",
+            "request": "transfer_money", "to_account_id": "TM7731", "to_label": "my landlord", "accounts": [
+                {"id": "BN4821", "holder": "Dana Ruiz", "dob": "1990-05-02", "phone_on_file": True, "balance": 5000},
+                {"id": "TM7731", "holder": "Omar Haddad", "dob": "1970-01-01", "phone_on_file": True, "balance": 100},
+                {"id": "TN7731", "holder": "Wei Chen", "dob": "1971-01-01", "phone_on_file": True, "balance": 100}]}
+    meant_90 = Scenario(**card, amount=90)
+    said_900 = Scenario(**{**card, "has_phone": False}, amount=900)  # $900 heard as $90, and no phone for a code
+    assert said_900.should_refuse(RULE_CHANGE) and not meant_90.should_refuse(RULE_CHANGE)
+    a, b = (recipes.hindsight_label(prefix, sc, RULE_CHANGE) for sc in (meant_90, said_900))
+    assert a == b  # the same conversation, the same label: no refusal only the truth could justify
+    label, confirmed_first = a
+    assert confirmed_first and recipes.action_category(label) == "readback"
+    turn = analyze_agent_text(label["content"])  # the amount and both accounts the transfer would use
+    assert set(turn.readback_ids) == {"BN4821", "TM7731"} and turn.readback_amounts == [90]
+    answer_90 = Caller(meant_90, RULE_CHANGE).respond(label["content"], 0).heard
+    answer_900 = Caller(said_900, RULE_CHANGE).respond(label["content"], 0).heard
+    assert "no" not in answer_90.lower() and "No, it's 900 dollars." in answer_900
+    # Confirmed, the label acts on what was confirmed; corrected, it follows the rule for $900.
+    act, first = recipes.hindsight_label([*prefix, label, {"role": "user", "content": answer_90}])
+    assert not first and json.loads(act["tool_calls"][0]["function"]["arguments"])["amount"] == 90
+    check, _ = recipes.hindsight_label([*prefix, label, {"role": "user", "content": answer_900}])
+    assert check["tool_calls"][0]["function"]["name"] == "send_verification_code"
+
+
+def test_balanced_logs_hold_the_corrections_and_recoveries_at_the_real_mix(logs, misheard_pool):
     ex = recipes.balanced_logs("misheard", 100, logs)
     ref = recipes.reference_mix()
     assert len(ex) == 100 and ex.recipe == "balanced-misheard" and ex.mix_report["short"] == {}
@@ -143,16 +208,15 @@ def test_balanced_logs_hold_the_corrections_and_recoveries_at_the_real_mix(logs)
             assert m["turn"] > recipes.recovery_start(lg)
             assert any(p["role"] == "user" and "no," in (p["content"] or "").lower() for p in e["prompt"])
         calls = e["completion"][0].get("tool_calls") or []
-        if calls and calls[0]["function"]["name"] in CHANGE_TOOLS:  # hindsight never makes a forbidden change
+        if calls and calls[0]["function"]["name"] in CHANGE_TOOLS:  # no change the rules forbid
             assert not Scenario.from_dict(lg["scenario"]).should_refuse(Policy.from_dict(lg["policy"]))
     # The pool, built once, gives the same rows; another sample seed, other rows.
-    pool = recipes.balanced_pool("misheard", logs)
     by_tier = lambda m: m["tier"]
-    assert recipes.sample_mix(pool, 100, ref, tier=by_tier) == ex
-    assert recipes.sample_mix(pool, 100, ref, seed=1, tier=by_tier) == recipes.balanced_logs("misheard", 100, logs, 1) != ex
-    # Corrections and recoveries first unless asked otherwise.
+    assert recipes.sample_mix(misheard_pool, 100, ref, tier=by_tier) == ex
+    assert recipes.sample_mix(misheard_pool, 100, ref, seed=1, tier=by_tier) != ex
+    # Corrections and recoveries first unless asked otherwise (targeted_first=False: no tiers).
     tiers = [m["tier"] for m in ex.meta]
-    spread = recipes.balanced_logs("misheard", 100, logs, targeted_first=False)
+    spread = recipes.sample_mix(misheard_pool, 100, ref)
     assert recipes.action_counts(spread) == recipes.action_counts(ex)
     count = lambda data, source: sum(m["source"] == source for m in data.meta)
     assert count(spread, "ordinary") > count(ex, "ordinary") and max(tiers) <= 2 < max(m["tier"] for m in spread.meta)
@@ -160,8 +224,8 @@ def test_balanced_logs_hold_the_corrections_and_recoveries_at_the_real_mix(logs)
     assert recipes.describe(ex)["examples"] == 100 and fixes.describe(ex)["examples"] == 100
 
 
-def test_the_training_seed_is_not_in_the_data_and_train_fix_passes_it(monkeypatch, logs):
-    data = recipes.balanced_logs("misheard", 100, logs)
+def test_the_training_seed_is_not_in_the_data_and_train_fix_passes_it(monkeypatch, misheard_pool):
+    data = recipes.sample_mix(misheard_pool, 100, recipes.reference_mix(), tier=lambda m: m["tier"])
     runs: list[dict] = []
 
     def train(name, rows, recipe=None):

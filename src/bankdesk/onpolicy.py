@@ -5,8 +5,9 @@ Logged calls hold only the conversations the logged agent got into. A model trai
 conversations of its own making (a transfer where it skipped the read-back, a caller it kept asking)
 and has seen no right move there. Here the starting model plays training callers, and every agent turn
 it reached becomes an example whose reply is the labeler's (:func:`bankdesk.recipes.hindsight_label`:
-it follows the rules in the prompt and knows the caller's hidden truth). A call is not cut at the first
-correction: the model's own later turns are what this adds over relabeled logs.
+it follows the rules in the prompt and confirms every number before acting on it, using only what the
+agent could hear). A call is not cut at the first correction: the model's own later turns are what this
+adds over relabeled logs.
 
 - :func:`play` runs the calls with ``run_one(scenario, policy) -> messages`` (:func:`runner` makes one
   from :func:`bankdesk.sim.run_call`; a model served on a GPU plugs in the same way) and returns
@@ -214,12 +215,15 @@ def label_calls(calls: Iterable[dict], select: str = "all", neighbours: int = 1,
     (:func:`agrees`) plus ``neighbours`` agent turns before and after each of them. With ``n``,
     :func:`bankdesk.recipes.sample_mix` draws ``n`` of the kept turns at ``mix`` (default
     :func:`bankdesk.recipes.reference_mix`) with ``sample_seed``; without it, every kept turn is
-    returned. Calls that failed to run are skipped; ``.logs_info`` counts calls and turns.
+    returned. Calls that failed to run are skipped; ``.logs_info`` counts calls and turns. Saved calls
+    of callers that share an account with a set models are scored on are refused, as in :func:`play`.
     """
     if select not in SELECT:
         raise ValueError(f"select must be one of {SELECT}, got {select!r}")
     if isinstance(neighbours, bool) or not isinstance(neighbours, int) or neighbours < 0:
         raise ValueError(f"neighbours must be a whole number of turns, got {neighbours!r}")
+    calls = list(calls)
+    _check_training_callers([Scenario.from_dict(rec["scenario"]) for rec in calls])
     items, meta = [], []
     info = {"calls": 0, "calls that failed to run": 0, "turns labelled": 0, "turns where the label differs": 0}
     for rec in calls:
@@ -235,19 +239,19 @@ def label_calls(calls: Iterable[dict], select: str = "all", neighbours: int = 1,
             if m["role"] != "assistant" or i == 0 or msgs[i - 1]["role"] not in ("user", "tool"):
                 continue
             prefix = [system, *msgs[:i]]
-            label, by_truth = hindsight_label(prefix, sc, policy)
-            turns.append((i, m, prefix, label, by_truth, agrees(m, label)))
+            label, confirmed_first = hindsight_label(prefix)
+            turns.append((i, m, prefix, label, confirmed_first, agrees(m, label)))
         info["turns labelled"] += len(turns)
         info["turns where the label differs"] += sum(not t[-1] for t in turns)
         keep = _kept([t[-1] for t in turns], select, neighbours)
-        for (i, m, prefix, label, by_truth, same), kept in zip(turns, keep, strict=True):
+        for (i, m, prefix, label, confirmed_first, same), kept in zip(turns, keep, strict=True):
             if not kept:
                 continue
             items.append({"prompt": prefix, "completion": [label], "tools": TOOLS})
             meta.append({
                 "call_id": sc.id, "turn": i, "source": name, "kind": (sc.tags or ["?"])[0],
                 "category": action_category(label), "model_category": action_category(m), "agrees": same,
-                "model_action": _describe_action(m), "truth_corrected": by_truth, "logged_mistake": None,
+                "model_action": _describe_action(m), "confirmed_first": confirmed_first, "logged_mistake": None,
                 "copied": same, "relabeled": not same, "correction": not same, "refusal": _is_refusal(label),
                 "call_right_answer_no": bool(should_refuse(sc, policy)), "threshold": policy.second_check_above,
                 "logged_threshold": policy.second_check_above, "other_rule": False,
