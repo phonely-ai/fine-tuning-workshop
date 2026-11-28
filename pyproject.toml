@@ -1,0 +1,70 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "phonely-aws-workshop"
+version = "0.1.0"
+description = "Hands-on workshop environment: personal JupyterLab workspaces backed by a shared GPU pool for LoRA training and serving."
+readme = "README.md"
+requires-python = ">=3.12"
+# The base install is what attendees' notebooks need: the SDK and the workshop task.
+dependencies = [
+    "httpx>=0.28",
+    "openai>=2.0",
+]
+
+[project.optional-dependencies]
+# The coordinator service (runs on the hub machine).
+api = [
+    "fastapi==0.165.0",
+    "uvicorn==0.54.0",
+    "pydantic==2.14.4",
+    "python-multipart==0.0.34",
+    "boto3>=1.40",
+]
+# JupyterHub and its plugins (hub machine).
+hub = [
+    "jupyterhub==6.2.0",
+    "jupyterhub-systemdspawner==1.0.2",
+]
+# Notebook environment for attendees (hub machine, user venv).
+notebook = [
+    "jupyterlab==4.6.6",
+    "ipykernel",
+    "ipywidgets",
+    "pandas",
+    "matplotlib",
+]
+# GPU worker. Installed only on GPU machines from bootstrap/worker/requirements.txt (pinned lock).
+worker = [
+    "vllm==0.34.0",
+    "trl==1.19.0",
+    "peft==0.22.0",
+]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+    "nbclient==0.11.0",
+    "nbformat>=5.10",
+    "cfn-lint==1.61.0",
+    "shellcheck-py",
+    "ruff",
+]
+
+[project.scripts]
+workshop-api = "workshop_api.main:run"
+workshop-worker = "workshop_worker.agent:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/workshop", "src/workshop_api", "src/workshop_worker", "src/workshop_hub", "src/bankdesk"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-q"
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"

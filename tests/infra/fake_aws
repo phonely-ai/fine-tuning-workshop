@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""A fake AWS CLI v2 for testing ./workshop without an AWS account.
+
+Put a symlink named `aws` to this file first on PATH. State lives in $FAKE_AWS_STATE (a
+directory): stacks.json, the S3 objects under s3/, and calls.jsonl (one JSON array of arguments
+per call, for assertions). Failure switches (comma-separated in $FAKE_AWS_FAIL):
+  sts          get-caller-identity fails (no credentials)
+  gpu-quota    the G and VT quota is 0
+  deploy-main  creating the main stack fails (ROLLBACK_COMPLETE, with a failed event)
+  bedrock      converse is denied
+"""
+
+import json
+import os
+import shutil
+import sys
+
+STATE = os.environ["FAKE_AWS_STATE"]
+FAIL = set(filter(None, os.environ.get("FAKE_AWS_FAIL", "").split(",")))
+ACCOUNT = "123456789012"
+args = sys.argv[1:]
+
+os.makedirs(STATE, exist_ok=True)
+with open(os.path.join(STATE, "calls.jsonl"), "a") as f:
+    f.write(json.dumps(args) + "\n")
+
+
+def opt(name, default=None):
+    return args[args.index(name) + 1] if name in args else default
+
+
+def opts_after(name):
+    """All values after NAME up to the next --option."""
+    if name not in args:
+        return []
+    out = []
+    for a in args[args.index(name) + 1 :]:
+        if a.startswith("--"):
+            break
+        out.append(a)
+    return out
+
+
+def done(text="", code=0):
+    if text:
+        print(text)
+    sys.exit(code)
+
+
+def error(message, code=254):
+    print(f"\nAn error occurred {message}", file=sys.stderr)
+    sys.exit(code)
+
+
+def load_stacks():
+    path = os.path.join(STATE, "stacks.json")
+    return json.load(open(path)) if os.path.exists(path) else {}
+
+
+def save_stacks(stacks):
+    json.dump(stacks, open(os.path.join(STATE, "stacks.json"), "w"), indent=1)
+
+
+if args == ["--version"]:
+    done("aws-cli/2.17.0 Python/3.12.6 Darwin/25.5.0 source/arm64")
+
+service, op = (args + ["", ""])[:2]
+query = opt("--query", "")
+
+if service == "sts":
+    if "sts" in FAIL:
+        error("(ExpiredToken) when calling the GetCallerIdentity operation: The security token included in the request is expired")
+    done(f"{ACCOUNT}\tarn:aws:iam::{ACCOUNT}:user/operator")
+
+if service == "cloudformation":
+    stacks = load_stacks()
+    name = opt("--stack-name")
+    if op == "describe-stacks":
+        if name not in stacks:
+            error(f"(ValidationError) when calling the DescribeStacks operation: Stack with id {name} does not exist")
+        stack = stacks[name]
+        if "StackStatus" in query:
+            done(stack["status"])
+        for key, value in stack["outputs"].items():
+            if f"'{key}'" in query:
+                done(value)
+        done("None")
+    if op == "describe-stack-events":
+        done("\n".join(stacks.get(name, {}).get("events", [])))
+    if op == "deploy":
+        params = dict(p.split("=", 1) for p in opts_after("--parameter-overrides"))
+        if name.endswith("-base"):
+            outputs = {"BucketName": f"{params['EventName']}-{ACCOUNT}-us-west-2"}
+        else:
+            if "deploy-main" in FAIL and name not in stacks:
+                stacks[name] = {
+                    "status": "ROLLBACK_COMPLETE",
+                    "outputs": {},
+                    "params": params,
+                    "events": ["HubInstance\tCREATE_FAILED\tReceived FAILURE signal with UniqueId i-0hub"],
+                }
+                save_stacks(stacks)
+                print("Failed to create/update the stack. Run the following command\nto fetch the list of events leading up to the failure", file=sys.stderr)
+                sys.exit(255)
+            previous = stacks.get(name, {}).get("params", {})
+            params = {**previous, **params}  # parameters not given keep their previous value
+            domain = "d111111abcdef8.cloudfront.net"
+            outputs = {
+                "HubUrl": f"https://{domain}",
+                "LeaderboardUrl": f"https://{domain}/services/workshop/leaderboard",
+                "AdminUrl": f"https://{domain}/services/workshop/admin",
+                "BucketName": params.get("BucketName", ""),
+                "HubInstanceId": "i-0hub0000000000001",
+                "HubPrivateIp": "172.31.5.10",
+                "WorkerGroupName": f"{name}-WorkerGroup-ABC",
+            }
+        status = "UPDATE_COMPLETE" if name in stacks else "CREATE_COMPLETE"
+        stacks[name] = {"status": status, "outputs": outputs, "params": params, "events": []}
+        save_stacks(stacks)
+        done(f"\nWaiting for changeset to be created..\nSuccessfully created/updated stack - {name}")
+    if op == "delete-stack":
+        stacks.pop(name, None)
+        save_stacks(stacks)
+        done()
+    if op == "wait":
+        done()
+
+if service == "s3":
+    def local_path(url):
+        return os.path.join(STATE, "s3", url[len("s3://") :])
+
+    if op == "cp":
+        src, dest = [a for a in args[2:] if not a.startswith("--")][:2]
+        if src.startswith("s3://"):
+            if not os.path.exists(local_path(src)):
+                error(f"(404) when calling the HeadObject operation: Key not found: {src}", 1)
+            shutil.copy(local_path(src), dest)
+        else:
+            os.makedirs(os.path.dirname(local_path(dest)), exist_ok=True)
+            shutil.copy(src, local_path(dest))
+        done()
+    if op == "rm":
+        shutil.rmtree(local_path(args[2]), ignore_errors=True)
+        done()
+
+if service == "ec2":
+    if op == "describe-managed-prefix-lists":
+        done("pl-82a045eb")
+    if op == "describe-vpcs":
+        done("vpc-0abc")
+    if op == "describe-vpc-attribute":
+        done("True")
+    if op == "describe-route-tables":
+        if "RouteTableId" in query:
+            filters = " ".join(opts_after("--filters"))
+            done("rtb-0nat" if "subnet-0ddd" in filters else "rtb-0main")
+        table = opt("--route-table-ids", "")
+        done("None\tnat-0123" if table == "rtb-0nat" else "igw-0123\tNone")
+    if op == "describe-subnets":
+        ids = opts_after("--subnet-ids")
+        azs = {"subnet-0aaa": "us-west-2a", "subnet-0bbb": "us-west-2b", "subnet-0ccc": "us-west-2c",
+               "subnet-0ddd": "us-west-2b", "subnet-0eee": "us-west-2a"}
+        vpcs = {"subnet-0eee": "vpc-0other"}  # a subnet in another VPC
+        if not ids:
+            done("us-west-2a\tsubnet-0aaa\nus-west-2b\tsubnet-0bbb\nus-west-2c\tsubnet-0ccc")
+        if "SubnetId" in query:
+            done("\n".join(f"{i}\t{vpcs.get(i, 'vpc-0abc')}\t{azs.get(i, 'us-west-2a')}" for i in ids))
+        if "VpcId" in query:
+            done(f"vpc-0abc\t{azs.get(ids[0], 'us-west-2a')}")
+        done("\t".join(azs.get(i, "us-west-2a") for i in ids))
+    if op == "describe-instance-type-offerings":
+        filters = " ".join(opts_after("--filters"))
+        itype = filters.split("instance-type,Values=")[1].split()[0]
+        offered = ["us-west-2a", "us-west-2b"] if itype.startswith("g") else ["us-west-2a", "us-west-2b", "us-west-2c"]
+        if "location,Values=" in filters:
+            az = filters.split("location,Values=")[1].split()[0]
+            done(itype if az in offered else "")
+        done("\t".join(offered))
+    if op == "describe-instance-types":
+        vcpus = {"g7.4xlarge": 16, "m7i.8xlarge": 32}
+        done("\n".join(f"{t}\t{vcpus.get(t, 8)}" for t in opts_after("--instance-types")))
+    if op == "describe-instances":
+        done("g7.4xlarge\tother-team")
+    if op == "describe-images":
+        done("available\tfake-image-name")
+    if op == "describe-capacity-reservations":
+        if query.endswith(".AvailabilityZone"):
+            done("us-west-2b")
+        done("active\tg7.4xlarge\tus-west-2b\t10")
+
+if service == "service-quotas":
+    code = opt("--quota-code")
+    if code == "L-DB2E81BA":
+        done("0.0" if "gpu-quota" in FAIL else "128.0")
+    done("640.0")
+
+if service == "ssm":
+    if op == "get-parameter":
+        done("ami-0hub" if "canonical" in opt("--name") else "ami-0gpu")
+    if op == "send-command":
+        params = opt("--parameters")
+        body = json.load(open(params[len("file://") :]))
+        with open(os.path.join(STATE, "ssm-commands.jsonl"), "a") as f:
+            f.write(json.dumps({"instance": opt("--instance-ids"), "comment": opt("--comment"), **body}) + "\n")
+        done("cmd-0001")
+    if op == "get-command-invocation":
+        if query == "Status":
+            done("Success")
+        if query == "StandardOutputContent":
+            done("api: ok at http://127.0.0.1:8090\nworkers: 2 registered, 2 healthy")
+        if query == "StandardErrorContent":
+            done("")
+        if query == "ResponseCode":
+            done("0")
+
+if service == "bedrock-runtime":
+    if "bedrock" in FAIL:
+        error("(AccessDeniedException) when calling the Converse operation: You don't have access to the model")
+    done("OK")
+
+if service == "autoscaling":
+    if op == "set-desired-capacity":
+        open(os.path.join(STATE, "desired"), "w").write(opt("--desired-capacity"))
+        done()
+    if op == "describe-auto-scaling-groups":
+        desired = open(os.path.join(STATE, "desired")).read() if os.path.exists(os.path.join(STATE, "desired")) else "2"
+        if "DesiredCapacity" in query:
+            done(f"{desired}\t1")
+        if query.endswith("].InstanceId"):
+            done("i-0w1\ti-0w2")
+        done("i-0w1\tus-west-2a\tInService\tHealthy")
+
+error(f"(FakeAws) unhandled call: {' '.join(args)}", 2)

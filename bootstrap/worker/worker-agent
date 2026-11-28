@@ -1,0 +1,69 @@
+#!/bin/bash
+# worker-agent: start the workshop worker agent (ExecStart of workshop-worker.service; install.sh
+# --no-systemd runs it with nohup). Always reads /etc/workshop/worker.env (or $WORKER_ENV_FILE)
+# first; variables already set in the environment override it; then model-defaults fills in the
+# base model's own defaults for anything still unset. The agent logs one JSON object
+# per line on stdout. WORKER_AGENT_DRY_RUN=1 prints the resolved settings instead (tests).
+
+set -euo pipefail
+
+# load_env_file FILE: export KEY=VALUE lines from FILE, without executing anything. A variable
+# that is already set in the environment wins over the file, so an explicit export overrides it.
+# Both launchers use this same function in every mode (systemd, nohup, by hand).
+load_env_file() {
+    local file=$1 line key val
+    [ -r "$file" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%$'\r'}
+        case $line in '' | '#'*) continue ;; esac
+        key=${line%%=*}
+        val=${line#*=}
+        [[ $key =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+        if [ ${#val} -ge 2 ] && { [[ $val == \"*\" ]] || [[ $val == \'*\' ]]; }; then
+            val=${val:1:${#val}-2}
+        fi
+        if [ -z "${!key+x}" ]; then
+            export "$key=$val"
+        fi
+    done <"$file"
+}
+
+# load_model_defaults MODEL: export MODEL's defaults (the model-defaults script next to this
+# one) for every setting that is still unset or empty. Same function in both launchers.
+load_model_defaults() {
+    local script kv key
+    script=$(dirname "$0")/model-defaults
+    [ -x "$script" ] || return 0
+    while IFS= read -r kv; do
+        key=${kv%%=*}
+        [ -n "${!key:-}" ] || export "$key=${kv#*=}"
+    done < <("$script" "$1")
+}
+
+ENV_FILE=${WORKER_ENV_FILE:-/etc/workshop/worker.env}
+load_env_file "$ENV_FILE"
+# The trainer must see the same chat-template setting vLLM serves with, and the scheduler the
+# model's memory needs: both come from the base model's defaults unless set explicitly.
+load_model_defaults "${BASE_MODEL:-Qwen/Qwen3-4B-Instruct-2507}"
+
+ROOT=${WORKSHOP_ROOT:-/opt/workshop}
+export PATH="$ROOT/venv/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
+export HF_HOME=${HF_HOME:-$ROOT/hf}
+export ADAPTER_DIR=${ADAPTER_DIR:-$ROOT/adapters}
+export WORK_DIR=${WORK_DIR:-$ROOT/work}
+export PYTHONUNBUFFERED=1
+
+for name in API_URL WORKER_TOKEN; do
+    if [ -z "${!name:-}" ]; then
+        echo "worker-agent: $name is not set (expected in $ENV_FILE)" >&2
+        exit 1
+    fi
+done
+if [ "${WORKER_AGENT_DRY_RUN:-0}" = 1 ]; then
+    for name in API_URL WORKER_ID BASE_MODEL TRAINER VLLM_URL VLLM_HOST VLLM_PUBLIC_URL ADAPTER_DIR WORK_DIR \
+        HF_HOME TRAIN_MIN_FREE_GPU_GB CHAT_TEMPLATE_KWARGS MAX_CONCURRENT_JOBS MIN_FREE_GPU_GB; do
+        printf '%s=%s\n' "$name" "${!name:-}"
+    done
+    exit 0
+fi
+exec "$ROOT/venv/bin/workshop-worker" "$@"

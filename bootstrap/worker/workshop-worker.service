@@ -1,0 +1,23 @@
+[Unit]
+Description=Workshop worker agent (registers with the API, trains LoRA jobs, loads adapters)
+Wants=network-online.target workshop-vllm.service
+After=network-online.target workshop-vllm.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=workshop
+Group=workshop
+WorkingDirectory=/opt/workshop
+Environment=WORKER_ENV_FILE=/etc/workshop/worker.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/workshop/bin/worker-agent
+Restart=always
+RestartSec=5
+# The agent kills a running trainer on SIGTERM; the API requeues that job.
+KillMode=mixed
+TimeoutStopSec=30
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

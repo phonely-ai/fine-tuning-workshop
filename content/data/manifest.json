@@ -1,0 +1,35 @@
+{
+  "synthetic": true,
+  "logs": {
+    "calls": 2000,
+    "outcomes": {
+      "declined": 223,
+      "hung_up": 77,
+      "resolved": 1700
+    },
+    "scores": {
+      "correct": 1607,
+      "hang_up": 78,
+      "unresolved": 44,
+      "wrong_change": 271
+    },
+    "mistakes": {
+      "acted after verification failed": 42,
+      "approved a request the policy forbids": 16,
+      "asked again for information already given": 310,
+      "changed the account before verifying": 521,
+      "kept asking instead of refusing": 57,
+      "skipped the second check": 46,
+      "transferred without the second check": 24,
+      "used an account number without reading it back": 950
+    }
+  },
+  "test_sets": {
+    "standard": 50,
+    "rule_change": 50
+  },
+  "bytes": {
+    "logs.jsonl": 4822972
+  },
+  "total_mb": 4.82
+}

@@ -1,0 +1,638 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Phonely workshop, main stack: one hub machine (JupyterHub for every attendee + the workshop
+  API) behind CloudFront, and an Auto Scaling group of GPU workers that train and serve LoRA
+  adapters. Created and updated by `./workshop deploy`; workers resized by `./workshop scale N`.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: {default: Event}
+        Parameters: [EventName, BucketName, HubReleaseKey, WorkerReleaseKey, AdminToken, WorkerToken]
+      - Label: {default: Network}
+        Parameters: [VpcId, HubSubnetId, WorkerSubnetIds, AssignWorkerPublicIp]
+      - Label: {default: Hub machine}
+        Parameters: [HubInstanceType, HubVolumeGb, HubAmiParameter]
+      - Label: {default: GPU workers}
+        Parameters: [WorkerCount, WorkerInstanceType, WorkerVolumeGb, WorkerAmiId, WorkerAmiParameter, CapacityReservationId, VllmGpuFraction]
+      - Label: {default: Models}
+        Parameters: [BaseModel, BedrockModelId, ClaudeThinking]
+
+Parameters:
+  EventName:
+    Type: String
+    Default: phonely-workshop
+    AllowedPattern: '^[a-z][a-z0-9-]{2,20}$'
+    ConstraintDescription: 3-21 characters, lowercase letters, digits and hyphens, starting with a letter.
+  BucketName:
+    Type: String
+    Description: The event bucket (output BucketName of the base stack).
+    AllowedPattern: '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+  HubReleaseKey:
+    Type: String
+    Description: >-
+      S3 key of the release tarball the hub installs at its first boot (releases/<timestamp>/workshop.tar.gz).
+      Used only when the hub is created. `./workshop deploy` keeps it unchanged on updates;
+      `./workshop update-hub` moves a running hub to a newer release in place.
+    AllowedPattern: '^releases/[A-Za-z0-9._-]+/workshop\.tar\.gz$'
+  WorkerReleaseKey:
+    Type: String
+    Description: S3 key of the release tarball new GPU workers install at first boot. Workers already running keep theirs.
+    AllowedPattern: '^releases/[A-Za-z0-9._-]+/workshop\.tar\.gz$'
+  AdminToken:
+    Type: String
+    NoEcho: true
+    Description: Bearer secret for the hub hooks, the operator and the admin page. `./workshop init` generates it.
+    AllowedPattern: '^[A-Za-z0-9_-]{32,128}$'
+    ConstraintDescription: 32 to 128 letters, digits, - or _.
+  WorkerToken:
+    Type: String
+    NoEcho: true
+    Description: Bearer secret between the API and the GPU workers (and for vLLM). `./workshop init` generates it.
+    AllowedPattern: '^[A-Za-z0-9_-]{32,128}$'
+    ConstraintDescription: 32 to 128 letters, digits, - or _.
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC of all subnets below. It needs DNS hostnames enabled (CloudFront reaches the hub by its public DNS name).
+  HubSubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: A public subnet (route to an internet gateway) for the hub.
+  WorkerSubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: >-
+      One or more subnets for the GPU workers, in the Availability Zones that have the GPU
+      capacity. With a capacity reservation, give only subnets in the reservation's zone.
+  AssignWorkerPublicIp:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: Give workers a public IP (needed in public subnets to download the model; use false behind a NAT gateway).
+  HubInstanceType:
+    Type: String
+    Default: m7i.8xlarge
+    Description: The hub runs every attendee's JupyterLab (about 3 GB and 2 vCPU each at most). m7i.8xlarge = 32 vCPU, 128 GB.
+  HubVolumeGb:
+    Type: Number
+    Default: 200
+    MinValue: 50
+    MaxValue: 2000
+  HubAmiParameter:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
+    Description: Public SSM parameter for the hub's Ubuntu 24.04 image.
+  WorkerCount:
+    Type: Number
+    Default: 2
+    MinValue: 0
+    MaxValue: 60
+    Description: Number of GPU workers. Change it any time with `./workshop scale N`.
+  WorkerInstanceType:
+    Type: String
+    Default: g7.4xlarge
+    Description: GPU instance type for the workers (one GPU each).
+  WorkerVolumeGb:
+    Type: Number
+    Default: 200
+    MinValue: 100
+    MaxValue: 2000
+  WorkerAmiId:
+    Type: String
+    Default: ''
+    Description: Worker image (ami-...). Empty = the image named by WorkerAmiParameter.
+    AllowedPattern: '^(ami-[0-9a-f]+)?$'
+  WorkerAmiParameter:
+    Type: String
+    Default: /aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-ubuntu-24.04/latest/ami-id
+    Description: >-
+      Public SSM parameter for the AWS Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 24.04).
+      Used only when WorkerAmiId is empty. `./workshop deploy` resolves it itself and passes WorkerAmiId.
+    AllowedPattern: '^/[A-Za-z0-9._/-]+$'
+  CapacityReservationId:
+    Type: String
+    Default: ''
+    Description: Optional On-Demand Capacity Reservation for the workers (cr-...). Empty = not targeted.
+    AllowedPattern: '^(cr-[0-9a-f]+)?$'
+  VllmGpuFraction:
+    Type: String
+    Default: ''
+    Description: >-
+      Fraction of each GPU's memory vLLM may use; the rest is for training runs. Empty: the base
+      model's own default (bootstrap/worker/model-defaults; 0.45 for Qwen3-4B-Instruct-2507).
+    AllowedPattern: '^(0\.[0-9]+)?$'
+  BaseModel:
+    Type: String
+    Default: Qwen/Qwen3-4B-Instruct-2507
+    AllowedPattern: '^[A-Za-z0-9._/-]+$'
+  BedrockModelId:
+    Type: String
+    Default: global.anthropic.claude-haiku-5-5
+    Description: Bedrock model or inference profile id the API uses for the model "claude".
+    AllowedPattern: '^[A-Za-z0-9._:/-]+$'
+  ClaudeThinking:
+    Type: String
+    Default: 'off'
+    AllowedValues: ['off', 'on']
+    Description: Extended thinking for Claude (off sends thinking disabled).
+
+Conditions:
+  HasWorkerAmiId: !Not [!Equals [!Ref WorkerAmiId, '']]
+  HasCapacityReservation: !Not [!Equals [!Ref CapacityReservationId, '']]
+
+Mappings:
+  # com.amazonaws.global.cloudfront.origin-facing managed prefix list, per region (same values as
+  # AWS's Workshop Studio templates). `./workshop preflight` checks the value for your region.
+  # By hand: aws ec2 describe-managed-prefix-lists --region <REGION> \
+  #   --filters Name=prefix-list-name,Values=com.amazonaws.global.cloudfront.origin-facing
+  CloudFrontPrefixList:
+    ap-northeast-1: {PrefixList: pl-58a04531}
+    ap-northeast-2: {PrefixList: pl-22a6434b}
+    ap-south-1: {PrefixList: pl-9aa247f3}
+    ap-southeast-1: {PrefixList: pl-31a34658}
+    ap-southeast-2: {PrefixList: pl-b8a742d1}
+    ca-central-1: {PrefixList: pl-38a64351}
+    eu-central-1: {PrefixList: pl-a3a144ca}
+    eu-north-1: {PrefixList: pl-fab65393}
+    eu-west-1: {PrefixList: pl-4fa04526}
+    eu-west-2: {PrefixList: pl-93a247fa}
+    eu-west-3: {PrefixList: pl-75b1541c}
+    sa-east-1: {PrefixList: pl-5da64334}
+    us-east-1: {PrefixList: pl-3b927c52}
+    us-east-2: {PrefixList: pl-b6a144df}
+    us-west-1: {PrefixList: pl-4ea04527}
+    us-west-2: {PrefixList: pl-82a045eb}
+
+Resources:
+  # ------------------------------------------------------------------ security groups
+  HubSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: F1000
+            reason: All outbound traffic is allowed (default egress); the hub installs packages and calls Bedrock and the workers
+    Properties:
+      GroupDescription: !Sub ${EventName} hub - JupyterHub from CloudFront only, API from the workers only, no SSH
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: JupyterHub from com.amazonaws.global.cloudfront.origin-facing
+          IpProtocol: tcp
+          FromPort: 8000
+          ToPort: 8000
+          SourcePrefixListId: !FindInMap [CloudFrontPrefixList, !Ref AWS::Region, PrefixList]
+      Tags:
+        - Key: Name
+          Value: !Sub ${EventName}-hub
+
+  WorkerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: F1000
+            reason: All outbound traffic is allowed (default egress); workers download packages and the base model, and call the hub
+    Properties:
+      GroupDescription: !Sub ${EventName} GPU workers - vLLM from the hub only, no SSH
+      VpcId: !Ref VpcId
+      Tags:
+        - Key: Name
+          Value: !Sub ${EventName}-worker
+
+  HubApiFromWorkers:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      Description: Workshop API (register, heartbeat, jobs, files, adapters) from the GPU workers
+      GroupId: !GetAtt HubSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 8090
+      ToPort: 8090
+      SourceSecurityGroupId: !GetAtt WorkerSecurityGroup.GroupId
+
+  WorkerVllmFromHub:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      Description: vLLM (chat completions, adapter loading) from the hub
+      GroupId: !GetAtt WorkerSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 8000
+      ToPort: 8000
+      SourceSecurityGroupId: !GetAtt HubSecurityGroup.GroupId
+
+  # ------------------------------------------------------------------ IAM
+  HubRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: !Sub Phonely workshop ${EventName} hub machine
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: !Sub ec2.${AWS::URLSuffix}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: workshop-hub
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Claude Haiku 5.5 only. A global or cross-region inference profile routes to the
+              # foundation model in other regions, hence the region wildcard on the model ARN.
+              - Sid: BedrockClaudeHaiku
+                Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                  - bedrock:InvokeModelWithResponseStream
+                Resource:
+                  - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/anthropic.claude-haiku-5-5*
+                  - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*anthropic.claude-haiku-5-5*
+              - Sid: ListEventBucket
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub arn:${AWS::Partition}:s3:::${BucketName}
+              - Sid: ReadReleases
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub arn:${AWS::Partition}:s3:::${BucketName}/releases/*
+              - Sid: WriteExports
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:AbortMultipartUpload
+                Resource: !Sub arn:${AWS::Partition}:s3:::${BucketName}/exports/*
+              - Sid: SignalThisStack
+                Effect: Allow
+                Action: cloudformation:SignalResource
+                Resource: !Ref AWS::StackId
+        # AmazonSSMManagedInstanceCore can read every Parameter Store value in the account.
+        # Session Manager and Run Command do not need that, so take it back.
+        - PolicyName: deny-parameter-store
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: NoParameterStore
+                Effect: Deny
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                  - ssm:GetParametersByPath
+                  - ssm:GetParameterHistory
+                  - ssm:DescribeParameters
+                Resource: '*'
+
+  HubInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref HubRole
+
+  WorkerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: !Sub Phonely workshop ${EventName} GPU workers
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: !Sub ec2.${AWS::URLSuffix}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: workshop-worker
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ReadReleases
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub arn:${AWS::Partition}:s3:::${BucketName}/releases/*
+        - PolicyName: deny-parameter-store
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: NoParameterStore
+                Effect: Deny
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                  - ssm:GetParametersByPath
+                  - ssm:GetParameterHistory
+                  - ssm:DescribeParameters
+                Resource: '*'
+
+  WorkerInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref WorkerRole
+
+  # ------------------------------------------------------------------ hub machine
+  # The Elastic IP sits on a network interface created before the instance, so the hub's public
+  # DNS name (CloudFront's origin) is fixed from the first boot and survives a stop and start.
+  HubEip:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub ${EventName}-hub
+
+  HubNetworkInterface:
+    Type: AWS::EC2::NetworkInterface
+    Properties:
+      Description: !Sub ${EventName} hub
+      SubnetId: !Ref HubSubnetId
+      GroupSet:
+        - !GetAtt HubSecurityGroup.GroupId
+      Tags:
+        - Key: Name
+          Value: !Sub ${EventName}-hub
+
+  HubEipAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt HubEip.AllocationId
+      NetworkInterfaceId: !Ref HubNetworkInterface
+
+  HubInstance:
+    Type: AWS::EC2::Instance
+    DependsOn: HubEipAssociation
+    # The first-boot script signals SUCCESS once JupyterHub and the API answer, or FAILURE (with
+    # its log in s3://<bucket>/exports/boot/) if anything fails. The timeout only matters if it hangs.
+    CreationPolicy:
+      ResourceSignal:
+        Count: 1
+        Timeout: PT45M
+    Properties:
+      ImageId: !Ref HubAmiParameter
+      InstanceType: !Ref HubInstanceType
+      IamInstanceProfile: !Ref HubInstanceProfile
+      MetadataOptions:
+        HttpEndpoint: enabled
+        HttpTokens: required
+        HttpPutResponseHopLimit: 1
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: !Ref HubVolumeGb
+            Encrypted: true
+            DeleteOnTermination: true
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          NetworkInterfaceId: !Ref HubNetworkInterface
+      PropagateTagsToVolumeOnCreation: true
+      Tags:
+        - Key: Name
+          Value: !Sub ${EventName}-hub
+        - Key: phonely-event
+          Value: !Ref EventName
+        - Key: workshop-role
+          Value: hub
+      # First boot, as root under cloud-init. Inside Fn::Sub, ${Name} is a CloudFormation value;
+      # the shell code uses only $name (never ${name}) so nothing needs escaping.
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          # Phonely workshop ${EventName}: hub first boot. Log: /var/log/workshop-boot.log.
+          # On exit the trap uploads the log to S3 and signals CloudFormation (SUCCESS on exit 0).
+          set -euo pipefail
+          export HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          export AWS_REGION=${AWS::Region} AWS_DEFAULT_REGION=${AWS::Region}
+          LOG=/var/log/workshop-boot.log
+          INSTANCE_ID=unknown
+
+          retry() {
+            for n in 1 2 3 4 5; do
+              "$@" && return 0
+              echo "attempt $n/5 failed: $*"
+              sleep 10
+            done
+            return 1
+          }
+
+          finish() {
+            rc=$?
+            set +e
+            if [ "$rc" -eq 0 ]; then status=SUCCESS; else status=FAILURE; fi
+            echo "$(date -u +%FT%TZ) first boot exited with $rc: signalling $status"
+            if command -v aws >/dev/null; then
+              timeout 120 aws s3 cp --only-show-errors "$LOG" "s3://${BucketName}/exports/boot/hub-$INSTANCE_ID.log"
+              retry timeout 60 aws cloudformation signal-resource --stack-name "${AWS::StackName}" \
+                --logical-resource-id HubInstance --unique-id "$INSTANCE_ID" --status "$status"
+            else
+              echo "no AWS CLI: cannot upload the log or signal; the stack fails at its timeout"
+            fi
+            tail -n 40 "$LOG" >&3
+            exit "$rc"
+          }
+          trap finish EXIT
+          trap 'exit 143' TERM INT HUP
+          exec 3>&1 >"$LOG" 2>&1
+          echo "$(date -u +%FT%TZ) hub first boot (stack ${AWS::StackName})"
+
+          IMDS=http://169.254.169.254/latest
+          IMDS_TOKEN=$(curl -sSf --retry 5 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' $IMDS/api/token)
+          INSTANCE_ID=$(curl -sSf --retry 5 -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" $IMDS/meta-data/instance-id)
+          echo "instance $INSTANCE_ID"
+
+          if ! command -v aws >/dev/null; then
+            echo "installing AWS CLI v2"
+            cd "$(mktemp -d)"
+            curl -sSfL --retry 5 -o awscliv2.zip "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip"
+            python3 -m zipfile -e awscliv2.zip . && chmod -R u+x aws
+            ./aws/install
+            cd /
+          fi
+
+          KEY=${HubReleaseKey}
+          NAME=$(basename "$(dirname "$KEY")")
+          DIR=/opt/workshop/releases/$NAME
+          echo "downloading s3://${BucketName}/$KEY into $DIR"
+          mkdir -p "$DIR"
+          retry aws s3 cp --only-show-errors "s3://${BucketName}/$KEY" /tmp/workshop-release.tar.gz
+          tar -xzf /tmp/workshop-release.tar.gz -C "$DIR"
+          rm -f /tmp/workshop-release.tar.gz
+
+          echo "$(date -u +%FT%TZ) running bootstrap/hub/install.sh"
+          ADMIN_TOKEN='${AdminToken}' WORKER_TOKEN='${WorkerToken}' \
+            BASE_MODEL='${BaseModel}' BEDROCK_MODEL_ID='${BedrockModelId}' \
+            CLAUDE_BACKEND=bedrock CLAUDE_THINKING='${ClaudeThinking}' \
+            API_HOST=0.0.0.0 HUB_PORT=8000 SPAWNER=systemd \
+            bash "$DIR/bootstrap/hub/install.sh" --release-dir "$DIR" --version "$NAME"
+          echo "$(date -u +%FT%TZ) hub is ready"
+
+  # ------------------------------------------------------------------ CloudFront
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W10
+            reason: Access logging is off for this short-lived event distribution; the template creates no log bucket
+          - id: W70
+            reason: No custom domain, so the distribution uses the default *.cloudfront.net certificate and cannot set a minimum TLS version
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub ${EventName} JupyterHub
+        HttpVersion: http2and3
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: hub
+            DomainName: !GetAtt HubInstance.PublicDnsName
+            CustomOriginConfig:
+              OriginProtocolPolicy: http-only
+              HTTPPort: 8000
+              OriginReadTimeout: 60
+              OriginKeepaliveTimeout: 60
+        DefaultCacheBehavior:
+          TargetOriginId: hub
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+          CachedMethods: [GET, HEAD]
+          # No caching, and every viewer header (Host, Origin, Upgrade, cookies) reaches the hub,
+          # which is what JupyterHub's login checks and JupyterLab's WebSockets need.
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad          # Managed-CachingDisabled
+          OriginRequestPolicyId: 216adef6-5c7f-47e4-b989-5492eafa07d3  # Managed-AllViewer
+          Compress: false
+
+  # ------------------------------------------------------------------ GPU workers
+  WorkerLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !If [HasWorkerAmiId, !Ref WorkerAmiId, !Sub '{{resolve:ssm:${WorkerAmiParameter}}}']
+        InstanceType: !Ref WorkerInstanceType
+        IamInstanceProfile:
+          Arn: !GetAtt WorkerInstanceProfile.Arn
+        MetadataOptions:
+          HttpEndpoint: enabled
+          HttpTokens: required
+          HttpPutResponseHopLimit: 1
+        BlockDeviceMappings:
+          - DeviceName: /dev/sda1
+            Ebs:
+              VolumeType: gp3
+              VolumeSize: !Ref WorkerVolumeGb
+              Iops: 6000
+              Throughput: 500
+              Encrypted: true
+              DeleteOnTermination: true
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: !Ref AssignWorkerPublicIp
+            Groups:
+              - !GetAtt WorkerSecurityGroup.GroupId
+            DeleteOnTermination: true
+        CapacityReservationSpecification: !If
+          - HasCapacityReservation
+          - CapacityReservationTarget:
+              CapacityReservationId: !Ref CapacityReservationId
+          - !Ref AWS::NoValue
+        TagSpecifications:
+          - ResourceType: volume
+            Tags:
+              - Key: phonely-event
+                Value: !Ref EventName
+        UserData:
+          Fn::Base64: !Sub
+            - |
+              #!/bin/bash
+              # Phonely workshop ${EventName}: GPU worker first boot. Log: /var/log/workshop-boot.log.
+              set -euo pipefail
+              export HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+              export AWS_REGION=${AWS::Region} AWS_DEFAULT_REGION=${AWS::Region}
+              exec >/var/log/workshop-boot.log 2>&1
+              echo "$(date -u +%FT%TZ) worker first boot (stack ${AWS::StackName}), hub API ${ApiUrl}"
+
+              retry() {
+                for n in 1 2 3 4 5; do
+                  "$@" && return 0
+                  echo "attempt $n/5 failed: $*"
+                  sleep 10
+                done
+                return 1
+              }
+
+              if ! command -v aws >/dev/null; then
+                echo "installing AWS CLI v2"
+                cd "$(mktemp -d)"
+                curl -sSfL --retry 5 -o awscliv2.zip "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip"
+                python3 -m zipfile -e awscliv2.zip . && chmod -R u+x aws
+                ./aws/install
+                cd /
+              fi
+
+              IMDS=http://169.254.169.254/latest
+              IMDS_TOKEN=$(curl -sSf --retry 5 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' $IMDS/api/token)
+              INSTANCE_ID=$(curl -sSf --retry 5 -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" $IMDS/meta-data/instance-id)
+              echo "instance $INSTANCE_ID (registers with the API under this id)"
+
+              KEY=${WorkerReleaseKey}
+              NAME=$(basename "$(dirname "$KEY")")
+              DIR=/opt/workshop/releases/$NAME
+              mkdir -p "$DIR"
+              retry aws s3 cp --only-show-errors "s3://${BucketName}/$KEY" /tmp/workshop-release.tar.gz
+              tar -xzf /tmp/workshop-release.tar.gz -C "$DIR"
+              rm -f /tmp/workshop-release.tar.gz
+
+              echo "$(date -u +%FT%TZ) running bootstrap/worker/install.sh"
+              API_URL='${ApiUrl}' WORKER_TOKEN='${WorkerToken}' BASE_MODEL='${BaseModel}' \
+                VLLM_GPU_FRACTION='${VllmGpuFraction}' WORKER_ID="$INSTANCE_ID" \
+                bash "$DIR/bootstrap/worker/install.sh"
+              echo "$(date -u +%FT%TZ) worker install finished"
+            - ApiUrl: !Sub http://${HubNetworkInterface.PrimaryPrivateIpAddress}:8090
+
+  WorkerGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    # Workers start once the hub is ready, so they can register at once.
+    DependsOn: HubInstance
+    UpdatePolicy:
+      AutoScalingScheduledAction:
+        IgnoreUnmodifiedGroupSizeProperties: true
+    Properties:
+      MinSize: '0'
+      MaxSize: '60'
+      DesiredCapacity: !Ref WorkerCount
+      VPCZoneIdentifier: !Ref WorkerSubnetIds
+      LaunchTemplate:
+        LaunchTemplateId: !Ref WorkerLaunchTemplate
+        Version: !GetAtt WorkerLaunchTemplate.LatestVersionNumber
+      HealthCheckType: EC2
+      HealthCheckGracePeriod: 900
+      Tags:
+        - Key: Name
+          Value: !Sub ${EventName}-worker
+          PropagateAtLaunch: true
+        - Key: phonely-event
+          Value: !Ref EventName
+          PropagateAtLaunch: true
+        - Key: workshop-role
+          Value: worker
+          PropagateAtLaunch: true
+
+Outputs:
+  HubUrl:
+    Description: The link attendees open. Each person logs in as NN-name (table number, first name).
+    Value: !Sub https://${Distribution.DomainName}
+  LeaderboardUrl:
+    Description: The leaderboard for the projector (no login).
+    Value: !Sub https://${Distribution.DomainName}/services/workshop/leaderboard
+  AdminUrl:
+    Description: The API's admin dashboard; log in with its form (ADMIN_TOKEN). Never put the token in the URL.
+    Value: !Sub https://${Distribution.DomainName}/services/workshop/admin
+  BucketName:
+    Description: The event bucket (releases/ and exports/).
+    Value: !Ref BucketName
+  HubInstanceId:
+    Description: The hub machine (./workshop shell opens a shell on it through SSM).
+    Value: !Ref HubInstance
+  HubPrivateIp:
+    Description: The hub's private IP; workers reach the API at http://<this>:8090.
+    Value: !GetAtt HubNetworkInterface.PrimaryPrivateIpAddress
+  WorkerGroupName:
+    Description: The GPU workers' Auto Scaling group (./workshop scale N sets its size).
+    Value: !Ref WorkerGroup

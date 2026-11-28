@@ -1,0 +1,21 @@
+[Unit]
+Description=Workshop vLLM server (base model + runtime LoRA adapters) on port 8000
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=workshop
+Group=workshop
+WorkingDirectory=/opt/workshop
+Environment=WORKER_ENV_FILE=/etc/workshop/worker.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/workshop/bin/vllm-serve
+Restart=always
+RestartSec=5
+TimeoutStopSec=60
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

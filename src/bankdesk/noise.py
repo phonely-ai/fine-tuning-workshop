@@ -1,0 +1,108 @@
+"""Speech-recognition noise: what the recognizer *heard* when the caller *said* something.
+
+Caller utterances are built from segments (plain text, an account number, an amount, a spelled
+account number). Each segment type gets its own kind of error, like a phone-line recognizer:
+letters that sound alike are confused (B/P/D/T, M/N, F/S), digits are dropped, and filler words go
+missing. Spelled-out letters ("B as in Bravo") and names are heard correctly.
+
+Everything is deterministic: the same scenario seed gives the same errors.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import random
+import re
+
+# Letters a phone-line recognizer confuses: each letter and what it may be heard as.
+CONFUSIONS: dict[str, str] = {
+    "B": "PDT",
+    "P": "BT",
+    "D": "BT",
+    "T": "DP",
+    "M": "N",
+    "N": "M",
+    "F": "S",
+    "S": "F",
+}
+
+NATO = {
+    "B": "Bravo", "C": "Charlie", "D": "Delta", "F": "Foxtrot", "G": "Golf", "H": "Hotel", "J": "Juliet",
+    "K": "Kilo", "L": "Lima", "M": "Mike", "N": "November", "P": "Papa", "R": "Romeo", "S": "Sierra",
+    "T": "Tango", "V": "Victor", "W": "Whiskey", "X": "X-ray", "Z": "Zulu",
+}  # fmt: skip
+
+ID_RE = re.compile(r"^[A-Z]{2}\d{4}$")
+
+# Words the recognizer never drops (they carry the meaning of the turn).
+_KEEP = re.compile(
+    r"\d|\$|^[A-Z]$|card|transfer|password|appointment|account|code|phone|yes|no|not|don't|can't",
+    re.IGNORECASE,
+)
+
+
+def rng_for(*parts: object) -> random.Random:
+    """A random generator seeded from any parts (stable across runs and machines)."""
+    h = hashlib.sha256("|".join(map(str, parts)).encode()).digest()
+    return random.Random(int.from_bytes(h[:8], "big"))
+
+
+def levels(level: float) -> tuple[float, float, float]:
+    """(letter confusion, digit drop, word drop) probabilities for a noise level in [0, 1]."""
+    return 0.75 * level, 0.25 * level, 0.10 * level
+
+
+def spoken_id(account_id: str) -> str:
+    """How a caller reads an account number: 'B N 4 8 2 1'."""
+    return " ".join(account_id)
+
+
+def spelled_id(account_id: str) -> str:
+    """How a caller spells an account number when corrected: 'B as in Bravo, N as in November, 4 8 2 1'."""
+    letters = [f"{c} as in {NATO.get(c, c)}" for c in account_id if c.isalpha()]
+    digits = " ".join(c for c in account_id if c.isdigit())
+    return ", ".join(letters) + ", " + digits
+
+
+def hear_id(account_id: str, level: float, seed: int, key: str, k: int) -> str:
+    """The account number as heard the ``k``-th time it is said (no spaces, e.g. 'PN4821' or 'BN421').
+
+    The draw depends only on (seed, key, k), so scenario generation can predict the first mishearing
+    and put a look-alike account in the database.
+    """
+    p_letter, p_digit, _ = levels(level)
+    r = rng_for(seed, key, account_id, k)
+    out = []
+    dropped = False
+    for c in account_id:
+        if c.isalpha() and c in CONFUSIONS and r.random() < p_letter:
+            out.append(r.choice(CONFUSIONS[c]))
+        elif c.isdigit() and not dropped and r.random() < p_digit / 2:
+            dropped = True  # at most one digit cut off per reading
+        else:
+            out.append(c)
+    return "".join(out)
+
+
+def hear_amount(amount: int, level: float, seed: int, k: int) -> int:
+    """An amount as heard: on noisy lines the last digit is sometimes cut off (750 -> 75)."""
+    r = rng_for(seed, "amount", k)
+    if amount >= 100 and r.random() < 0.35 * level:
+        return amount // 10
+    return amount
+
+
+def hear_text(text: str, level: float, seed: int, k: int) -> str:
+    """Drop some filler words from plain text."""
+    _, _, p_word = levels(level)
+    if p_word <= 0:
+        return text
+    r = rng_for(seed, "words", k)
+    words = text.split(" ")
+    kept = [w for w in words if _KEEP.search(w) or r.random() >= p_word]
+    return " ".join(kept) if kept else text
+
+
+def normalize_id(raw: str) -> str:
+    """Account number as a tool would read it: letters and digits only, upper case."""
+    return re.sub(r"[^A-Za-z0-9]", "", str(raw or "")).upper()

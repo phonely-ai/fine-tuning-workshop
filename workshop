@@ -1,0 +1,1205 @@
+#!/usr/bin/env bash
+# workshop: operator CLI for the Phonely workshop on AWS.
+# Runs on macOS bash 3.2 and Linux bash 5. Its only dependency is AWS CLI v2
+# (plus the Session Manager plugin for `shell`).
+# Configuration: workshop.env next to this script (or the file named by WORKSHOP_ENV).
+# Run ./workshop help for the commands.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+ENV_FILE=${WORKSHOP_ENV:-$HERE/workshop.env}
+BASE_TEMPLATE=$HERE/infra/base.yaml
+MAIN_TEMPLATE=$HERE/infra/workshop.yaml
+SSM_POLL=${WORKSHOP_SSM_POLL_SECONDS:-5}   # seconds between checks on a command running on the hub
+WAIT_POLL=${WORKSHOP_WAIT_POLL_SECONDS:-30} # seconds between checks while waiting for workers
+HUB_AMI_PARAM=/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
+WORKER_AMI_PARAM=/aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-ubuntu-24.04/latest/ami-id
+HUB_PY=/opt/workshop/hub-venv/bin/python
+MAX_WORKERS=60
+export AWS_PAGER=""
+
+usage() {
+  cat <<'EOF'
+Usage: ./workshop <command> [args]
+
+Setup
+  init [--force]          write workshop.env with new random tokens (edit AWS_REGION and sizes after)
+  preflight               read-only checks: identity, region, network, GPU quota, instance types,
+                          images, Bedrock access to Claude Haiku 5.5; exits 1 on any FAIL
+  deploy [--wait-workers [N]]
+                          create or update everything: bucket, release, hub, CloudFront, GPU workers;
+                          --wait-workers waits until N (default WORKER_COUNT) workers are healthy
+  release                 upload a tarball of this repo (code + content) to s3://<bucket>/releases/<time>/
+
+During the event
+  status                  stacks, URLs, GPU workers, and the API's view of the pool and queue;
+                          exits 1 if fewer healthy workers than WORKER_COUNT (names the missing ones)
+  scale N                 set the number of GPU workers (0-60); takes effect in minutes
+  smoke [--quick]         end-to-end check on the hub: user, tiny training run, base, adapter, Claude
+  prepare [--sizes 300] [--seeds 0,1,2]
+                          before doors: train the live model (shared/live) and score it on every
+                          failure type's test calls, train and score the obvious fixes (shared/obvious-*),
+                          then pre-train the eight curation designs at the standard size and each training
+                          seed (24 runs) as shared/<design>-<size>-s<seed>, write the baselines, warm the
+                          Claude cache (--seeds splits the work across runs)
+  release-notebooks       publish the held-back notebooks (notebook 03) when the speaker announces them;
+                          attendees then run ws.update_notebooks()
+  content                 push the current content/ folder to the hub (new release, switch "current")
+  update-hub              install a new release of the code on the running hub (restarts the services)
+  reset-password NN-name  clear one person's password; their next login sets a new one
+  logs [hub|api|boot|worker <instance-id>] [LINES]
+  shell [worker <instance-id>]   open a shell on the hub (or a worker) through SSM
+  admin [LOCAL_PORT]      open the API's admin dashboard privately: SSM port forward to 127.0.0.1:8090
+
+After
+  export [DIR]            results (leaderboard, jobs, adapters, Claude usage; no secrets) to S3 and DIR (default ./exports)
+  destroy [--all] [--yes] delete the main stack; --all also empties and deletes the bucket
+
+Config: workshop.env next to this script (override with WORKSHOP_ENV=path).
+EOF
+}
+
+say() { printf '%s\n' "$*" >&2; }
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/workshop.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+
+# awsq ARGS...: run the AWS CLI; stdout goes to $OUT, stderr (one line) to $ERR. Returns its status.
+awsq() {
+  local rc=0
+  OUT=$(aws "$@" 2>"$TMP/err") || rc=$?
+  ERR=$(tr '\n' ' ' <"$TMP/err" | sed 's/  */ /g; s/^ //; s/ $//')
+  return "$rc"
+}
+
+# awsd ARGS...: like awsq, but stop with the CLI's error message if it fails.
+awsd() {
+  awsq "$@" || die "aws $1 $2 failed: ${ERR:-exit status $?}"
+}
+
+matches() { [[ $1 =~ $2 ]]; }
+# new_token: 48 random hex characters from the kernel (no openssl needed).
+new_token() { od -An -N24 -tx1 /dev/urandom | tr -d ' \n'; }
+
+# ---------------------------------------------------------------- configuration
+
+write_env_template() {
+  cat <<EOF
+# Configuration for ./workshop. Plain KEY=VALUE lines (sourced by bash). This file holds secrets
+# and is git-ignored: do not commit it or paste it anywhere.
+
+EVENT=phonely-workshop          # names the stacks (EVENT-base, EVENT) and the bucket
+AWS_REGION=$1                   # a region with G7 instances and Claude Haiku 5.5 on Bedrock
+# AWS_PROFILE=                  # optional: AWS CLI profile to use
+
+# Network. Empty = the default VPC and its default subnets.
+VPC_ID=
+AZS=                            # optional: comma-separated AZs to use, e.g. us-west-2a,us-west-2b
+HUB_SUBNET_ID=                  # optional: a public subnet for the hub
+WORKER_SUBNET_IDS=              # optional: comma-separated subnets for GPU workers
+
+# Hub machine: every attendee's JupyterLab runs here (about 3 GB and 2 vCPU each at most).
+HUB_INSTANCE_TYPE=m7i.8xlarge
+HUB_VOLUME_GB=200
+
+# GPU workers: a shared pool that trains and serves everyone's adapters.
+WORKER_COUNT=2                  # ./workshop scale N changes it (and this line)
+WORKER_INSTANCE_TYPE=g7.4xlarge
+WORKER_VOLUME_GB=200
+WORKER_AMI_ID=                  # optional: empty = AWS Deep Learning Base GPU AMI (Ubuntu 24.04)
+CAPACITY_RESERVATION_ID=        # optional: On-Demand Capacity Reservation for the workers (cr-...)
+VLLM_GPU_FRACTION=               # optional: empty = the base model's own default (0.45 for the 4B)
+
+# Models.
+BASE_MODEL=Qwen/Qwen3-4B-Instruct-2507
+BEDROCK_MODEL_ID=global.anthropic.claude-haiku-5-5
+CLAUDE_THINKING=off
+
+# Secrets, generated by ./workshop init. ADMIN_TOKEN is also the hub password for user 00-host.
+ADMIN_TOKEN=$(new_token)
+WORKER_TOKEN=$(new_token)
+EOF
+}
+
+load_config() {
+  [ -f "$ENV_FILE" ] || die "No config file $ENV_FILE. Create it with: ./workshop init"
+  set -a
+  # shellcheck source=/dev/null
+  . "$ENV_FILE"
+  set +a
+  EVENT=${EVENT:-phonely-workshop}
+  AWS_REGION=${AWS_REGION:-}
+  VPC_ID=${VPC_ID:-}
+  AZS=${AZS:-}
+  HUB_SUBNET_ID=${HUB_SUBNET_ID:-}
+  WORKER_SUBNET_IDS=${WORKER_SUBNET_IDS:-}
+  HUB_INSTANCE_TYPE=${HUB_INSTANCE_TYPE:-m7i.8xlarge}
+  HUB_VOLUME_GB=${HUB_VOLUME_GB:-200}
+  WORKER_COUNT=${WORKER_COUNT:-2}
+  WORKER_INSTANCE_TYPE=${WORKER_INSTANCE_TYPE:-g7.4xlarge}
+  WORKER_VOLUME_GB=${WORKER_VOLUME_GB:-200}
+  WORKER_AMI_ID=${WORKER_AMI_ID:-}
+  CAPACITY_RESERVATION_ID=${CAPACITY_RESERVATION_ID:-}
+  VLLM_GPU_FRACTION=${VLLM_GPU_FRACTION:-}
+  BASE_MODEL=${BASE_MODEL:-Qwen/Qwen3-4B-Instruct-2507}
+  BEDROCK_MODEL_ID=${BEDROCK_MODEL_ID:-global.anthropic.claude-haiku-5-5}
+  CLAUDE_THINKING=${CLAUDE_THINKING:-off}
+  ADMIN_TOKEN=${ADMIN_TOKEN:-}
+  WORKER_TOKEN=${WORKER_TOKEN:-}
+
+  local bad=""
+  matches "$EVENT" '^[a-z][a-z0-9-]{2,20}$' || bad="$bad EVENT"
+  matches "$AWS_REGION" '^[a-z]{2}(-[a-z]+)+-[0-9]+$' || bad="$bad AWS_REGION"
+  [ -z "$VPC_ID" ] || matches "$VPC_ID" '^vpc-[0-9a-f]+$' || bad="$bad VPC_ID"
+  [ -z "$AZS" ] || matches "$AZS" '^[a-z0-9-]+(,[a-z0-9-]+)*$' || bad="$bad AZS"
+  [ -z "$HUB_SUBNET_ID" ] || matches "$HUB_SUBNET_ID" '^subnet-[0-9a-f]+$' || bad="$bad HUB_SUBNET_ID"
+  [ -z "$WORKER_SUBNET_IDS" ] || matches "$WORKER_SUBNET_IDS" '^subnet-[0-9a-f]+(,subnet-[0-9a-f]+)*$' ||
+    bad="$bad WORKER_SUBNET_IDS"
+  matches "$HUB_INSTANCE_TYPE" '^[a-z0-9-]+\.[a-z0-9]+$' || bad="$bad HUB_INSTANCE_TYPE"
+  matches "$WORKER_INSTANCE_TYPE" '^[a-z0-9-]+\.[a-z0-9]+$' || bad="$bad WORKER_INSTANCE_TYPE"
+  matches "$WORKER_COUNT" '^[0-9]+$' && [ "$WORKER_COUNT" -le "$MAX_WORKERS" ] || bad="$bad WORKER_COUNT"
+  matches "$HUB_VOLUME_GB" '^[0-9]+$' || bad="$bad HUB_VOLUME_GB"
+  matches "$WORKER_VOLUME_GB" '^[0-9]+$' || bad="$bad WORKER_VOLUME_GB"
+  [ -z "$WORKER_AMI_ID" ] || matches "$WORKER_AMI_ID" '^ami-[0-9a-f]+$' || bad="$bad WORKER_AMI_ID"
+  [ -z "$CAPACITY_RESERVATION_ID" ] || matches "$CAPACITY_RESERVATION_ID" '^cr-[0-9a-f]+$' ||
+    bad="$bad CAPACITY_RESERVATION_ID"
+  [ -z "$VLLM_GPU_FRACTION" ] || matches "$VLLM_GPU_FRACTION" '^0\.[0-9]+$' || bad="$bad VLLM_GPU_FRACTION"
+  matches "$BASE_MODEL" '^[A-Za-z0-9._/-]+$' || bad="$bad BASE_MODEL"
+  matches "$BEDROCK_MODEL_ID" '^[A-Za-z0-9._:/-]+$' || bad="$bad BEDROCK_MODEL_ID"
+  matches "$CLAUDE_THINKING" '^(on|off)$' || bad="$bad CLAUDE_THINKING"
+  matches "$ADMIN_TOKEN" '^[A-Za-z0-9_-]{32,128}$' || bad="$bad ADMIN_TOKEN"
+  matches "$WORKER_TOKEN" '^[A-Za-z0-9_-]{32,128}$' || bad="$bad WORKER_TOKEN"
+  [ -z "$bad" ] || die "Invalid or missing value for:$bad in $ENV_FILE (./workshop init writes a complete file)."
+
+  BASE_STACK=$EVENT-base
+  MAIN_STACK=$EVENT
+  export AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
+  command -v aws >/dev/null 2>&1 ||
+    die "AWS CLI v2 not found. Install it: https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html"
+  AWS_VERSION=$(aws --version 2>&1 || true)
+  case $AWS_VERSION in
+    aws-cli/2.*) ;;
+    *) die "This needs AWS CLI v2; found: ${AWS_VERSION:-nothing}" ;;
+  esac
+}
+
+# set_env_value KEY VALUE: set KEY=VALUE in $ENV_FILE (replacing the line, or appending it).
+set_env_value() {
+  awk -v k="$1" -v v="$2" '
+    index($0, k "=") == 1 {
+      rest = substr($0, length(k) + 2); c = ""
+      if (match(rest, /[ \t]+#/)) c = substr(rest, RSTART)
+      print k "=" v c; done = 1; next
+    }
+    { print }
+    END { if (!done) print k "=" v }' "$ENV_FILE" >"$TMP/env"
+  cat "$TMP/env" >"$ENV_FILE"
+}
+
+region_supported() {
+  grep -q "^    $AWS_REGION: {PrefixList: pl-" "$MAIN_TEMPLATE"
+}
+
+mapped_prefix_list() {
+  sed -n "s/^    $AWS_REGION: {PrefixList: \(pl-[0-9a-f]*\)}.*/\1/p" "$MAIN_TEMPLATE"
+}
+
+# ---------------------------------------------------------------- stacks
+
+# stack_status NAME: sets STATUS to the stack's status, or NONE if it does not exist.
+stack_status() {
+  if awsq cloudformation describe-stacks --stack-name "$1" --query 'Stacks[0].StackStatus' --output text; then
+    STATUS=$OUT
+  else
+    case $ERR in
+      *"does not exist"*) STATUS=NONE ;;
+      *) die "Cannot read stack $1: $ERR" ;;
+    esac
+  fi
+}
+
+# stack_output NAME KEY: prints the output value (empty if missing).
+stack_output() {
+  awsd cloudformation describe-stacks --stack-name "$1" --output text \
+    --query "Stacks[0].Outputs[?OutputKey=='$2'].OutputValue | [0]"
+  [ "$OUT" = None ] && OUT=""
+  printf '%s' "$OUT"
+}
+
+# failure_reason NAME: sets REASON to the first failed resource's status and reason.
+failure_reason() {
+  if awsq cloudformation describe-stack-events --stack-name "$1" --output text --query \
+    "StackEvents[?ends_with(ResourceStatus, '_FAILED')].[LogicalResourceId, ResourceStatus, ResourceStatusReason]"; then
+    REASON=$(printf '%s\n' "$OUT" | grep . | tail -n 1 | awk -F'\t' '{ print $1 " " $2 ": " $3 }' || true)
+    [ -n "$REASON" ] || REASON="(no failed resource in the stack events)"
+  else
+    REASON="(could not read stack events: $ERR)"
+  fi
+}
+
+# require_stack NAME: stop unless the stack is in a usable state.
+require_stack() {
+  stack_status "$1"
+  case $STATUS in
+    CREATE_COMPLETE | UPDATE_COMPLETE | UPDATE_ROLLBACK_COMPLETE) ;;
+    NONE) die "Stack $1 does not exist in $AWS_REGION. Run ./workshop deploy first." ;;
+    *) die "Stack $1 is $STATUS. Wait for it, or see ./workshop status." ;;
+  esac
+}
+
+event_bucket() {
+  require_stack "$BASE_STACK"
+  BUCKET=$(stack_output "$BASE_STACK" BucketName)
+  [ -n "$BUCKET" ] || die "Stack $BASE_STACK has no BucketName output."
+}
+
+hub_instance() {
+  require_stack "$MAIN_STACK"
+  HUB_ID=$(stack_output "$MAIN_STACK" HubInstanceId)
+  [ -n "$HUB_ID" ] || die "Stack $MAIN_STACK has no HubInstanceId output."
+}
+
+# deploy_stack NAME TEMPLATE PARAMS...: create or update with `aws cloudformation deploy`.
+deploy_stack() {
+  local name=$1 template=$2
+  shift 2
+  stack_status "$name"
+  case $STATUS in
+    *_IN_PROGRESS) die "Stack $name is $STATUS; wait for it to finish, then re-run." ;;
+    ROLLBACK_COMPLETE | ROLLBACK_FAILED | CREATE_FAILED | DELETE_FAILED)
+      failure_reason "$name"
+      die "Stack $name is $STATUS ($REASON). Delete it (./workshop destroy, or aws cloudformation delete-stack --stack-name $name) and re-run." ;;
+  esac
+  local extra=""
+  [ "$template" = "$BASE_TEMPLATE" ] || extra="--s3-bucket $BUCKET --s3-prefix templates"
+  # shellcheck disable=SC2086
+  if ! aws cloudformation deploy --stack-name "$name" --template-file "$template" $extra \
+    --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset \
+    --tags "phonely-event=$EVENT" --parameter-overrides "$@" >&2; then
+    failure_reason "$name"
+    die "Stack $name failed: $REASON"
+  fi
+}
+
+# ---------------------------------------------------------------- network
+
+# resolve_network: sets VPC, HUB_SUBNET, HUB_AZ, WORKER_SUBNETS (comma list), WORKER_AZS.
+# Returns 1 with $MSG on failure.
+resolve_network() {
+  if [ -n "$VPC_ID" ]; then
+    VPC=$VPC_ID
+  else
+    if ! awsq ec2 describe-vpcs --filters Name=is-default,Values=true --query 'Vpcs[0].VpcId' --output text; then
+      MSG="Cannot list VPCs: $ERR"; return 1
+    fi
+    if [ -z "$OUT" ] || [ "$OUT" = None ]; then
+      MSG="No default VPC in $AWS_REGION. Set VPC_ID, HUB_SUBNET_ID and WORKER_SUBNET_IDS in $ENV_FILE."; return 1
+    fi
+    VPC=$OUT
+  fi
+  # Default subnets of the VPC: "az<TAB>subnet" lines, sorted by AZ.
+  if ! awsq ec2 describe-subnets --filters "Name=vpc-id,Values=$VPC" Name=default-for-az,Values=true \
+    --query 'Subnets[].[AvailabilityZone, SubnetId]' --output text; then
+    MSG="Cannot list subnets of $VPC: $ERR"; return 1
+  fi
+  local defaults wanted az sub offered cr_az=""
+  defaults=$(printf '%s\n' "$OUT" | grep . | sort || true)
+  wanted=$(printf '%s' "$AZS" | tr ',' ' ')
+
+  if [ -n "$HUB_SUBNET_ID" ]; then
+    HUB_SUBNET=$HUB_SUBNET_ID
+  else
+    HUB_SUBNET=""
+    while IFS=$'\t' read -r az sub; do
+      [ -n "$sub" ] || continue
+      if [ -z "$wanted" ] || matches " $wanted " " $az "; then HUB_SUBNET=$sub; break; fi
+    done <<EOF
+$defaults
+EOF
+    [ -n "$HUB_SUBNET" ] || { MSG="No default subnet in $VPC${AZS:+ in $AZS}. Set HUB_SUBNET_ID."; return 1; }
+  fi
+  if ! awsq ec2 describe-subnets --subnet-ids "$HUB_SUBNET" --query 'Subnets[0].[VpcId, AvailabilityZone]' --output text; then
+    MSG="Subnet $HUB_SUBNET not found: $ERR"; return 1
+  fi
+  local hub_vpc
+  read -r hub_vpc HUB_AZ <<<"$OUT"
+  [ "$hub_vpc" = "$VPC" ] || { MSG="HUB_SUBNET_ID $HUB_SUBNET is in $hub_vpc, not $VPC."; return 1; }
+
+  if [ -n "$WORKER_SUBNET_IDS" ]; then
+    WORKER_SUBNETS=$WORKER_SUBNET_IDS
+    describe_worker_subnets
+    return
+  fi
+  # Default subnets in the AZs that offer the worker type (and hold the capacity reservation).
+  if ! awsq ec2 describe-instance-type-offerings --location-type availability-zone \
+    --filters "Name=instance-type,Values=$WORKER_INSTANCE_TYPE" --query 'InstanceTypeOfferings[].Location' --output text; then
+    MSG="Cannot list where $WORKER_INSTANCE_TYPE is offered: $ERR"; return 1
+  fi
+  offered=" $(printf '%s' "$OUT" | tr '\t\n' '  ') "
+  if [ -n "$CAPACITY_RESERVATION_ID" ] && awsq ec2 describe-capacity-reservations \
+    --capacity-reservation-ids "$CAPACITY_RESERVATION_ID" --query 'CapacityReservations[0].AvailabilityZone' --output text; then
+    cr_az=$OUT
+  fi
+  WORKER_SUBNETS=""
+  WORKER_AZS=""
+  while IFS=$'\t' read -r az sub; do
+    [ -n "$sub" ] || continue
+    matches "$offered" " $az " || continue
+    [ -z "$wanted" ] || matches " $wanted " " $az " || continue
+    [ -z "$cr_az" ] || [ "$az" = "$cr_az" ] || continue
+    WORKER_SUBNETS="${WORKER_SUBNETS:+$WORKER_SUBNETS,}$sub"
+    WORKER_AZS="${WORKER_AZS:+$WORKER_AZS }$az"
+  done <<EOF
+$defaults
+EOF
+  [ -n "$WORKER_SUBNETS" ] ||
+    { MSG="No default subnet in an AZ that offers $WORKER_INSTANCE_TYPE${cr_az:+ (reservation in $cr_az)}. Set WORKER_SUBNET_IDS."; return 1; }
+  describe_worker_subnets
+}
+
+# describe_worker_subnets: sets WORKER_SUBNET_INFO ("subnet<TAB>vpc<TAB>az" lines) and WORKER_AZS
+# for $WORKER_SUBNETS. Returns 1 with $MSG if one is missing or in another VPC.
+describe_worker_subnets() {
+  local sub vpc az bad=""
+  # shellcheck disable=SC2046
+  if ! awsq ec2 describe-subnets --subnet-ids $(printf '%s' "$WORKER_SUBNETS" | tr ',' ' ') \
+    --query 'Subnets[].[SubnetId, VpcId, AvailabilityZone]' --output text; then
+    MSG="Worker subnets $WORKER_SUBNETS not found: $ERR"; return 1
+  fi
+  WORKER_SUBNET_INFO=$(printf '%s\n' "$OUT" | grep . || true)
+  while IFS=$'\t' read -r sub vpc az; do
+    [ -z "$sub" ] || [ "$vpc" = "$VPC" ] || bad="$bad $sub ($vpc)"
+  done <<EOF
+$WORKER_SUBNET_INFO
+EOF
+  [ -z "$bad" ] || { MSG="Worker subnet(s) not in VPC $VPC:$bad"; return 1; }
+  WORKER_AZS=$(printf '%s\n' "$WORKER_SUBNET_INFO" | cut -f3 | sort -u | tr '\n' ' ' | sed 's/ *$//')
+}
+
+# subnet_route SUBNET: sets ROUTE to the target of the subnet's 0.0.0.0/0 route (igw-..., nat-...)
+# or "none". Uses the subnet's own route table, else the VPC's main one.
+subnet_route() {
+  local table=""
+  ROUTE=none
+  if awsq ec2 describe-route-tables --filters "Name=association.subnet-id,Values=$1" --output text \
+    --query 'RouteTables[0].RouteTableId' && matches "$OUT" '^rtb-'; then
+    table=$OUT
+  elif awsq ec2 describe-route-tables --filters "Name=vpc-id,Values=$VPC" Name=association.main,Values=true \
+    --output text --query 'RouteTables[0].RouteTableId' && matches "$OUT" '^rtb-'; then
+    table=$OUT
+  fi
+  [ -n "$table" ] || return 0
+  if awsq ec2 describe-route-tables --route-table-ids "$table" --output text \
+    --query "RouteTables[0].Routes[?DestinationCidrBlock=='0.0.0.0/0'] | [0].[GatewayId, NatGatewayId]"; then
+    ROUTE=$(printf '%s' "$OUT" | grep -o -E '(igw|nat)-[0-9a-f]+' | head -n 1 || true)
+    ROUTE=${ROUTE:-none}
+  fi
+}
+
+# ---------------------------------------------------------------- SSM on the hub
+
+# json_lines: stdin lines -> a JSON array of strings.
+json_lines() {
+  awk 'BEGIN { printf "[" }
+    { gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, "\\t"); gsub(/\r/, "");
+      printf "%s\"%s\"", (NR > 1 ? "," : ""), $0 }
+    END { printf "]" }'
+}
+
+# run_on INSTANCE TIMEOUT LABEL: run the shell script on stdin as root on INSTANCE through SSM Run
+# Command, print its output, and return its exit code.
+run_on() {
+  local iid=$1 timeout=$2 label=$3 cmd_id st i=0 code misses=0
+  { printf '{"commands":'; json_lines; printf ',"executionTimeout":["%s"]}' "$timeout"; } >"$TMP/ssm.json"
+  awsd ssm send-command --instance-ids "$iid" --document-name AWS-RunShellScript \
+    --comment "workshop $label" --timeout-seconds 600 \
+    --parameters "file://$TMP/ssm.json" --query Command.CommandId --output text
+  cmd_id=$OUT
+  while :; do
+    sleep "$SSM_POLL"
+    if awsq ssm get-command-invocation --command-id "$cmd_id" --instance-id "$iid" \
+      --query Status --output text; then
+      st=$OUT
+      misses=0
+    else
+      st=Pending   # the invocation can take a moment to appear
+      misses=$((misses + 1))
+      [ "$misses" -lt 36 ] ||
+        die "No answer from $iid through SSM after 36 tries ($ERR). Is its SSM agent online? (aws ssm describe-instance-information)"
+    fi
+    case $st in Pending | InProgress | Delayed | Cancelling) ;; *) break ;; esac
+    i=$((i + 1))
+    [ $((i % 12)) -ne 0 ] || say "  still running on $iid ($((i * SSM_POLL)) s so far)"
+  done
+  local out
+  awsd ssm get-command-invocation --command-id "$cmd_id" --instance-id "$iid" \
+    --query StandardOutputContent --output text
+  out=$OUT
+  awsd ssm get-command-invocation --command-id "$cmd_id" --instance-id "$iid" \
+    --query StandardErrorContent --output text
+  [ -z "$OUT" ] || [ "$OUT" = None ] || out="$out
+$OUT"
+  awsd ssm get-command-invocation --command-id "$cmd_id" --instance-id "$iid" --query ResponseCode --output text
+  code=$OUT
+  RUN_OUT=$(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | grep -v '^None$' || true)
+  [ -n "${RUN_QUIET:-}" ] || [ -z "$RUN_OUT" ] || printf '%s\n' "$RUN_OUT"
+  [ "$st" = Success ] && return 0
+  [ -z "${RUN_QUIET:-}" ] || return 1
+  say "($label on $iid: $st, exit code $code)"
+  if matches "$code" '^[0-9]+$' && [ "$code" -gt 0 ]; then return "$code"; fi
+  return 1
+}
+
+# hub_script: the start of every script run on the hub (settings and the hub Python).
+hub_script() {
+  cat <<EOF
+set -e
+set -a; . /etc/workshop/hub.env; set +a
+export PYTHONUNBUFFERED=1
+EOF
+}
+
+# release_fetch_script KEY: shell that downloads and unpacks release KEY to /opt/workshop/releases/<name>.
+release_fetch_script() {
+  local name
+  name=$(basename "$(dirname "$1")")
+  cat <<EOF
+DIR=/opt/workshop/releases/$name
+mkdir -p "\$DIR"
+aws s3 cp --only-show-errors "s3://$BUCKET/$1" /tmp/workshop-release.tar.gz
+tar -xzf /tmp/workshop-release.tar.gz -C "\$DIR"
+rm -f /tmp/workshop-release.tar.gz
+echo "release $name unpacked in \$DIR"
+EOF
+}
+
+# ---------------------------------------------------------------- release
+
+# Top-level paths a release may contain when this folder is not a git work tree.
+RELEASE_ALLOW="pyproject.toml README.md SPEC.md RUNBOOK.md Makefile workshop src bootstrap infra content dev tests"
+# Never in a release, whatever git or the allow-list says.
+RELEASE_DENY='(^|/)(workshop\.env(\..*)?|\.git|\.venv|__pycache__|\.pytest_cache|\.ruff_cache|\.ipynb_checkpoints|node_modules)(/|$)|^(exports|dev/\.state|dist)/|\.pyc$|(^|/)\.DS_Store$|^tables\.csv$'
+
+# release_files: the files to pack, one relative path per line; sets RELEASE_SOURCE.
+release_files() {
+  if [ -z "${WORKSHOP_RELEASE_NO_GIT:-}" ] && command -v git >/dev/null 2>&1 &&
+    git -C "$HERE" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    RELEASE_SOURCE="files git tracks or would track (.gitignore respected)"
+    (cd "$HERE" && git ls-files --cached --others --exclude-standard) >"$TMP/candidates"
+  else
+    RELEASE_SOURCE="allow-list: $RELEASE_ALLOW"
+    (cd "$HERE" && for p in $RELEASE_ALLOW; do [ ! -e "$p" ] || find "$p" -type f; done) >"$TMP/candidates"
+  fi
+  # The settings file in use (WORKSHOP_ENV may point anywhere, inside this folder too), as a path
+  # relative to this folder; empty when it lies outside.
+  local env_rel="" env_abs here_p
+  here_p=$(cd "$HERE" && pwd -P)
+  env_abs=$(cd "$(dirname "$ENV_FILE")" 2>/dev/null && printf '%s/%s' "$(pwd -P)" "$(basename "$ENV_FILE")") || env_abs=""
+  case $env_abs in "$here_p"/*) env_rel=${env_abs#"$here_p"/} ;; esac
+  grep -v -E "$RELEASE_DENY" "$TMP/candidates" | while IFS= read -r f; do
+    f=${f#./}
+    [ "$f" != "$env_rel" ] || continue
+    case $f in
+      *.env.example) ;;              # templates with no values ship
+      *.env|*.env.*) continue ;;     # any other settings file never does
+    esac
+    [ ! -f "$HERE/$f" ] || printf '%s\n' "$f"   # skip files deleted on disk but still in git's index
+  done
+}
+
+# tar_owner_flags: flags that write every archive header as owned by root (uid and gid 0), so a
+# release never carries the name of the account that packed it. bsdtar (macOS) and GNU tar differ.
+tar_owner_flags() {
+  if tar --version 2>/dev/null | grep -q bsdtar; then
+    printf '%s' "--no-mac-metadata --no-xattrs --uid 0 --gid 0 --uname root --gname root"
+  else
+    printf '%s' "--owner=root:0 --group=root:0"
+  fi
+}
+
+# make_release: tar this repo (code + content), upload it, set RELEASE_KEY and RELEASE_NAME.
+make_release() {
+  event_bucket
+  local stamp tarflags="" commit="" n
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  RELEASE_NAME=$stamp
+  RELEASE_KEY=releases/$stamp/workshop.tar.gz
+  [ -d "$HERE/content" ] || say "WARNING: no content/ folder; the release has no notebooks."
+  mkdir -p "$TMP/meta"
+  if command -v git >/dev/null 2>&1; then
+    commit=$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || true)
+  fi
+  printf '%s\ncommit %s\n' "$stamp" "${commit:-unknown}" >"$TMP/meta/RELEASE"
+  release_files >"$TMP/files"
+  n=$(grep -c . "$TMP/files" || true)
+  [ "$n" -gt 0 ] || die "No files to pack (from $RELEASE_SOURCE)."
+  tarflags=$(tar_owner_flags)
+  say "Packing $n files into release $stamp, from $RELEASE_SOURCE."
+  say "  Never included: the settings file in use ($ENV_FILE), any other *.env file (*.env.example"
+  say "  templates do ship), exports/, dev/.state/, .venv/, .git/. Files are recorded as owned by root."
+  # Pack from inside the repo (bsdtar and GNU tar read -T names relative to the current folder),
+  # append RELEASE, then compress.
+  # shellcheck disable=SC2086
+  (cd "$HERE" && COPYFILE_DISABLE=1 tar -cf "$TMP/workshop.tar" $tarflags -T "$TMP/files") ||
+    die "Packing the release failed (see the tar message above)."
+  # shellcheck disable=SC2086
+  COPYFILE_DISABLE=1 tar -rf "$TMP/workshop.tar" $tarflags -C "$TMP/meta" RELEASE
+  gzip -n -f "$TMP/workshop.tar"
+  say "Uploading it to s3://$BUCKET/$RELEASE_KEY ($(wc -c <"$TMP/workshop.tar.gz" | tr -d ' ') bytes) ..."
+  aws s3 cp --only-show-errors "$TMP/workshop.tar.gz" "s3://$BUCKET/$RELEASE_KEY" >&2 ||
+    die "Upload to s3://$BUCKET/$RELEASE_KEY failed (see the AWS CLI message above)."
+}
+
+# ---------------------------------------------------------------- commands
+
+cmd_init() {
+  local force=0 region=${AWS_REGION:-us-west-2}
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --force) force=1 ;;
+      --region) region=${2:?--region needs a value}; shift ;;
+      *) die "Usage: ./workshop init [--force] [--region REGION]" ;;
+    esac
+    shift
+  done
+  if [ -f "$ENV_FILE" ] && [ "$force" = 0 ]; then
+    die "$ENV_FILE already exists (it holds the tokens the running stack uses). Use --force to replace it."
+  fi
+  matches "$region" '^[a-z]{2}(-[a-z]+)+-[0-9]+$' || die "Not a region: $region"
+  write_env_template "$region" >"$TMP/env.new"
+  matches "$(grep '^ADMIN_TOKEN=' "$TMP/env.new" | cut -d= -f2)" '^[0-9a-f]{48}$' ||
+    die "Could not read random bytes from /dev/urandom for the tokens."
+  (umask 077 && cat "$TMP/env.new" >"$ENV_FILE")
+  chmod 600 "$ENV_FILE"
+  say "Wrote $ENV_FILE with new random ADMIN_TOKEN and WORKER_TOKEN (mode 600, git-ignored)."
+  say "Next: check AWS_REGION ($region), WORKER_COUNT and the instance types in it, then: ./workshop preflight"
+}
+
+cmd_preflight() {
+  [ $# -eq 0 ] || die "preflight takes no arguments."
+  load_config
+  local fails=0 q used own need vcpus hub_vcpus pl actual image st itype caz avail line sub vpc az
+  pass() { printf 'PASS %s\n' "$*"; }
+  warn() { printf 'WARN %s\n' "$*"; }
+  fail() { printf 'FAIL %s\n' "$*"; fails=$((fails + 1)); }
+  say "Preflight for $EVENT in $AWS_REGION: hub $HUB_INSTANCE_TYPE, $WORKER_COUNT x $WORKER_INSTANCE_TYPE. Read-only."
+
+  pass "aws-cli: ${AWS_VERSION%% *}"
+  if awsq sts get-caller-identity --output text --query '[Account, Arn]'; then
+    pass "identity: account $(printf '%s' "$OUT" | cut -f1) as $(printf '%s' "$OUT" | cut -f2)"
+  else
+    fail "identity: $ERR"
+    say "No usable AWS credentials; stopping here."
+    exit 1
+  fi
+
+  if region_supported; then
+    pl=$(mapped_prefix_list)
+    if awsq ec2 describe-managed-prefix-lists --output text --query 'PrefixLists[0].PrefixListId' \
+      --filters Name=prefix-list-name,Values=com.amazonaws.global.cloudfront.origin-facing; then
+      actual=$OUT
+      if [ "$actual" = "$pl" ]; then
+        pass "region: $AWS_REGION; CloudFront origin-facing prefix list $pl matches infra/workshop.yaml"
+      else
+        fail "region: CloudFront prefix list in $AWS_REGION is $actual but infra/workshop.yaml maps $pl; fix the mapping"
+      fi
+    else
+      warn "region: could not read the CloudFront prefix list ($ERR); infra/workshop.yaml maps $pl"
+    fi
+  else
+    fail "region: $AWS_REGION is not in infra/workshop.yaml's CloudFront prefix-list mapping"
+  fi
+
+  if resolve_network; then
+    pass "network: VPC $VPC; hub subnet $HUB_SUBNET ($HUB_AZ); worker subnets $WORKER_SUBNETS ($WORKER_AZS)"
+    if awsq ec2 describe-vpc-attribute --vpc-id "$VPC" --attribute enableDnsHostnames \
+      --query EnableDnsHostnames.Value --output text && [ "$OUT" = True ]; then
+      pass "vpc-dns: DNS hostnames enabled in $VPC"
+    else
+      fail "vpc-dns: DNS hostnames not enabled in $VPC (CloudFront needs the hub's public DNS name)${ERR:+ ($ERR)}"
+    fi
+    subnet_route "$HUB_SUBNET"
+    case $ROUTE in
+      igw-*) pass "hub-subnet: $HUB_SUBNET ($HUB_AZ) routes 0.0.0.0/0 to an internet gateway" ;;
+      *) fail "hub-subnet: $HUB_SUBNET has no 0.0.0.0/0 route to an internet gateway (the hub needs a public subnet)" ;;
+    esac
+    while IFS=$'\t' read -r sub vpc az; do
+      [ -n "$sub" ] || continue
+      subnet_route "$sub"
+      case $ROUTE in
+        igw-* | nat-*) pass "worker-subnet: $sub in $VPC, $az, reaches the internet through $ROUTE" ;;
+        *) fail "worker-subnet: $sub ($az) has no 0.0.0.0/0 route (workers download the model and packages)" ;;
+      esac
+    done <<EOF
+$WORKER_SUBNET_INFO
+EOF
+    if awsq ec2 describe-instance-type-offerings --location-type availability-zone --output text \
+      --filters "Name=location,Values=$HUB_AZ" "Name=instance-type,Values=$HUB_INSTANCE_TYPE" \
+      --query 'InstanceTypeOfferings[].InstanceType' && [ "$OUT" = "$HUB_INSTANCE_TYPE" ]; then
+      pass "hub-type: $HUB_INSTANCE_TYPE is offered in $HUB_AZ"
+    else
+      fail "hub-type: $HUB_INSTANCE_TYPE is not offered in $HUB_AZ"
+    fi
+    for az in $WORKER_AZS; do
+      if awsq ec2 describe-instance-type-offerings --location-type availability-zone --output text \
+        --filters "Name=location,Values=$az" "Name=instance-type,Values=$WORKER_INSTANCE_TYPE" \
+        --query 'InstanceTypeOfferings[].InstanceType' && [ "$OUT" = "$WORKER_INSTANCE_TYPE" ]; then
+        pass "worker-type: $WORKER_INSTANCE_TYPE is offered in $az"
+      else
+        fail "worker-type: $WORKER_INSTANCE_TYPE is not offered in $az (remove that subnet)"
+      fi
+    done
+  else
+    fail "network: $MSG"
+  fi
+
+  # GPU quota: Running On-Demand G and VT instances, in vCPUs, against current use.
+  vcpus=""
+  if awsq ec2 describe-instance-types --instance-types "$WORKER_INSTANCE_TYPE" "$HUB_INSTANCE_TYPE" \
+    --query 'InstanceTypes[].[InstanceType, VCpuInfo.DefaultVCpus]' --output text; then
+    vcpus=$(printf '%s\n' "$OUT" | awk -F'\t' -v t="$WORKER_INSTANCE_TYPE" '$1 == t { print $2 }')
+    hub_vcpus=$(printf '%s\n' "$OUT" | awk -F'\t' -v t="$HUB_INSTANCE_TYPE" '$1 == t { print $2 }')
+  fi
+  if matches "${vcpus:-x}" '^[0-9]+$' &&
+    awsq service-quotas get-service-quota --service-code ec2 --quota-code L-DB2E81BA --query Quota.Value --output text &&
+    matches "$OUT" '^[0-9]+(\.[0-9]+)?$'; then
+    q=${OUT%%.*}
+    used=0
+    own=0
+    if awsq ec2 describe-instances --output text \
+      --filters Name=instance-state-name,Values=pending,running "Name=instance-type,Values=g*,vt*" \
+      --query "Reservations[].Instances[].[InstanceType, Tags[?Key=='phonely-event'] | [0].Value]"; then
+      line=$(printf '%s\n' "$OUT" | grep . | cut -f1 | sort -u | tr '\n' ' ' || true)
+      if [ -n "$line" ]; then
+        local list=$OUT
+        # shellcheck disable=SC2086
+        if awsq ec2 describe-instance-types --instance-types $line \
+          --query 'InstanceTypes[].[InstanceType, VCpuInfo.DefaultVCpus]' --output text; then
+          used=$(printf '%s\n' "$OUT" "--" "$list" | awk -F'\t' '
+            $0 == "--" { list = 1; next }
+            !list { v[$1] = $2; next }
+            NF { s += v[$1] } END { print s + 0 }')
+          own=$(printf '%s\n' "$OUT" "--" "$list" | awk -F'\t' -v e="$EVENT" '
+            $0 == "--" { list = 1; next }
+            !list { v[$1] = $2; next }
+            NF && $2 == e { s += v[$1] } END { print s + 0 }')
+        fi
+      fi
+    fi
+    need=$((WORKER_COUNT * vcpus))
+    if [ $((q - used + own)) -ge "$need" ]; then
+      pass "gpu-quota: G and VT On-Demand quota $q vCPUs; $used in use ($own by this event); $WORKER_COUNT workers need $need"
+    else
+      fail "gpu-quota: G and VT On-Demand quota $q vCPUs, $used in use ($own by this event); $WORKER_COUNT x $WORKER_INSTANCE_TYPE need $need. Ask for more L-DB2E81BA in Service Quotas."
+    fi
+  else
+    warn "gpu-quota: could not read quota L-DB2E81BA or the vCPUs of $WORKER_INSTANCE_TYPE${ERR:+ ($ERR)}; check Service Quotas by hand"
+  fi
+  if matches "${hub_vcpus:-x}" '^[0-9]+$' &&
+    awsq service-quotas get-service-quota --service-code ec2 --quota-code L-1216C47A --query Quota.Value --output text &&
+    matches "$OUT" '^[0-9]+(\.[0-9]+)?$'; then
+    q=${OUT%%.*}
+    if [ "$q" -ge "$hub_vcpus" ]; then
+      pass "hub-quota: Standard On-Demand quota $q vCPUs >= $hub_vcpus for the hub (current use not counted)"
+    else
+      fail "hub-quota: Standard On-Demand quota $q vCPUs < $hub_vcpus for $HUB_INSTANCE_TYPE. Ask for more L-1216C47A."
+    fi
+  else
+    warn "hub-quota: could not read quota L-1216C47A${ERR:+ ($ERR)}"
+  fi
+
+  if awsq ssm get-parameter --name "$HUB_AMI_PARAM" --query Parameter.Value --output text; then
+    image=$OUT
+    if awsq ec2 describe-images --image-ids "$image" --query 'Images[0].[State, Name]' --output text &&
+      [ "$(printf '%s' "$OUT" | cut -f1)" = available ]; then
+      pass "hub-image: $image ($(printf '%s' "$OUT" | cut -f2))"
+    else
+      fail "hub-image: $image is not available${ERR:+ ($ERR)}"
+    fi
+  else
+    fail "hub-image: cannot read $HUB_AMI_PARAM: $ERR"
+  fi
+  image=$WORKER_AMI_ID
+  if [ -z "$image" ]; then
+    if awsq ssm get-parameter --name "$WORKER_AMI_PARAM" --query Parameter.Value --output text; then
+      image=$OUT
+    else
+      fail "worker-image: cannot read $WORKER_AMI_PARAM: $ERR"
+    fi
+  fi
+  if [ -n "$image" ]; then
+    if awsq ec2 describe-images --image-ids "$image" --query 'Images[0].[State, Name]' --output text &&
+      [ "$(printf '%s' "$OUT" | cut -f1)" = available ]; then
+      pass "worker-image: $image ($(printf '%s' "$OUT" | cut -f2))"
+    else
+      fail "worker-image: $image is not available${ERR:+ ($ERR)}"
+    fi
+  fi
+
+  if awsq bedrock-runtime converse --model-id "$BEDROCK_MODEL_ID" \
+    --messages '[{"role":"user","content":[{"text":"Reply with the single word OK."}]}]' \
+    --inference-config '{"maxTokens":16}' --output text --query 'output.message.content[0].text'; then
+    pass "bedrock: $BEDROCK_MODEL_ID answered: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-40)"
+  else
+    fail "bedrock: $BEDROCK_MODEL_ID: $ERR (model access for Claude Haiku 5.5 must be enabled in this account and region)"
+  fi
+
+  if [ -z "$CAPACITY_RESERVATION_ID" ]; then
+    warn "capacity: no CAPACITY_RESERVATION_ID; workers depend on free On-Demand $WORKER_INSTANCE_TYPE capacity at launch"
+  elif awsq ec2 describe-capacity-reservations --capacity-reservation-ids "$CAPACITY_RESERVATION_ID" --output text \
+    --query 'CapacityReservations[0].[State, InstanceType, AvailabilityZone, AvailableInstanceCount]'; then
+    IFS=$'\t' read -r st itype caz avail <<<"$OUT"
+    if [ "$st" != active ]; then
+      fail "capacity: $CAPACITY_RESERVATION_ID is $st, not active"
+    elif [ "$itype" != "$WORKER_INSTANCE_TYPE" ]; then
+      fail "capacity: $CAPACITY_RESERVATION_ID is for $itype, not $WORKER_INSTANCE_TYPE"
+    elif [ "${WORKER_AZS:-}" != "$caz" ]; then
+      fail "capacity: $CAPACITY_RESERVATION_ID is in $caz but the worker subnets are in ${WORKER_AZS:-unknown AZs}; every worker subnet must be in $caz"
+    elif ! matches "$avail" '^[0-9]+$' || [ "$avail" -lt "$WORKER_COUNT" ]; then
+      warn "capacity: $CAPACITY_RESERVATION_ID has $avail free instances; WORKER_COUNT is $WORKER_COUNT (running workers already use some)"
+    else
+      pass "capacity: $CAPACITY_RESERVATION_ID active, $avail free $itype in $caz"
+    fi
+  else
+    fail "capacity: $CAPACITY_RESERVATION_ID: $ERR"
+  fi
+
+  for st in "$BASE_STACK" "$MAIN_STACK"; do
+    if awsq cloudformation describe-stacks --stack-name "$st" --query 'Stacks[0].StackStatus' --output text; then
+      pass "stack: $st is $OUT"
+    else
+      case $ERR in
+        *"does not exist"*) pass "stack: $st does not exist yet (./workshop deploy creates it)" ;;
+        *) fail "stack: $st: $ERR" ;;
+      esac
+    fi
+  done
+
+  if command -v session-manager-plugin >/dev/null 2>&1; then
+    pass "ssm-plugin: session-manager-plugin installed (for ./workshop shell and ./workshop admin)"
+  else
+    warn "ssm-plugin: session-manager-plugin not installed; ./workshop shell and ./workshop admin need it"
+  fi
+
+  if [ "$fails" -gt 0 ]; then
+    say "Preflight: $fails FAIL."
+    exit 1
+  fi
+  say "Preflight: no FAIL."
+}
+
+cmd_release() {
+  [ $# -eq 0 ] || die "release takes no arguments."
+  load_config
+  make_release
+  say "Release $RELEASE_NAME uploaded. ./workshop deploy, content and update-hub make their own."
+  echo "$RELEASE_KEY"
+}
+
+print_urls() {
+  local hub
+  hub=$(stack_output "$MAIN_STACK" HubUrl)
+  printf 'Hub (attendees):        %s\n' "$hub"
+  printf 'Leaderboard (projector): %s\n' "$(stack_output "$MAIN_STACK" LeaderboardUrl)"
+  printf 'Admin dashboard:        %s (log in with ADMIN_TOKEN; or privately: ./workshop admin)\n' "$(stack_output "$MAIN_STACK" AdminUrl)"
+  printf 'Hub admin:              %s/hub/admin (log in as 00-host, password = ADMIN_TOKEN)\n' "$hub"
+}
+
+cmd_deploy() {
+  local wait_n=""
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --wait-workers)
+        if [ $# -gt 1 ] && matches "$2" '^[0-9]+$'; then wait_n=$2; shift; else wait_n=WORKER_COUNT; fi ;;
+      *) die "Usage: ./workshop deploy [--wait-workers [N]]" ;;
+    esac
+    shift
+  done
+  load_config
+  [ "$wait_n" != WORKER_COUNT ] || wait_n=$WORKER_COUNT
+  region_supported || die "Region $AWS_REGION is not in infra/workshop.yaml's CloudFront prefix-list mapping."
+  say "Step 1 of 3: base stack $BASE_STACK (the private S3 bucket) in $AWS_REGION ..."
+  deploy_stack "$BASE_STACK" "$BASE_TEMPLATE" "EventName=$EVENT"
+  event_bucket
+  say "Bucket: $BUCKET"
+
+  say "Step 2 of 3: release (this repo, code and content) ..."
+  make_release
+
+  resolve_network || die "$MSG"
+  say "Network: VPC $VPC, hub in $HUB_SUBNET ($HUB_AZ), workers in $WORKER_SUBNETS ($WORKER_AZS)."
+  resolve_worker_image || die "$MSG"
+  say "Worker image: $WORKER_IMAGE ($WORKER_IMAGE_NOTE)."
+  stack_status "$MAIN_STACK"
+  set -- "EventName=$EVENT" "BucketName=$BUCKET" "WorkerReleaseKey=$RELEASE_KEY" \
+    "AdminToken=$ADMIN_TOKEN" "WorkerToken=$WORKER_TOKEN" \
+    "VpcId=$VPC" "HubSubnetId=$HUB_SUBNET" "WorkerSubnetIds=$WORKER_SUBNETS" \
+    "HubInstanceType=$HUB_INSTANCE_TYPE" "HubVolumeGb=$HUB_VOLUME_GB" \
+    "WorkerCount=$WORKER_COUNT" "WorkerInstanceType=$WORKER_INSTANCE_TYPE" "WorkerVolumeGb=$WORKER_VOLUME_GB" \
+    "WorkerAmiId=$WORKER_IMAGE" "CapacityReservationId=$CAPACITY_RESERVATION_ID" \
+    "VllmGpuFraction=$VLLM_GPU_FRACTION" "BaseModel=$BASE_MODEL" "BedrockModelId=$BEDROCK_MODEL_ID" \
+    "ClaudeThinking=$CLAUDE_THINKING"
+  if [ "$STATUS" = NONE ]; then
+    say "Step 3 of 3: creating stack $MAIN_STACK: hub machine (installs in about 15 min), CloudFront"
+    say "  (about 5 min more), then $WORKER_COUNT GPU worker(s), which finish booting in the background."
+    set -- "$@" "HubReleaseKey=$RELEASE_KEY"
+  else
+    say "Step 3 of 3: updating stack $MAIN_STACK (now $STATUS). The running hub keeps its release;"
+    say "  new GPU workers get release $RELEASE_NAME. To update the hub's code too: ./workshop update-hub"
+  fi
+  deploy_stack "$MAIN_STACK" "$MAIN_TEMPLATE" "$@"
+  say "Stack $MAIN_STACK is ready."
+  print_urls
+  if [ -n "$wait_n" ]; then
+    wait_workers "$wait_n"
+  else
+    say "GPU workers register with the hub as they finish booting (10-20 min). Watch: ./workshop status"
+  fi
+}
+
+# resolve_worker_image: sets WORKER_IMAGE: WORKER_AMI_ID if set (the SSM parameter is then not
+# read), else the AWS Deep Learning Base GPU AMI from its public SSM parameter.
+resolve_worker_image() {
+  if [ -n "$WORKER_AMI_ID" ]; then
+    WORKER_IMAGE=$WORKER_AMI_ID
+    WORKER_IMAGE_NOTE="WORKER_AMI_ID"
+    return 0
+  fi
+  if ! awsq ssm get-parameter --name "$WORKER_AMI_PARAM" --query Parameter.Value --output text; then
+    MSG="Cannot read $WORKER_AMI_PARAM: $ERR"; return 1
+  fi
+  WORKER_IMAGE=$OUT
+  WORKER_IMAGE_NOTE="latest AWS Deep Learning Base GPU AMI, from $WORKER_AMI_PARAM"
+}
+
+# worker_instances: comma-separated ids of the worker group's instances that are not terminating.
+worker_instances() {
+  local group
+  group=$(stack_output "$MAIN_STACK" WorkerGroupName)
+  [ -n "$group" ] || return 0
+  awsq autoscaling describe-auto-scaling-groups --auto-scaling-group-names "$group" --output text \
+    --query "AutoScalingGroups[0].Instances[?starts_with(LifecycleState, 'Terminat') == \`false\`].InstanceId" || return 0
+  printf '%s' "$OUT" | tr '\t\n' ',,' | sed 's/,*$//'
+}
+
+# wait_workers N: poll the API on the hub until N workers are healthy (up to 40 min).
+wait_workers() {
+  local n=$1 i=0 start
+  hub_instance
+  start=$(date +%s)
+  say "Waiting until $n GPU worker(s) are registered and healthy (checking every ${WAIT_POLL}s, up to 40 min) ..."
+  while :; do
+    RUN_QUIET=1
+    if { hub_script; echo "$HUB_PY -m workshop_hub.ops status --expect $n --instances '$(worker_instances)'"; } |
+      run_on "$HUB_ID" 120 wait-workers; then
+      RUN_QUIET=""
+      say "  $(printf '%s\n' "$RUN_OUT" | grep '^WORKERS:' || echo "$n workers healthy")"
+      return 0
+    fi
+    RUN_QUIET=""
+    say "  $(printf '%s\n' "$RUN_OUT" | grep -E '^(WORKERS:|not registered|api:)' | tr '\n' ' ') ($((($(date +%s) - start) / 60)) min)"
+    i=$((i + 1))
+    [ $((i * WAIT_POLL)) -lt 2400 ] || die "Fewer than $n healthy workers after 40 min. See ./workshop status and ./workshop logs worker <id>."
+    sleep "$WAIT_POLL"
+  done
+}
+
+cmd_scale() {
+  if [ $# -ne 1 ] || ! matches "$1" '^[0-9]+$'; then
+    die "Usage: ./workshop scale N   (N = number of GPU workers, 0-$MAX_WORKERS)"
+  fi
+  local n=$((10#$1)) group
+  [ "$n" -le "$MAX_WORKERS" ] || die "N must be between 0 and $MAX_WORKERS."
+  load_config
+  hub_instance
+  group=$(stack_output "$MAIN_STACK" WorkerGroupName)
+  [ -n "$group" ] || die "Stack $MAIN_STACK has no WorkerGroupName output."
+  say "Setting the GPU worker group $group to $n worker(s) ..."
+  awsd autoscaling set-desired-capacity --auto-scaling-group-name "$group" --desired-capacity "$n"
+  set_env_value WORKER_COUNT "$n"
+  say "Done; WORKER_COUNT=$n written to $ENV_FILE so the next deploy keeps it."
+  say "New workers take 10-20 min to boot and register; removed ones stop at once (a training run on"
+  say "one goes back to the front of the queue). Watch: ./workshop status"
+}
+
+cmd_status() {
+  [ $# -eq 0 ] || die "status takes no arguments."
+  load_config
+  local st group
+  say "Status of $EVENT in $AWS_REGION:"
+  stack_status "$BASE_STACK"
+  printf 'Base stack %s: %s\n' "$BASE_STACK" "$STATUS"
+  stack_status "$MAIN_STACK"
+  printf 'Main stack %s: %s\n' "$MAIN_STACK" "$STATUS"
+  case $STATUS in
+    NONE) say "Nothing deployed yet: ./workshop deploy"; return 0 ;;
+    *_FAILED | ROLLBACK_COMPLETE)
+      failure_reason "$MAIN_STACK"
+      say "Reason: $REASON"
+      return 1 ;;
+    *_IN_PROGRESS) say "The stack is changing; run status again in a few minutes."; return 0 ;;
+  esac
+  print_urls
+  group=$(stack_output "$MAIN_STACK" WorkerGroupName)
+  if [ -n "$group" ] && awsq autoscaling describe-auto-scaling-groups --auto-scaling-group-names "$group" --output text \
+    --query 'AutoScalingGroups[0].[DesiredCapacity, length(Instances)]'; then
+    printf 'GPU workers (Auto Scaling group): %s wanted, %s launched\n' "$(printf '%s' "$OUT" | cut -f1)" "$(printf '%s' "$OUT" | cut -f2)"
+    awsq autoscaling describe-auto-scaling-groups --auto-scaling-group-names "$group" --output text \
+      --query 'AutoScalingGroups[0].Instances[].[InstanceId, AvailabilityZone, LifecycleState, HealthStatus]' &&
+      printf '%s\n' "$OUT" | grep . | sed 's/^/  /' || true
+  fi
+  hub_instance
+  say "Asking the API on the hub ($HUB_ID) through SSM ..."
+  st=0
+  { hub_script
+    echo "$HUB_PY -m workshop_hub.ops status --expect $WORKER_COUNT --instances '$(worker_instances)'"
+  } | run_on "$HUB_ID" 120 status || st=$?
+  [ "$st" = 0 ] || say "Not all is well (see above): fewer healthy workers than WORKER_COUNT=$WORKER_COUNT, or the API is down."
+  return "$st"
+}
+
+cmd_smoke() {
+  local flag=""
+  case ${1:-} in
+    "") ;;
+    --quick) flag=--quick ;;
+    *) die "Usage: ./workshop smoke [--quick]" ;;
+  esac
+  load_config
+  hub_instance
+  say "Smoke test on the hub ($HUB_ID): mint a test user${flag:+ (quick: no training run)}, train a tiny"
+  say "adapter, chat with base, the adapter and Claude. Up to 25 min ..."
+  { hub_script; echo "$HUB_PY -m workshop_hub.ops smoke $flag"; } | run_on "$HUB_ID" 1500 smoke
+}
+
+cmd_prepare() {
+  local sizes="" seeds=""
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --sizes) sizes=${2:?--sizes needs a list such as 300} ; shift ;;
+      --seeds) seeds=${2:?--seeds needs a list such as 0,1} ; shift ;;
+      *) die "Usage: ./workshop prepare [--sizes 300] [--seeds 0,1,2]" ;;
+    esac
+    shift
+  done
+  case $sizes in *[!0-9,]*) die "--sizes must be whole numbers separated by commas, e.g. 300" ;; esac
+  case $seeds in *[!0-9,]*) die "--seeds must be whole numbers separated by commas, e.g. 0,1,2" ;; esac
+  load_config
+  hub_instance
+  say "Preparing the event on the hub ($HUB_ID) for ${seeds:-every standard seed}. The hub prints each step."
+  say "All seeds take about 45 minutes on 7 GPUs. Run it before attendees log in."
+  { hub_script
+    echo "$HUB_PY -m workshop_hub.ops prepare${sizes:+ --sizes $sizes}${seeds:+ --seeds $seeds}"
+  } | run_on "$HUB_ID" 10800 prepare
+}
+
+cmd_release_notebooks() {
+  [ $# -eq 0 ] || die "release-notebooks takes no arguments."
+  load_config
+  hub_instance
+  say "Publishing the held-back notebooks (notebook 03) on the hub ($HUB_ID) ..."
+  { hub_script; echo "$HUB_PY -m workshop_hub.ops release"; } | run_on "$HUB_ID" 120 release-notebooks
+  say "Done. Tell the room: run ws.update_notebooks() in any notebook, then open notebook 03."
+}
+
+cmd_content() {
+  [ $# -eq 0 ] || die "content takes no arguments."
+  load_config
+  hub_instance
+  make_release
+  say "Installing the content of release $RELEASE_NAME on the hub and switching 'current' to it ..."
+  { hub_script; release_fetch_script "$RELEASE_KEY"
+    echo "bash \"\$DIR/bootstrap/hub/install.sh\" --content-only --release-dir \"\$DIR\" --version $RELEASE_NAME"
+  } | run_on "$HUB_ID" 600 content
+  say "Done. People who log in for the first time from now on get the new content. Everyone else gets"
+  say "it with: import workshop; workshop.update_notebooks()  (edited notebooks are kept; new ones are added)."
+}
+
+cmd_update_hub() {
+  [ $# -eq 0 ] || die "update-hub takes no arguments."
+  load_config
+  hub_instance
+  make_release
+  say "Installing release $RELEASE_NAME on the hub. The API and JupyterHub restart (about a minute);"
+  say "running JupyterLabs keep running. Settings in /etc/workshop/hub.env are kept ..."
+  { hub_script; release_fetch_script "$RELEASE_KEY"
+    echo "LOG=/var/log/workshop-update-hub.log"
+    echo "if bash \"\$DIR/bootstrap/hub/install.sh\" --release-dir \"\$DIR\" --version $RELEASE_NAME >\"\$LOG\" 2>&1; then"
+    echo "  tail -n 15 \"\$LOG\""
+    echo "else"
+    echo "  tail -n 60 \"\$LOG\"; echo \"install.sh failed; full log in \$LOG on the hub\"; exit 1"
+    echo "fi"
+  } | run_on "$HUB_ID" 1800 update-hub
+}
+
+cmd_reset_password() {
+  if [ $# -ne 1 ] || ! matches "$1" '^[0-9]{2}-[a-z][a-z0-9]{1,15}$'; then
+    die "Usage: ./workshop reset-password NN-name"
+  fi
+  load_config
+  hub_instance
+  say "Clearing the password of $1 on the hub ..."
+  { hub_script; echo "$HUB_PY -m workshop_hub.ops reset-password $1"; } | run_on "$HUB_ID" 60 reset-password
+}
+
+cmd_logs() {
+  local what=${1:-hub} lines=100 target script
+  load_config
+  hub_instance
+  target=$HUB_ID
+  case $what in
+    hub) script="journalctl -u jupyterhub -n LINES --no-pager; echo; journalctl -u workshop-api -n LINES --no-pager" ;;
+    api) script="journalctl -u workshop-api -n LINES --no-pager" ;;
+    boot) script="tail -n LINES /var/log/workshop-boot.log" ;;
+    worker)
+      matches "${2:-}" '^i-[0-9a-f]+$' || die "Usage: ./workshop logs worker <instance-id>   (ids: ./workshop status)"
+      target=$2
+      shift
+      script="tail -n LINES /var/log/workshop-boot.log; echo; journalctl -u 'workshop-*' -n LINES --no-pager" ;;
+    *) die "Usage: ./workshop logs [hub|api|boot|worker <instance-id>] [LINES]" ;;
+  esac
+  [ $# -lt 2 ] || { matches "$2" '^[0-9]+$' || die "LINES must be a number"; lines=$2; }
+  say "Last $lines lines of $what logs on $target ..."
+  printf '%s\n' "${script//LINES/$lines}" | run_on "$target" 120 logs
+}
+
+cmd_shell() {
+  local target
+  load_config
+  case ${1:-} in
+    "") hub_instance; target=$HUB_ID ;;
+    worker)
+      matches "${2:-}" '^i-[0-9a-f]+$' || die "Usage: ./workshop shell worker <instance-id>   (ids: ./workshop status)"
+      target=$2 ;;
+    *) die "Usage: ./workshop shell [worker <instance-id>]" ;;
+  esac
+  command -v session-manager-plugin >/dev/null 2>&1 ||
+    die "Install the AWS Session Manager plugin first: https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html"
+  if [ "$target" = "${HUB_ID:-}" ]; then
+    say "Opening a shell on $target. Root: sudo -i. Settings: /etc/workshop/hub.env. Logs: journalctl -u jupyterhub -u workshop-api"
+  else
+    say "Opening a shell on $target. Root: sudo -i. Settings: /etc/workshop/worker.env. Logs: journalctl -u workshop-vllm -u workshop-worker"
+  fi
+  rm -rf "$TMP"
+  exec aws ssm start-session --target "$target"
+}
+
+cmd_admin() {
+  local port=${1:-8090}
+  matches "$port" '^[0-9]+$' || die "Usage: ./workshop admin [LOCAL_PORT]"
+  load_config
+  hub_instance
+  command -v session-manager-plugin >/dev/null 2>&1 ||
+    die "Install the AWS Session Manager plugin first: https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html"
+  say "Forwarding http://127.0.0.1:$port on this computer to the API on the hub ($HUB_ID), through SSM."
+  say "Open http://127.0.0.1:$port/admin and log in with ADMIN_TOKEN from workshop.env. Ctrl-C to stop."
+  rm -rf "$TMP"
+  exec aws ssm start-session --target "$HUB_ID" --document-name AWS-StartPortForwardingSession \
+    --parameters "portNumber=8090,localPortNumber=$port"
+}
+
+cmd_export() {
+  local dest=${1:-$HERE/exports} stamp
+  [ $# -le 1 ] || die "Usage: ./workshop export [DIR]"
+  load_config
+  event_bucket
+  hub_instance
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  say "Exporting results (leaderboard, jobs, adapters, Claude usage; no tokens or passwords) from the hub to s3://$BUCKET/exports/$stamp/ ..."
+  { hub_script
+    echo "rm -rf /var/tmp/workshop-export"
+    echo "$HUB_PY -m workshop_hub.ops export --out /var/tmp/workshop-export --s3 s3://$BUCKET/exports/$stamp/"
+    echo "rm -rf /var/tmp/workshop-export"
+  } | run_on "$HUB_ID" 1800 export
+  mkdir -p "$dest/$stamp"
+  say "Downloading it to $dest/$stamp/ ..."
+  aws s3 cp --only-show-errors "s3://$BUCKET/exports/$stamp/export.tar.gz" "$dest/$stamp/export.tar.gz" >&2 ||
+    die "Download failed; the export is still in s3://$BUCKET/exports/$stamp/"
+  say "Export saved: $dest/$stamp/export.tar.gz (and in s3://$BUCKET/exports/$stamp/)"
+}
+
+cmd_destroy() {
+  local all=0 yes=0 arg answer bucket=""
+  for arg in ${1+"$@"}; do
+    case $arg in
+      --all) all=1 ;;
+      --yes) yes=1 ;;
+      *) die "Usage: ./workshop destroy [--all] [--yes]" ;;
+    esac
+  done
+  load_config
+  stack_status "$MAIN_STACK"
+  local main=$STATUS
+  stack_status "$BASE_STACK"
+  local base=$STATUS
+  if [ "$base" != NONE ]; then
+    awsq cloudformation describe-stacks --stack-name "$BASE_STACK" --output text \
+      --query "Stacks[0].Outputs[?OutputKey=='BucketName'].OutputValue | [0]" && bucket=$OUT
+    [ "$bucket" != None ] || bucket=""
+  fi
+  say "This deletes, in $AWS_REGION:"
+  [ "$main" = NONE ] || say "  stack $MAIN_STACK: the hub (every attendee's work), CloudFront and all GPU workers"
+  [ "$all" = 0 ] || [ "$base" = NONE ] || say "  stack $BASE_STACK and bucket ${bucket:-?} with every release and export in it"
+  if [ "$main" = NONE ] && { [ "$all" = 0 ] || [ "$base" = NONE ]; }; then
+    say "Nothing to delete."
+    return 0
+  fi
+  [ "$main" = NONE ] || say "Run ./workshop export first if you want the results."
+  if [ "$yes" != 1 ]; then
+    [ -t 0 ] || die "Not confirming on a non-interactive input. Re-run with --yes."
+    printf 'Type the event name (%s) to continue: ' "$EVENT" >&2
+    read -r answer || answer=""
+    [ "$answer" = "$EVENT" ] || die "Aborted; nothing was deleted."
+  fi
+  if [ "$main" != NONE ]; then
+    awsd cloudformation delete-stack --stack-name "$MAIN_STACK"
+    say "Deleting stack $MAIN_STACK (about 5-15 min; CloudFront is the slow part) ..."
+    if ! aws cloudformation wait stack-delete-complete --stack-name "$MAIN_STACK" >&2; then
+      failure_reason "$MAIN_STACK"
+      die "Stack $MAIN_STACK did not delete: $REASON"
+    fi
+    say "Stack $MAIN_STACK deleted."
+  fi
+  if [ "$all" = 1 ] && [ "$base" != NONE ]; then
+    if [ -n "$bucket" ]; then
+      say "Emptying s3://$bucket ..."
+      aws s3 rm "s3://$bucket" --recursive --only-show-errors >&2 || die "Could not empty s3://$bucket (see above)."
+    fi
+    awsd cloudformation delete-stack --stack-name "$BASE_STACK"
+    say "Deleting stack $BASE_STACK ..."
+    aws cloudformation wait stack-delete-complete --stack-name "$BASE_STACK" >&2 ||
+      die "Stack $BASE_STACK did not delete (see the CloudFormation console)."
+    say "Stack $BASE_STACK deleted."
+  fi
+  say "Done. If you used a capacity reservation, cancel it: it bills until cancelled."
+}
+
+main() {
+  local cmd=${1:-help}
+  [ $# -eq 0 ] || shift
+  case $cmd in
+    init) cmd_init ${1+"$@"} ;;
+    preflight) cmd_preflight ${1+"$@"} ;;
+    release) cmd_release ${1+"$@"} ;;
+    deploy) cmd_deploy ${1+"$@"} ;;
+    scale) cmd_scale ${1+"$@"} ;;
+    status) cmd_status ${1+"$@"} ;;
+    smoke) cmd_smoke ${1+"$@"} ;;
+    prepare) cmd_prepare ${1+"$@"} ;;
+    release-notebooks) cmd_release_notebooks ${1+"$@"} ;;
+    content) cmd_content ${1+"$@"} ;;
+    update-hub) cmd_update_hub ${1+"$@"} ;;
+    reset-password) cmd_reset_password ${1+"$@"} ;;
+    logs) cmd_logs ${1+"$@"} ;;
+    shell) cmd_shell ${1+"$@"} ;;
+    admin) cmd_admin ${1+"$@"} ;;
+    export) cmd_export ${1+"$@"} ;;
+    destroy) cmd_destroy ${1+"$@"} ;;
+    help | -h | --help) usage ;;
+    *) usage >&2; say "Unknown command: $cmd"; exit 2 ;;
+  esac
+}
+
+# ${1+"$@"}: "all arguments" that is also safe with none under set -u on bash 3.2.
+main ${1+"$@"}

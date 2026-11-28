@@ -1,0 +1,41 @@
+#!/bin/bash
+# model-defaults MODEL: print MODEL's default GPU-worker settings, one KEY=VALUE per line.
+#
+# Both launchers (vllm-serve, worker-agent) read these after worker.env, and only for settings
+# that worker.env and the environment leave unset. So deploying another base model needs only
+# BASE_MODEL; anything set explicitly still wins.
+#
+# Measured on an RTX PRO 4500 Blackwell (32 GB, the GPU in g7.4xlarge) with the pinned stack:
+#   Qwen3-4B-Instruct-2507  vLLM 13.9 GiB at 0.45; trainer peak 11.4 GiB: one training run at a time
+#   Qwen3-1.7B              vLLM 9.3 GiB at 0.30;  trainer peak 5.9 GiB; 3 runs fit at once, but
+#                           together they train no faster than one (3,730 vs 3,805 tokens/s)
+#   Qwen3-0.6B              vLLM 7.8 GiB at 0.25;  trainer peak 2.7 GiB
+# Qwen3's hybrid models (no -2507 suffix) think aloud unless the chat template is told not to;
+# training and serving must use the same setting, hence CHAT_TEMPLATE_KWARGS here.
+# Unknown models get no defaults: the launchers' own defaults apply.
+
+set -euo pipefail
+
+case ${1:-} in
+    '')
+        echo "usage: model-defaults MODEL" >&2
+        exit 2
+        ;;
+esac
+
+no_thinking='CHAT_TEMPLATE_KWARGS={"enable_thinking": false}'
+
+case ${1##*/} in
+    Qwen3-4B-Instruct-2507)
+        printf '%s\n' VLLM_GPU_FRACTION=0.45 MAX_CONCURRENT_JOBS=1 MIN_FREE_GPU_GB=12
+        ;;
+    Qwen3-1.7B)
+        printf '%s\n' "$no_thinking" VLLM_GPU_FRACTION=0.30
+        ;;
+    Qwen3-0.6B)
+        printf '%s\n' "$no_thinking" VLLM_GPU_FRACTION=0.25
+        ;;
+    Qwen3-4B | Qwen3-8B | Qwen3-14B)
+        printf '%s\n' "$no_thinking"
+        ;;
+esac

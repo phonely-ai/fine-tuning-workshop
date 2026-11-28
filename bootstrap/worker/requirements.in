@@ -1,0 +1,16 @@
+# GPU worker stack (one venv for vLLM serving, LoRA training and the worker agent).
+# Compile to requirements.txt with the command at the top of that file. Every top-level
+# package is pinned to the version in requirements.txt; to upgrade one, change it here and
+# recompile, then run the single-machine smoke test (RUNBOOK.md) on a GPU before using the new lock.
+vllm==0.34.0
+torch==2.14.0
+trl==1.19.0
+peft==0.22.0
+transformers==5.22.2
+datasets==5.2.0
+accelerate==1.16.0
+huggingface-hub==2.5.0
+safetensors==0.8.0
+httpx==0.29.0
+openai==3.60.0
+nvidia-ml-py==13.615.71

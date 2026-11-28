@@ -1,0 +1,125 @@
+#!/bin/bash
+# vllm-serve: start this worker's vLLM server (ExecStart of workshop-vllm.service; install.sh
+# --no-systemd runs it with nohup).
+#
+# Serves $BASE_MODEL under the names "$BASE_MODEL" and "base" on ${VLLM_HOST}:${VLLM_PORT}
+# (default 0.0.0.0:8000, so the hub's API can reach it), with LoRA adapters loaded at runtime by
+# the worker agent through POST /v1/load_lora_adapter. Every /v1 route needs
+# "Authorization: Bearer $WORKER_TOKEN"; /health and /metrics do not.
+#
+# Settings: /etc/workshop/worker.env (or $WORKER_ENV_FILE) is always read first; variables
+# already set in the environment override it. Then model-defaults fills in the base model's own
+# defaults (memory share, chat template) for anything still unset.
+#   BASE_MODEL          default Qwen/Qwen3-4B-Instruct-2507
+#   WORKER_TOKEN        required (vLLM's --api-key)
+#   VLLM_GPU_FRACTION   default 0.45  share of GPU memory for vLLM; the rest is for LoRA training
+#   VLLM_MAX_MODEL_LEN  default 8192
+#   VLLM_HOST           default 0.0.0.0 (the pool: the hub reaches it); 127.0.0.1 in single-machine mode
+#   VLLM_PORT           default 8000
+#   CHAT_TEMPLATE_KWARGS  JSON object for the chat template, e.g. {"enable_thinking": false} for
+#                       Qwen3-0.6B/1.7B (--default-chat-template-kwargs). The trainer reads the
+#                       same variable, so adapters are trained on the prompts vLLM serves.
+#   VLLM_TOOL_CALL_PARSER  default hermes (Qwen3 JSON tool calls); qwen3_coder for Qwen3.5 (XML)
+#   VLLM_EXTRA_ARGS     more `vllm serve` arguments, split on spaces. Default for Qwen3.5:
+#                       --language-model-only (no vision encoder: text only, less memory)
+#   WORKSHOP_ROOT       default /opt/workshop (venv and HF cache live under it)
+#   VLLM_SERVE_DRY_RUN  if 1, print the command instead of running it (tests)
+# Extra command-line arguments are passed through to `vllm serve`.
+
+set -euo pipefail
+
+# load_env_file FILE: export KEY=VALUE lines from FILE, without executing anything. A variable
+# that is already set in the environment wins over the file, so an explicit export overrides it.
+# Both launchers use this same function in every mode (systemd, nohup, by hand).
+load_env_file() {
+    local file=$1 line key val
+    [ -r "$file" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%$'\r'}
+        case $line in '' | '#'*) continue ;; esac
+        key=${line%%=*}
+        val=${line#*=}
+        [[ $key =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+        if [ ${#val} -ge 2 ] && { [[ $val == \"*\" ]] || [[ $val == \'*\' ]]; }; then
+            val=${val:1:${#val}-2}
+        fi
+        if [ -z "${!key+x}" ]; then
+            export "$key=$val"
+        fi
+    done <"$file"
+}
+
+# load_model_defaults MODEL: export MODEL's defaults (the model-defaults script next to this
+# one) for every setting that is still unset or empty. Same function in both launchers.
+load_model_defaults() {
+    local script kv key
+    script=$(dirname "$0")/model-defaults
+    [ -x "$script" ] || return 0
+    while IFS= read -r kv; do
+        key=${kv%%=*}
+        [ -n "${!key:-}" ] || export "$key=${kv#*=}"
+    done < <("$script" "$1")
+}
+
+ENV_FILE=${WORKER_ENV_FILE:-/etc/workshop/worker.env}
+load_env_file "$ENV_FILE"
+
+ROOT=${WORKSHOP_ROOT:-/opt/workshop}
+BASE_MODEL=${BASE_MODEL:-Qwen/Qwen3-4B-Instruct-2507}
+load_model_defaults "$BASE_MODEL"
+if [ -z "${WORKER_TOKEN:-}" ]; then
+    echo "vllm-serve: WORKER_TOKEN is not set (expected in $ENV_FILE)" >&2
+    exit 1
+fi
+
+export PATH="$ROOT/venv/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
+export HF_HOME=${HF_HOME:-$ROOT/hf}
+# Do not set HF_HUB_OFFLINE for vLLM: it looks the model up in HF_HOME either way, and offline
+# mode can make it report the model by its local path instead of the hub id.
+unset HF_HUB_OFFLINE TRANSFORMERS_OFFLINE
+export VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
+# Lets the agent add and remove adapters at runtime (/v1/load_lora_adapter, /v1/unload_lora_adapter).
+export VLLM_ALLOW_RUNTIME_LORA_UPDATING=True
+
+# Model-family defaults. Qwen3.5 writes tool calls as XML and ships a vision encoder we never use.
+case ${BASE_MODEL##*/} in
+    Qwen3.5-* | qwen3.5-*)
+        family_parser=qwen3_coder
+        family_args=--language-model-only
+        ;;
+    *)
+        family_parser=hermes
+        family_args=
+        ;;
+esac
+extra=()
+read -r -a extra <<<"${VLLM_EXTRA_ARGS-$family_args}"
+template=()
+case ${CHAT_TEMPLATE_KWARGS:-} in
+    '' | '{}') ;;
+    *) template=(--default-chat-template-kwargs "$CHAT_TEMPLATE_KWARGS") ;;
+esac
+
+cmd=(
+    vllm serve "$BASE_MODEL"
+    --served-model-name "$BASE_MODEL" base
+    --host "${VLLM_HOST:-0.0.0.0}" --port "${VLLM_PORT:-8000}"
+    --api-key "$WORKER_TOKEN"
+    --gpu-memory-utilization "${VLLM_GPU_FRACTION:-0.45}"
+    --max-model-len "${VLLM_MAX_MODEL_LEN:-8192}"
+    --enable-lora --max-loras 8 --max-cpu-loras 64 --max-lora-rank 64
+    --enable-auto-tool-choice --tool-call-parser "${VLLM_TOOL_CALL_PARSER:-$family_parser}"
+    ${template[@]+"${template[@]}"}
+    ${extra[@]+"${extra[@]}"}
+    "$@"
+)
+
+if [ "${VLLM_SERVE_DRY_RUN:-0}" = 1 ]; then
+    printf '%q ' "${cmd[@]//$WORKER_TOKEN/<WORKER_TOKEN>}"
+    printf '\n'
+    exit 0
+fi
+echo "vllm-serve: $BASE_MODEL on ${VLLM_HOST:-0.0.0.0}:${VLLM_PORT:-8000}," \
+    "gpu-memory-utilization ${VLLM_GPU_FRACTION:-0.45}, max-model-len ${VLLM_MAX_MODEL_LEN:-8192}," \
+    "chat template kwargs ${CHAT_TEMPLATE_KWARGS:-{\}}"
+exec "${cmd[@]}"
