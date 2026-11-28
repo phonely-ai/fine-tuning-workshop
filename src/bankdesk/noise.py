@@ -59,8 +59,8 @@ def trial_seed(seed: int, trial: int = 0) -> int:
 
     Trial 0 is the scenario's own seed: the logged calls and the test sets were made with it. Trials 1,
     2, ... are the same caller on another line: fresh recognition errors, the same for every run of that
-    trial. The look-alike accounts in a scenario sit where trial 0's first mishearing lands, so on other
-    trials a misheard number usually matches no account at all.
+    trial. The caller keeps the scenario's seed for the first hearing of each number on every trial,
+    since the scenario's look-alike accounts are planted where that first hearing lands.
     """
     if trial < 0:
         raise ValueError(f"trial must be 0 or more, not {trial}")

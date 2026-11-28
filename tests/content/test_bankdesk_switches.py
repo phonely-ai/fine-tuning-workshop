@@ -7,8 +7,9 @@ import json
 
 import pytest
 
-from bankdesk import mock_policy, scenarios, sim
+from bankdesk import mock_policy, noise, scenarios, sim
 from bankdesk.bank import VERIFY_HINT, Bank
+from bankdesk.caller import Caller
 from bankdesk.policy import STANDARD, long_prompt, short_prompt, standard_prompt
 from bankdesk.scenarios import Scenario
 from bankdesk.sim import Clock, Switches
@@ -281,6 +282,42 @@ def test_trial_zero_is_todays_call_and_other_trials_are_new_lines_for_the_same_c
     assert _key(sim.run_call("oracle", clean, trial=2)) == _key(sim.run_call("oracle", clean))
     with pytest.raises(ValueError):
         sim.run_call("oracle", clean, trial=-1)
+
+
+def _first_heard(sc: Scenario, trial: int, ask: str) -> str:
+    c = Caller(sc, STANDARD, trial=trial)
+    c.opening()
+    return c.respond(ask, 0).heard
+
+
+def test_every_trial_keeps_the_look_alike_trap_and_varies_later_hearings():
+    """The first hearing of each number is the scenario's own on every trial (the look-alike accounts are
+    planted there); later hearings come from the trial's line."""
+    sc = card(seed=3000027, asr_noise=0.6)  # DN7498 is first heard as DM7498, someone else's account
+    assert noise.hear_id("DN7498", 0.6, 3000027, "acct", 0) == "DM7498"
+    later = set()
+    for trial in (0, 1, 2):
+        c = Caller(sc, STANDARD, trial=trial)
+        c.opening()
+        assert "D M 7 4 9 8" in c.respond("May I have your account number?", 0).heard
+        later.add(tuple(c.respond("Could you give me your account number again?", 0).heard for _ in range(3)))
+        r = sim.run_call("oracle", sc, trial=trial)
+        heard = next(t["heard"] for t in r.transcript if "account number is" in (t.get("said") or ""))
+        assert "D M 7 4 9 8" in heard
+    assert len(later) == 3  # each line mishears the later readings in its own way
+
+    ask = {"acct": "May I have your account number?", "dest": "What is the account number you're sending to?"}
+    checked = 0
+    for card_ in scenarios.standard_set() + scenarios.rule_change_set():
+        for key in ("acct", "dest"):
+            if f"lookalike_{key}" in card_.tags:
+                true = card_.account_id if key == "acct" else card_.to_account_id
+                lookalike = noise.hear_id(true, card_.asr_noise, card_.seed, key, 0)
+                assert lookalike in {a["id"] for a in card_.accounts}
+                for trial in (1, 2):
+                    assert noise.spoken_id(lookalike) in _first_heard(card_, trial, ask[key]), (card_.id, key)
+                checked += 1
+    assert checked >= 10
 
 
 def test_trial_and_switches_are_recorded():
