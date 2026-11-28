@@ -82,8 +82,6 @@ def test_training_callers_with_any_seed_avoid_every_scored_account():
         [a["id"] for a in lg["scenario"]["accounts"]] for lg in load_logs()]
 
 
-@pytest.mark.xfail(strict=True, reason="content/data/logs.jsonl predates the training callers' new amounts: "
-                   "regenerate it (python -m bankdesk.make_data), then remove this mark")
 def test_the_logged_calls_were_made_from_the_training_callers():
     assert [sc.to_dict() for sc in scenarios.training_scenarios()] == [lg["scenario"] for lg in load_logs()]
 
