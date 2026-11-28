@@ -556,18 +556,28 @@ def live_failures():
 # ---------------------------------------------------------------------------------------------
 
 
-def train_fix(data: Examples, failure_id: str | Failure, start: str = LIVE, name: str | None = None) -> str:
+def train_fix(data: Examples, failure_id: str | Failure, start: str = LIVE, name: str | None = None,
+              trainer_seed: int | None = None) -> str:
     """Continue training ``start`` (default the live model) on a fix's examples. Returns the adapter id.
 
     Real training on a GPU, queued if every GPU is busy. If someone already trained exactly these
     examples from the same start, the model is ready at once.
+
+    ``trainer_seed`` is the training run's seed (the order of the examples and other training
+    randomness; the examples are exactly ``data``). Without it the service's default seed is used, as
+    before; with it, the same examples can be trained several times with different seeds.
     """
     from .nb import adapter_name
 
     f = failure(failure_id)
     if not MIN_EXAMPLES <= len(data) <= MAX_EXAMPLES:
         raise ValueError(f"A fix needs {MIN_EXAMPLES} to {MAX_EXAMPLES} examples; this one has {len(data)}.")
-    job = _ws().train(name or adapter_name(f"fix-{f.id}"), list(data), recipe={**FIX_TRAINING, "init_adapter": start})
+    recipe = {**FIX_TRAINING, "init_adapter": start}
+    if trainer_seed is not None:
+        if isinstance(trainer_seed, bool) or not isinstance(trainer_seed, int) or trainer_seed < 0:
+            raise ValueError(f"trainer_seed must be a whole number, e.g. 0, 1 or 2; got {trainer_seed!r}")
+        recipe["seed"] = trainer_seed
+    job = _ws().train(name or adapter_name(f"fix-{f.id}"), list(data), recipe=recipe)
     return job.wait()
 
 
