@@ -230,28 +230,42 @@ def replay_changes(log: dict) -> list[dict]:
     import json
 
     from .bank import Bank
+    from .caller import Caller
 
     sc = Scenario.from_dict(log["scenario"])
+    policy = Policy.from_dict(log.get("policy"))
     sw = log.get("switches")
     bank = Bank(
         sc,
-        Policy.from_dict(log.get("policy")),
+        policy,
         guard=bool(sw.get("guards")) if sw is not None else log.get("setup") == "code_checks",
         verify_hint=bool(sw and sw.get("verify_hint")),
         forced_readback=bool(sw and sw.get("forced_readback")),
     )
+    # The caller decides what each agent turn read back and whether that matched the truth; the bank
+    # remembers it for the read-back check. Replaying the agent's turns through a fresh caller (waits do
+    # not change what it checks) gives the bank the same record it had during the call.
+    caller = Caller(sc, policy, trial=int(log.get("trial") or 0), clean=bool(sw and sw.get("clean_transcript")))
+    caller.code_for_caller = bank.code_for_caller
     saved = {m["tool_call_id"]: m["content"] for m in log["messages"] if m.get("role") == "tool"}
     spoken: list[str] = []
-    for i, m in enumerate(log["messages"]):
+    agent_turn = False
+    for m in log["messages"]:
         if m.get("role") == "user":
-            if i > 0:  # the caller's answer to the agent's turn (sim.run_call notes it the same way)
-                bank.note_exchange(" ".join(spoken), m.get("content") or "")
-            spoken = []
+            if agent_turn:  # the caller's answer to an agent turn (not its opening line)
+                caller.respond(" ".join(spoken), 0.0)
+                bank.note_exchange(caller.verdicts)
+            spoken, agent_turn = [], False
             continue
-        if m.get("role") == "assistant" and m.get("content"):
+        if m.get("role") != "assistant":
+            continue
+        agent_turn = True
+        if m.get("content"):
             spoken.append(m["content"])
         for tc in m.get("tool_calls") or []:
-            recorded = json.loads(saved.get(tc["id"], "{}"))
+            if tc["id"] not in saved:
+                continue  # the caller hung up before this tool ran
+            recorded = json.loads(saved[tc["id"]])
             err = str(recorded.get("error", ""))
             if err.startswith("could not parse arguments") or err.endswith("is not available now"):
                 continue  # the tool never reached the bank (see sim.run_call)
