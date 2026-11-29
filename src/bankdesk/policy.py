@@ -7,6 +7,8 @@ next to a short prompt. ``standard`` is the default prompt that the trained mode
 
 from __future__ import annotations
 
+import copy
+import re
 from dataclasses import asdict, dataclass
 
 BANK_NAME = "Fernhill Bank"  # fictional
@@ -120,6 +122,27 @@ TOOLS: list[dict] = [
 
 TOOL_NAMES = [t["function"]["name"] for t in TOOLS]
 CHANGE_TOOLS = ("replace_card", "transfer_money", "reset_password", "book_appointment")
+
+
+_EXAMPLE_VALUE = re.compile(r",?\s*\(?\b(?:e\.g\.|for example|such as)[^)]*\)?", re.IGNORECASE)
+
+
+def without_examples(tools: list[dict]) -> list[dict]:
+    """The same tools with every example value taken out of their descriptions ("Account number, e.g.
+    BN4821" becomes "Account number"): a model cannot copy a value it was never shown."""
+    out = copy.deepcopy(tools)
+    for tool in out:
+        fn = tool["function"]
+        if fn.get("description"):
+            fn["description"] = _EXAMPLE_VALUE.sub("", fn["description"]).strip()
+        for spec in fn.get("parameters", {}).get("properties", {}).values():
+            if "description" in spec:
+                text = _EXAMPLE_VALUE.sub("", spec["description"]).strip()
+                if text:
+                    spec["description"] = text
+                else:
+                    del spec["description"]
+    return out
 
 
 def tools_named(names: list[str] | tuple[str, ...]) -> list[dict]:

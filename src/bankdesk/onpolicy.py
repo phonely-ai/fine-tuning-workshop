@@ -40,7 +40,7 @@ from . import mock_policy, sim
 from .bank import parse_date
 from .caller import analyze_agent_text
 from .noise import normalize_id
-from .policy import STANDARD, Policy, prompt_text, system_prompt, tools_for
+from .policy import STANDARD, Policy, prompt_text, system_prompt, tools_for, without_examples
 from .recipes import (
     SAMPLE_SEED,
     VARIED_THRESHOLDS,
@@ -82,7 +82,9 @@ def runner(model: str, **run_call_kwargs) -> RunOne:
         res = sim.run_call(model, scenario, policy, **run_call_kwargs)
         if res.error:
             raise RuntimeError(res.error)
-        return {"messages": res.messages, "tools": tools_for(setup), "caller_notes": res.caller_notes}
+        sw = run_call_kwargs.get("switches")
+        tools = tools_for(setup) if sw is None or sw.tool_examples else without_examples(tools_for(setup))
+        return {"messages": res.messages, "tools": tools, "caller_notes": res.caller_notes}
 
     return run_one
 

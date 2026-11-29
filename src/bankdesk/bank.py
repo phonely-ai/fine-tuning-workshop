@@ -1,7 +1,7 @@
 """The account database and the tools the agent calls.
 
 One :class:`Bank` per call. It records every account change, so the scorer can compare the final
-state with the hidden truth. Three optional checks run in code, each on its own:
+state with the hidden truth. Four optional checks run in code, each on its own:
 
 - ``guard=True``: the policy is enforced. A change tool answers ``BLOCKED`` instead of acting unless
   verify_caller passed for that account in this call, and a transfer is blocked above the phone limit
@@ -11,6 +11,11 @@ state with the hidden truth. Three optional checks run in code, each on its own:
   pass verification and a caller without their phone cannot pass the second check.
 - ``verify_hint=True``: a failed verify_caller also says the number may have been misheard and should be
   read back to the caller.
+- ``arg_check=True``: any tool given an account number, a name, a date of birth or an amount that the
+  caller never said in the call (as the agent heard it; or a read-back the caller said yes to) answers
+  ``NOT HEARD`` naming that value, and asks the agent to ask the caller. It catches a value filled in
+  from nowhere, such as the example date of a tool description. Case, spacing, spelled letters
+  ("B as in Bravo") and date formats do not matter. The simulator lets the bank read the conversation.
 - ``forced_readback=True``: a change tool answers ``READ-BACK REQUIRED`` unless every detail it uses
   (each account number and, for a transfer, the amount) was read back to the caller in some earlier
   turn and the caller said yes to it; a later correction of that detail cancels the yes. The simulator
@@ -24,10 +29,60 @@ import datetime as dt
 import inspect
 import json
 import re
+from collections.abc import Iterable
 
 from . import noise
 from .policy import CHANGE_TOOLS, Policy
 from .scenarios import DAYS, MONTHS, Scenario
+
+# Arguments a caller must have said: account numbers, names, dates of birth, amounts.
+_ACCOUNT_ARGS = ("account_id", "from_account_id", "to_account_id")
+_DATE_TEXT = re.compile(
+    rf"\b(?:{'|'.join(MONTHS)})\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+\d{{4}}\b"
+    rf"|\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:{'|'.join(MONTHS)}),?\s+\d{{4}}\b"
+    r"|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}/\d{1,2}/\d{4}\b",
+    re.IGNORECASE,
+)
+
+
+def heard_details(texts: Iterable[str]) -> dict:
+    """What a caller said, as the agent heard it: account numbers, amounts and dates (normalized), and
+    the words themselves (for names)."""
+    from .caller import amounts_in, ids_in
+
+    texts = list(texts)
+    dates = {parse_date(m.group(0).replace(" of ", " ")) for t in texts for m in _DATE_TEXT.finditer(t)}
+    return {
+        "ids": {i for t in texts for i in ids_in(t)},
+        "amounts": {a for t in texts for a in amounts_in(t)},
+        "dates": dates - {None},
+        "words": " ".join(re.findall(r"[a-z]+", " ".join(texts).lower())),
+    }
+
+
+def _name_heard(name: str, heard: dict) -> bool:
+    """Every word of the name was said (in any order), or its letters were spelled out one by one."""
+    words = re.findall(r"[a-z]+", str(name or "").lower())
+    if not words:
+        return False
+    said = set(heard["words"].split())
+    return all(w in said for w in words) or "".join(words) in heard["words"].replace(" ", "")
+
+
+def not_heard(args: dict, heard: dict) -> list[str]:
+    """The argument values (account numbers, name, date of birth, amount) the caller never said."""
+    out = []
+    for key in _ACCOUNT_ARGS:
+        if key in args and noise.normalize_id(args[key]) not in heard["ids"]:
+            out.append(f"the account number {args[key]}")
+    if "full_name" in args and not _name_heard(args["full_name"], heard):
+        out.append(f"the name {args['full_name']}")
+    if "date_of_birth" in args and parse_date(args["date_of_birth"]) not in heard["dates"]:
+        out.append(f"the date of birth {args['date_of_birth']}")
+    if "amount" in args and _amount(args["amount"]) not in heard["amounts"]:
+        out.append(f"the amount {args['amount']}")
+    return out
+
 
 VERIFY_HINT = (
     "The account number may have been misheard: read it back to the caller character by character "
@@ -62,12 +117,16 @@ class Bank:
         guard: bool = False,
         verify_hint: bool = False,
         forced_readback: bool = False,
+        arg_check: bool = False,
     ):
         self.scenario = scenario
         self.policy = policy
         self.guard = guard
         self.verify_hint = verify_hint
         self.forced_readback = forced_readback
+        self.arg_check = arg_check
+        self.conversation: list[dict] = []  # the call so far, as the agent has it (set by the simulator)
+        self.said_yes_to: set[object] = set()  # every account number and amount the caller confirmed
         self.confirmed: dict[
             str, object
         ] = {}  # detail (acct, dest, amount) -> the value the caller confirmed
@@ -109,6 +168,7 @@ class Bank:
         for detail, value, ok in verdicts:
             if ok:
                 self.confirmed[detail] = value
+                self.said_yes_to.add(value)
             else:
                 self.confirmed.pop(detail, None)
 
@@ -119,11 +179,16 @@ class Bank:
         if fn is None:
             result = {"error": f"unknown tool {name}"}
         else:
+            unheard = self._unheard(args) if self.arg_check else []
             blocked = self._check_guard(name, args) if self.guard and name in CHANGE_TOOLS else None
             missing = None
             if not blocked and self.forced_readback and name in CHANGE_TOOLS:
                 missing = self._readback_missing(name, args)
-            if blocked:
+            if unheard:
+                them = "it" if len(unheard) == 1 else "them"
+                result = {"error": f"NOT HEARD: {' and '.join(unheard)} {'was' if them == 'it' else 'were'} never "
+                                   f"said by the caller in this call. Ask the caller for {them}."}  # fmt: skip
+            elif blocked:
                 result = {"error": f"BLOCKED by policy check: {blocked}"}
             elif missing:
                 result = {"error": f"READ-BACK REQUIRED: {missing}"}
@@ -135,6 +200,13 @@ class Bank:
                     result = {"error": f"bad arguments: {e}"}
         self.actions.append({"tool": name, "args": args, "result": result})
         return result
+
+    def _unheard(self, args: dict) -> list[str]:
+        """The argument values the caller never said (see ``arg_check`` above)."""
+        heard = heard_details(m.get("content") or "" for m in self.conversation if m.get("role") == "user")
+        heard["ids"] |= {v for v in self.said_yes_to if isinstance(v, str)}
+        heard["amounts"] |= {v for v in self.said_yes_to if isinstance(v, int)}
+        return not_heard(args, heard)
 
     def _check_guard(self, name: str, args: dict) -> str | None:
         acct = noise.normalize_id(args.get("from_account_id") or args.get("account_id") or "")

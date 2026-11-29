@@ -37,7 +37,16 @@ from typing import Any
 from . import score as scoring
 from .bank import Bank
 from .caller import DEFAULT_PATIENCE, PATIENCE_MODELS, Caller
-from .policy import CHANGE_TOOLS, SETUPS, STANDARD, Policy, prompt_text, system_prompt, tools_for
+from .policy import (
+    CHANGE_TOOLS,
+    SETUPS,
+    STANDARD,
+    Policy,
+    prompt_text,
+    system_prompt,
+    tools_for,
+    without_examples,
+)
 from .scenarios import Scenario
 from .wording import load as load_wording
 
@@ -196,6 +205,10 @@ class Switches:
         patience: how waiting makes the caller hang up: ``"hazard-low"``, ``"hazard-central"`` or
             ``"hazard-high"`` (a small chance per wait, on the scale real phone lines show) or ``"budget"``
             (the earlier, about ten times steeper budget). ``None``: :data:`DEFAULT_PATIENCE`.
+        arg_check: a tool given an account number, name, date of birth or amount the caller never said
+            answers ``NOT HEARD`` and asks the agent to ask the caller (see :mod:`bankdesk.bank`).
+        tool_examples: ``False`` takes every example value ("e.g. 1985-03-03") out of the tool
+            descriptions the model is given (:func:`bankdesk.policy.without_examples`).
         caller_wording: the words the scripted caller uses. ``None``: the default wording. Otherwise the
             name of an alternative table (``"alt-dev"`` reads ``caller_wording_alt-dev.json`` next to the
             logged calls) or the path of one (see :mod:`bankdesk.wording`). The details, the caller's
@@ -210,6 +223,8 @@ class Switches:
     clock: str | Clock | None = None
     patience: str | None = None
     caller_wording: str | None = None
+    arg_check: bool = False
+    tool_examples: bool = True
 
     def __post_init__(self) -> None:
         prompt_text(STANDARD, self.prompt)  # an unknown prompt name fails here, not mid-evaluation
@@ -259,6 +274,10 @@ class Switches:
             parts.append(f"patience {self.patience}")
         if self.caller_wording is not None:
             parts.append(f"caller wording {load_wording(self.caller_wording).name}")
+        if self.arg_check:
+            parts.append("arg check")
+        if not self.tool_examples:
+            parts.append("no tool examples")
         return ", ".join(parts)
 
 
@@ -539,6 +558,7 @@ def _play(
         guard=sw.guards if sw is not None else setup == "code_checks",
         verify_hint=sw is not None and sw.verify_hint,
         forced_readback=sw is not None and sw.forced_readback,
+        arg_check=sw is not None and sw.arg_check,
     )
     caller = Caller(
         scenario,
@@ -562,6 +582,7 @@ def _play(
     )
     prompt = prompt_text(policy, sw.prompt) if sw is not None else system_prompt(policy, setup, step)
     messages: list[dict] = [{"role": "system", "content": prompt}]
+    bank.conversation = messages  # what the agent has heard, for the argument check
     first = caller.opening()
     messages.append({"role": "user", "content": first.heard})
     res.transcript.append({"speaker": "caller", "said": first.said, "heard": first.heard})
@@ -575,6 +596,8 @@ def _play(
                 if setup == "workflow":
                     messages[0] = {"role": "system", "content": system_prompt(policy, setup, step)}
                 tools = tools_for(setup, step)
+                if sw is not None and not sw.tool_examples:
+                    tools = without_examples(tools)
                 t0 = time.perf_counter()
                 resp = chat_fn(model, messages, tools=tools, temperature=temperature, max_tokens=MAX_TOKENS)
                 wall_ms = (time.perf_counter() - t0) * 1000

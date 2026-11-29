@@ -1,0 +1,6 @@
+{
+ "name": "habits",
+ "about": "The default wording with the caller habits on, at the rates of the alternative tables: for training callers who volunteer details, correct themselves and ask why.",
+ "habits": {"volunteer": 0.3, "self_correct": 0.2, "ask_why": 0.3},
+ "phrasings": {}
+}

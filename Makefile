@@ -28,6 +28,7 @@ lint:
 
 data:
 	$(PY) -m bankdesk.make_data
+	$(PY) -m bankdesk.make_data --habits
 	$(PY) -m bankdesk.wording
 
 notebooks:
