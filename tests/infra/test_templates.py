@@ -67,7 +67,10 @@ def test_template_essentials():
     assert p["AdminToken"]["NoEcho"] and p["WorkerToken"]["NoEcho"]
     assert p["HubInstanceType"]["Default"] == "m7i.8xlarge"
     assert p["WorkerInstanceType"]["Default"] == "g7.4xlarge"
-    assert p["WorkerCount"]["MinValue"] == 0 and p["WorkerCount"]["MaxValue"] == 60
+    assert p["WorkerCount"]["MinValue"] == 0 and p["WorkerCount"]["MaxValue"] == 200
+    # The group's ceiling, the parameter's and the CLI's are one number (a larger WorkerCount would fail the update).
+    assert r["WorkerGroup"]["Properties"]["MaxSize"] == "200"
+    assert "MAX_WORKERS=200" in (REPO / "workshop").read_text()
     hub_ingress = r["HubSecurityGroup"]["Properties"]["SecurityGroupIngress"]
     assert [(i["FromPort"], "SourcePrefixListId" in i) for i in hub_ingress] == [(8000, True)]
     assert r["HubApiFromWorkers"]["Properties"]["FromPort"] == 8090

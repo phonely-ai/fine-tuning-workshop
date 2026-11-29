@@ -19,13 +19,27 @@ def cached_message(adapter: str) -> str:
     return CACHED_MESSAGE.format(adapter=adapter)
 
 
+def wait_words(seconds: float | None) -> str:
+    """A queue wait in plain words: "under a minute", "about 4 min", "about 1 h 10 min"; "" if unknown."""
+    if seconds is None:
+        return ""
+    if seconds < 60:
+        return "under a minute"
+    minutes = round(seconds / 60)
+    if minutes < 60:
+        return f"about {minutes} min"
+    return f"about {minutes // 60} h {minutes % 60} min" if minutes % 60 else f"about {minutes // 60} h"
+
+
 def _describe(job: dict[str, Any]) -> str:
     """One status line for a job."""
     status = job["status"]
     label = f"{job['owner']}/{job['name']}"
     shared = " (sharing an identical run that is already queued)" if job.get("shared_run") else ""
     if status == "queued":
-        return f"{label}: waiting for a GPU, position {job.get('position') or '?'} in the queue{shared}"
+        wait = wait_words(job.get("eta_s"))
+        return (f"{label}: waiting for a GPU, position {job.get('position') or '?'} in the queue"
+                f"{f', starts in {wait}' if wait else ''}{shared}")
     if status == "running":
         p = job.get("progress") or {}
         step, total, loss = p.get("step"), p.get("total_steps"), p.get("loss")

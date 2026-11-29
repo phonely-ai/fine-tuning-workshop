@@ -6,6 +6,7 @@ import asyncio
 import hmac
 import os
 import shutil
+import time
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Form, Request, UploadFile
@@ -108,7 +109,9 @@ async def post_design_space(request: Request, svc: Svc) -> dict[str, Any]:
         raise APIError(400, "invalid_request", "The request body must be JSON.") from None
     if not isinstance(body, dict):
         raise APIError(400, "invalid_request", "The request body must be a JSON object.")
-    return svc.leaderboard.set_design_space(body)
+    result = svc.leaderboard.set_design_space(body)
+    svc.room_cache.clear()  # the organisers' table shows at once (attendees' posts within ROOM_VIEW_CACHE_S)
+    return result
 
 
 def _set_admin_cookie(response: Response, request: Request, admin_token: str) -> None:
@@ -152,10 +155,21 @@ async def healthz() -> dict[str, bool]:
     return {"ok": True}
 
 
+ROOM_VIEW_CACHE_S = 2.0  # the page refreshes every 5 s; a render of a full room takes tens of ms
+
+
 @public.get("/leaderboard", response_class=HTMLResponse)
 async def leaderboard_page(svc: Svc, by: str = "design") -> HTMLResponse:
-    """The room view for the projector. ``?by=design|keep|labels|rules|size`` picks the grouping."""
+    """The room view for the projector. ``?by=design|keep|labels|rules|size`` picks the grouping.
+
+    Anyone with the hub URL may keep it open, so a rendered page is reused for ROOM_VIEW_CACHE_S: the cost
+    stays one render per grouping every two seconds however many people watch."""
     by = by if by in GROUP_KEYS else "design"
-    versus = svc.leaderboard.predicted_vs_actual(svc.predictions.answers(PREDICTED_PREFIXES))
-    return HTMLResponse(leaderboard_html(svc.leaderboard.summary(by), svc.predictions.all(), versus,
-                                         fixes=svc.leaderboard.fixes(), design_space=svc.leaderboard.design_space()))
+    now = time.monotonic()
+    cached = svc.room_cache.get(by)
+    if cached is None or now - cached[0] >= ROOM_VIEW_CACHE_S:
+        versus = svc.leaderboard.predicted_vs_actual(svc.predictions.answers(PREDICTED_PREFIXES))
+        html = leaderboard_html(svc.leaderboard.summary(by), svc.predictions.all(), versus,
+                                fixes=svc.leaderboard.fixes(), design_space=svc.leaderboard.design_space())
+        cached = svc.room_cache[by] = (time.monotonic(), html)
+    return HTMLResponse(cached[1])

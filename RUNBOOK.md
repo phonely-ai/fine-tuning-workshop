@@ -46,9 +46,9 @@ person types their own table number and first name, as printed on the table card
 
 **Limits.** At most `MAX_USERS` names can enrol (default 300; first logins beyond it see "The
 workshop is full", people already enrolled still get in, admins do not count). At most
-`HUB_ACTIVE_SERVER_LIMIT` JupyterLabs run at once (default 250; the next person sees "server
+`HUB_ACTIVE_SERVER_LIMIT` JupyterLabs run at once (default 300; the next person sees "server
 limit reached" and can retry). Both live in `/etc/workshop/hub.env` on the hub; change them there
-and run `sudo systemctl restart jupyterhub workshop-api`.
+and run `sudo systemctl restart jupyterhub workshop-api`. GPU workers: 0 to 200 (`./workshop scale`).
 
 **Admin dashboard.** Open it with `./workshop admin`: it forwards `http://127.0.0.1:8090` on your
 computer to the API on the hub through SSM. Open `http://127.0.0.1:8090/admin` and log in with
@@ -61,7 +61,7 @@ screenshots.
 |---|---|---|
 | Account and region | One region with G7 (or your GPU type) and Claude Haiku 5.5 on Bedrock, e.g. `us-west-2`. The region must be in the CloudFront prefix-list mapping in `infra/workshop.yaml`. | `preflight` |
 | Network | The default VPC is enough (public subnets, DNS hostnames on). Or set `VPC_ID`, `HUB_SUBNET_ID` (public) and `WORKER_SUBNET_IDS`. | `preflight` |
-| GPU quota | *Running On-Demand G and VT instances* (`L-DB2E81BA`) ≥ workers × vCPUs, e.g. 40 × g7.4xlarge × 16 = 640 vCPUs. | `preflight` |
+| GPU quota | *Running On-Demand G and VT instances* (`L-DB2E81BA`) ≥ workers × vCPUs, e.g. 40 × g7.4xlarge × 16 = 640 vCPUs; one GPU per person (150 workers) needs 150 × the type's vCPUs (`aws ec2 describe-instance-types --instance-types <type>`). | `preflight` |
 | Hub quota | *Running On-Demand Standard instances* (`L-1216C47A`) ≥ 32 vCPUs (m7i.8xlarge). | `preflight` |
 | GPU capacity | Optional: an On-Demand Capacity Reservation for the workers' type and AZ (`CAPACITY_RESERVATION_ID`). Without one, workers launch only if the AZs have free capacity. | `preflight` |
 | Bedrock | Model access to Claude Haiku 5.5 in the region, and enough tokens per minute for the room. | `preflight` makes one real call |
@@ -75,7 +75,7 @@ screenshots.
 | `./workshop preflight` | Read-only checks; exits 1 on any FAIL. |
 | `./workshop deploy [--wait-workers [N]]` | Creates or updates everything: bucket, a new release, the main stack. Prints the URLs. `--wait-workers` then waits until N workers (default `WORKER_COUNT`) are healthy. |
 | `./workshop status` | Stacks, URLs, worker instances, and the API's view (workers registered and healthy, queue, Claude). Exits 1 when fewer healthy workers are registered than `WORKER_COUNT`, and names the instances that have not registered. |
-| `./workshop scale N` | Sets the number of GPU workers (0-60) and writes `WORKER_COUNT=N` to `workshop.env`. |
+| `./workshop scale N` | Sets the number of GPU workers (0-200) and writes `WORKER_COUNT=N` to `workshop.env`. It changes the Auto Scaling group directly, within the ceiling the stack was deployed with: a stack deployed before the ceiling went from 60 to 200 needs one `./workshop deploy` before it can scale past 60. |
 | `./workshop smoke [--quick]` | On the hub: mints test user `99-smoke`, trains a tiny adapter, chats with base, the adapter and Claude, and checks that every model the notebooks run is published (`shared/live`, `shared/e10-r-s2`, `shared/e10-rh-s2`: FAIL until `prepare` has run). PASS/FAIL per step. `--quick` skips training. |
 | `./workshop upload-adapters DIR` | Checks the organisers' adapter archives in DIR against `src/workshop_hub/event_adapters.sha256` and uploads them to `s3://<bucket>/releases/adapters/`; a wrong sum is refused and nothing is uploaded. The archives never go into git. |
 | `./workshop prepare [--adapters SRC]` | Before doors: publishes the organisers' adapters from their archives (each sha256 checked), trains the live model and checks every model the notebooks run (see "The day before"). A rerun replaces the published adapters and reuses the trained live model. |
@@ -167,6 +167,22 @@ small `--users`; `--laptop` checks the runner itself with no service at all.
 Then `./workshop content`. The notebooks read `models.json` from the published content first, so a later fix of
 it reaches everyone at once.
 
+**Per-table runs.** When the notebooks train one run per table (fewer GPUs than tables), train every
+table's run before doors, after `prepare`: then each table gets its run at once from the training cache
+instead of queueing (38 tables of 7-minute runs on 12 GPUs take about 22 minutes, better spent before the
+session than in it):
+
+```bash
+./workshop shell
+sudo bash -c 'set -a; . /etc/workshop/hub.env; set +a; BANKDESK_DATA=/opt/workshop/content/current/data \
+  /opt/workshop/hub-venv/bin/python -m bankdesk.pretrain_tables --tables 1-40'
+```
+
+It builds each table's run exactly as a member's notebook does, trains the tables in parallel and ends
+with one `PASS table NN` line per table (that table's run comes back from the cache). Run it again after
+an interruption: it picks up what is trained or training. Do not republish `shared/live` afterwards (runs
+that continue it would train again).
+
 Print the hub URL and the login rule (table number and first name, e.g. `07-maria`) on a card
 for each table. Put the room view URL on the projector machine.
 
@@ -207,6 +223,13 @@ takes one run per person at a time; the notebooks wait for a person's other run,
 training (a rerun, or the next notebook), and never submit it twice. With fewer GPUs than people the runs queue
 and the notebooks still work; a run that is not ready when it is needed is played by the organisers' model of the
 same recipe, the cell says so, and nothing is posted to the room for it.
+The queue is fair: everyone's first run goes before anyone's second, and nobody holds more than one run at
+a time. A waiting run shows its place and about how long until it starts ("position 7 in the queue, starts in
+about 4 min"), and the notebook's queue line says how long a run started now would wait. With a full room on
+few GPUs the wait is the arithmetic: runs ahead ÷ GPUs × run length (150 first runs of 7 minutes on 12 GPUs:
+the last starts after about 80 minutes; on 40 GPUs after about 25). So with fewer GPUs than people, set
+`capacity: one per table` and train each table's runs before doors with
+`python -m bankdesk.pretrain_tables --tables 1-40`; the training cache then returns a table's run in seconds.
 
 **Calls per run.** The live comparisons run the first 30 calls of the locked ordinary set (or a lever's
 development set: the 50 development calls, the 30 misheard-number card calls), whatever `EVENT_CALLS` says:
@@ -243,12 +266,31 @@ Edit `workshop.env` and run `./workshop deploy`:
 | `WORKER_COUNT` | Same as `./workshop scale N`. |
 | `WORKER_INSTANCE_TYPE`, `WORKER_AMI_ID`, `WORKER_VOLUME_GB`, `VLLM_GPU_FRACTION` | New launch template. Workers already running keep the old one; to replace them, `scale 0`, wait until `status` lists no workers, then `scale N`. |
 | `WORKER_SUBNET_IDS`, `AZS`, `CAPACITY_RESERVATION_ID` | Where new workers launch. |
-| `HUB_INSTANCE_TYPE`, `HUB_VOLUME_GB` | CloudFormation stops and starts the hub (type), or replaces it (volume), which loses everything on it, including `prepare`'s results. Do it only before `prepare`. For more than about 100 people, m7i.16xlarge gives more headroom. |
+| `HUB_INSTANCE_TYPE`, `HUB_VOLUME_GB` | CloudFormation stops and starts the hub (type), or replaces it (volume), which loses everything on it, including `prepare`'s results. Do it only before `prepare`. See "Hub size" below. |
 | `EVENT_CALLS` | Calls per test set the API reports in `ws.status()` (50 on the hub). Notebooks 01 and 02 do not use it: they run a fixed 30 calls. |
+| `PRELOAD_ADAPTERS` | The shared adapters every attendee evaluates, kept loaded on every GPU (default `shared/live,shared/e10-r-s2,shared/e10-rh-s2`; names not published are ignored). Each worker loads them as soon as they are published by `prepare`. Each is about 120 MB: 150 workers fetch about 18 GB per adapter from the hub, in a few minutes. Other shared adapters spread to more GPUs by themselves when they get busy. To change the list, edit `/etc/workshop/hub.env` and restart the API, before `prepare`. |
 | `BEDROCK_MODEL_ID`, `BASE_MODEL`, `CLAUDE_THINKING` | Used by new workers and at the hub's first boot only. On a running hub, edit `/etc/workshop/hub.env` (`./workshop shell`) and run `sudo systemctl restart workshop-api jupyterhub`. |
 | `AWS_REGION`, `EVENT` | A separate deployment; the old one keeps running until you destroy it. |
 
 The hub keeps the release it booted with; `deploy` never reinstalls it. `update-hub` does.
+
+### Hub size
+
+Keep **m7i.8xlarge** (32 vCPU, 128 GB) for up to about 200 people; for 250 to 300, m7i.12xlarge (192 GB)
+for the memory. Measured on 29 November:
+
+- **Memory.** A person's JupyterLab takes about 90 MB and each open notebook's kernel about 170 MB with
+  the workshop loaded (the 3 GB limit is a ceiling, not a reservation): 0.3 to 0.6 GB a person, 45 to
+  90 GB for 150. The API stayed under 0.8 GB with 150 people and 150 workers.
+- **CPU.** A kernel running an evaluation uses about 1 ms of CPU per model turn, so 150 people evaluating
+  at once use 2 to 4 cores; JupyterLab and the proxy about 1 more. The API is one process: its event loop
+  uses one core whatever the instance size, plus up to about one more core of file threads while adapter
+  archives move. A bigger instance gives more memory, not a faster API.
+- **Disk.** Every finished run uploads its adapter archive (about 120 MB): about 37 GB over a session of
+  300 runs, up to 18 GB within a few minutes when 150 GPUs finish together. gp3's default is 125 MB/s.
+  Raise the hub volume to 500 MB/s and 6,000 IOPS before the event, live and without a restart (the
+  template's volume settings replace the hub):
+  `aws ec2 modify-volume --volume-id <hub root volume> --throughput 500 --iops 6000`.
 
 ## Base model
 
@@ -304,6 +346,8 @@ sudo bash -c 'set -a; . /etc/workshop/hub.env; set +a; /opt/workshop/hub-venv/bi
 | "Your server is starting" never finishes, or a spawn error | The API is down, or the hub is overloaded | `./workshop logs hub`. The spawn error names the cause ("The workshop service ... is not answering"). |
 | The hub URL returns 502 or 504 | JupyterHub is down | `./workshop logs hub`; `./workshop shell`, then `sudo systemctl restart jupyterhub`. |
 | Notebooks get 503 "no GPU is available right now" | No healthy worker | `./workshop status`; `./workshop scale N`. |
+| Everything slows down; the admin page's "Event-loop lag p95" tile is red (above 100 ms) | The API (one process, so one CPU core) is at its limit: requests wait their turn but nothing fails | Fewer evaluations at once helps (fewer people, or `concurrency=8`, the default, rather than 16). The API's log has one `"event": "requests"` line a minute with counts and latencies per kind of request. |
+| `./workshop scale 150` fails: "above max value 60" | The stack was deployed before the 200-worker ceiling | `./workshop deploy` once (keeps the hub), then scale. |
 | Claude calls fail with 429 | Bedrock throughput, or the API's concurrency limit | Lower load, or raise the Bedrock quota (AWS) or `CLAUDE_MAX_CONCURRENCY` in `/etc/workshop/hub.env`. |
 | The page loads but cells never run | The browser cannot open a WebSocket | Try another network or browser; some corporate proxies block WebSockets. |
 | `smoke` FAIL at `train` | A worker cannot train | `./workshop logs worker <id>`; the job's error is in the smoke output. |

@@ -71,7 +71,7 @@ from the hub URL).
 | Method, path | Body | Returns |
 |---|---|---|
 | `GET /v1/me` | | `{user, table, name}` |
-| `GET /v1/status` | | `{workers: [{id, gpu, healthy, state, loaded_adapters, inflight, max_jobs, running_jobs}], queue_length, running_jobs, base_model, event_calls, claude: {available, backend, cache_entries}}` (`event_calls`: calls per test set, as the organisers set it; the notebooks' live comparisons run a fixed 30) |
+| `GET /v1/status` | | `{workers: [{id, gpu, healthy, state, loaded_adapters, inflight, max_jobs, running_jobs}], queue_length, running_jobs, queue_wait_s, base_model, event_calls, claude: {available, backend, cache_entries}}` (`event_calls`: calls per test set, as the organisers set it; the notebooks' live comparisons run a fixed 30; `queue_wait_s`: about how many seconds a run this person queued now would wait for a GPU, null when no GPU is ready) |
 | `GET /v1/models` | | OpenAI list of the models this user may use |
 | `POST /v1/chat/completions` | OpenAI chat completion request (non-streaming; `stream: true` returns 400) | OpenAI chat completion response, plus header `x-workshop-latency-ms` and, for Claude, `x-workshop-cache: hit\|miss` |
 | `POST /v1/files` | multipart, field `file` (JSONL, at most 20 MB and 20,000 lines, each a JSON object; 200 MB per person in all) | `{id, filename, bytes, lines, created_at}` |
@@ -86,10 +86,11 @@ from the hub URL).
 | `POST /v1/predictions` | `{question, answer}`: question id `^[a-z0-9][a-z0-9-]{0,63}$`; answer a text of 1 to 64 characters or a finite number | `{user, question, answer, created_at, replaced}`. One answer per person per question; a later one replaces it |
 | `GET /v1/predictions` | query `question?` | with `question`: `{question, count, counts, numeric_count, mean, median, mine}`; without: `{data: [...]}`, one per question |
 
-Job object: `{id, name, owner, table, status, position, file_id, recipe, progress: {step,
+Job object: `{id, name, owner, table, status, position, eta_s, file_id, recipe, progress: {step,
 total_steps, loss, epoch}, worker, created_at, started_at, finished_at, adapter, error, log_tail,
 cached, shared_run, train_key}`. `status` is one of `queued, running, succeeded, failed, cancelled`.
-`position` is the place in the queue while queued. `adapter` is the model id once succeeded. `cached`
+`position` is the place in the queue while queued, and `eta_s` about how many seconds until the run
+starts (null when no GPU is ready). `adapter` is the model id once succeeded. `cached`
 is true when an identical run had already succeeded, so this one succeeded at once; `shared_run` is
 true when this run waits for an identical run already queued or running.
 
@@ -117,11 +118,18 @@ Enforced by the API: `lora_rank` 16 (4 to 64), `lora_alpha` 2 × rank, `learning
 
 ### Scheduling
 
-FIFO across users. At most **one queued-or-running job per user**: a second `POST` returns 409 with the
-existing job. A worker runs up to `max_jobs` jobs at once (its `MAX_CONCURRENT_JOBS`, default 1), one
+At most **one queued-or-running job per user**: a second `POST` returns 409 with the existing job.
+Fair order: everyone's first run before anyone's second, then FIFO. A job is ordered by how many of
+its owner's runs had already trained on a GPU when it was queued (cached and shared runs do not count),
+then by arrival; with few GPUs and a full room, someone going again waits behind people who have not
+trained yet. A worker runs up to `max_jobs` jobs at once (its `MAX_CONCURRENT_JOBS`, default 1), one
 per claim, and a claim looks only at jobs whose LoRA rank the worker supports. A claim lists the jobs
 the worker is still running; any other job the API thinks runs there was lost and is requeued. A
-running job whose worker stops heartbeating for 60 s goes back to the front of the queue once.
+running job whose worker stops heartbeating for 60 s goes back to the very front of the queue once.
+
+Wait estimates (`eta_s`, `queue_wait_s`): every training slot of a healthy worker frees up when its run
+ends (from the run's own speed so far), then takes the next queued run, which lasts a typical run (the
+median of the last 20 real runs once three have finished, else `TRAIN_ESTIMATE_S`, 180 s).
 
 ### Training cache
 
@@ -151,8 +159,16 @@ the same start, data and settings hit the cache and different starts never colli
   An adapter from the training cache is served under the name of the adapter whose archive it shares,
   so one loaded LoRA serves everyone who trained the same set. The API picks the worker that has the
   adapter loaded with the fewest requests in flight; if none has it, it tells the least-loaded healthy
-  worker to load it and waits up to 90 s. Caps: 16 in flight per user, 96 per worker. With no healthy
-  worker: 503 "no GPU is available right now".
+  worker to load it and waits up to 90 s. Caps: 16 in flight per user, 32 per worker
+  (`WORKER_INFLIGHT_CAP`: one event GPU serves the most turns per second at 16 to 32 at once). With no healthy
+  worker: 503 "no GPU is available right now". A request that has to wait keeps its place: each
+  finished request wakes the longest-waiting request its worker can serve (one, not all), and a
+  change to the pool (a worker joins, leaves, loads an adapter or becomes healthy) wakes every waiter.
+- Shared adapters (`shared/*`, which everyone evaluates) spread: when the least busy worker holding one
+  has 8 or more requests in flight and another worker has at least 4 fewer, that worker is asked to load
+  it too (at most 16 such loads of one adapter at a time; the request itself does not wait). The ones in
+  `PRELOAD_ADAPTERS` are loaded on every healthy worker as soon as they are published. A person's own
+  adapter stays on the worker that trained it until that worker is full.
 
 ### Workers (Bearer WORKER_TOKEN)
 
@@ -165,7 +181,7 @@ the same start, data and settings hit the cache and different starts never colli
 | `POST /worker/jobs/{id}/complete` | multipart: `worker_id`, `attempt`, `adapter` (tar.gz of the adapter directory), `metrics` (JSON string, optional) | `{ok}` |
 | `POST /worker/jobs/{id}/fail` | `{worker_id, attempt, error, log_tail}` | `{ok}` |
 | `GET /worker/files/{file_id}` | | the JSONL bytes |
-| `GET /worker/adapters/{adapter_id}` | | tar.gz bytes |
+| `GET /worker/adapters/{adapter_id}` | | tar.gz bytes (sent in 1 MB chunks, at most 96 archives at once; the others wait their turn) |
 
 `attempt` is the one the claim returned; a report from an attempt that is no longer current gets 409
 `stale_attempt`. A worker that misses heartbeats for 15 s is unhealthy (no routing); after 60 s it is
@@ -183,7 +199,7 @@ login form posts the token (form field `token`) to `POST /admin/login`.
 | `POST /admin/users` | `{username}` | `{user, table, token}` (the same token on repeat) |
 | `POST /admin/adapters` | multipart `adapter` tar.gz + `name` | `{id: "shared/<name>"}` |
 | `POST /admin/adapters/promote` | `{source, name}` | `{id: "shared/<name>", source}` (publishes a trained adapter as shared) |
-| `GET /admin/state` | | everything in `/v1/status` plus users, jobs by status, Claude usage, recent errors |
+| `GET /admin/state` | | everything in `/v1/status` plus users, jobs by status, Claude usage, recent errors, `loop` (how late the event loop wakes up: p50, p95, max) and `db` (SQLite statements: count, mean and max ms) |
 | `POST /admin/room/design-space` | `{designs: [...], references: [...]}` (`make_baselines --post-room` sends it) | `{ok, designs, references}`; the room view shows it |
 | `GET /admin` | `?token=`, the login cookie or the bearer header | HTML dashboard, refreshes every 5 s |
 
@@ -192,7 +208,7 @@ login form posts the token (form field `token`) to `POST /admin/login`.
 | Method, path | Returns |
 |---|---|
 | `GET /healthz` | `{ok: true}` |
-| `GET /leaderboard` | The room view: HTML for the projector (no login, refreshes every 5 s, sized for 1920×1080). |
+| `GET /leaderboard` | The room view: HTML for the projector (no login, refreshes every 5 s, sized for 1920×1080). A render is reused for 2 s, so its cost does not grow with the number of viewers. |
 
 The room view shows, from top to bottom:
 - **Fixes** (notebook 02): per failure type, how many fixes clearly fixed their own calls, the median
@@ -211,13 +227,19 @@ The fixes and design tables show requests carried out next to dollars.
 
 `API_HOST` (0.0.0.0), `API_PORT` (8090), `DATA_DIR` (`/var/lib/workshop`), `BASE_MODEL`,
 `WORKER_TOKEN`, `ADMIN_TOKEN`, `BEDROCK_MODEL_ID`, `AWS_REGION`, `CLAUDE_BACKEND`, `CLAUDE_THINKING`,
-`CLAUDE_MAX_CONCURRENCY`, `JOB_TIMEOUT_S`, `CACHE_TRAINING` (1), `VLLM_STOP_TOKEN_IDS` (default from
+`CLAUDE_MAX_CONCURRENCY`, `JOB_TIMEOUT_S`, `TRAIN_ESTIMATE_S` (180: the run length wait estimates assume
+until three runs have finished), `PRELOAD_ADAPTERS` (`shared/live,shared/e10-r-s2,shared/e10-rh-s2`, published ones only; comma-separated shared adapters kept
+loaded on every healthy worker, asked at its heartbeats once published, never unloaded to make room; `none`
+turns it off), `CACHE_TRAINING` (1), `VLLM_STOP_TOKEN_IDS` (default from
 `BASE_MODEL`'s tokenizer), `VLLM_MODEL_MS_BASE` and `VLLM_MODEL_MS_ADAPTER` (`a,b,c`: model time in ms =
 a + b × prompt tokens + c × completion tokens; defaults per model in `config.py`), `EVENT_CALLS`
 (calls per test set reported in `/v1/status`: 12 by default, 50 as the hub install writes it),
 `PREDICTION_QUESTIONS` (optional: when set, only these question ids are accepted). One process
-(uvicorn, asyncio); SQLite in WAL mode under `DATA_DIR`; files under `DATA_DIR/files`, adapters under
-`DATA_DIR/adapters`.
+(uvicorn with uvloop and httptools, asyncio; requests to the workers' vLLM through aiohttp); SQLite in
+WAL mode under `DATA_DIR`, checkpointed every 10 s in a thread rather than by the API's own writes;
+files under `DATA_DIR/files`, adapters under `DATA_DIR/adapters`. Routine requests (chat, heartbeats,
+claims, progress, job polls, status) are logged at DEBUG unless they fail or take over 10 s, and
+summarised once a minute in one INFO line (`"event": "requests"`: count, p50, p95, max, errors per kind).
 
 ## SDK (`import workshop as ws`)
 

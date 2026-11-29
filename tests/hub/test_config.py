@@ -44,7 +44,7 @@ def test_systemd_spawner_config(monkeypatch, tmp_path):
     assert all(isinstance(v, str) for v in props.values())
     assert c.Authenticator.admin_users == {"00-host", "00-organiser"}
     assert c.Spawner.cmd == ["/opt/workshop/user-venv/bin/jupyterhub-singleuser"]
-    assert c.JupyterHub.active_server_limit == 250 and c.WorkshopAuthenticator.max_users == 300
+    assert c.JupyterHub.active_server_limit == 300 and c.WorkshopAuthenticator.max_users == 300
 
 
 def test_limits_from_env(monkeypatch, tmp_path):

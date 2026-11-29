@@ -84,8 +84,10 @@ Parameters:
     Type: Number
     Default: 2
     MinValue: 0
-    MaxValue: 60
-    Description: Number of GPU workers. Change it any time with `./workshop scale N`.
+    MaxValue: 200
+    Description: >-
+      Number of GPU workers (0 to 200; the API was load-tested with 150 fake workers). Change it any
+      time with `./workshop scale N`.
   WorkerInstanceType:
     Type: String
     Default: g7.4xlarge
@@ -595,7 +597,7 @@ Resources:
         IgnoreUnmodifiedGroupSizeProperties: true
     Properties:
       MinSize: '0'
-      MaxSize: '60'
+      MaxSize: '200'  # the same ceiling as WorkerCount's MaxValue and ./workshop scale
       DesiredCapacity: !Ref WorkerCount
       VPCZoneIdentifier: !Ref WorkerSubnetIds
       LaunchTemplate:

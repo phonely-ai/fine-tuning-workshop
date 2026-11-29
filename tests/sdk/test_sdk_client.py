@@ -230,3 +230,14 @@ def test_train_can_continue_from_an_adapter_with_init_adapter(sdk: Any, live_api
     assert job.wait(progress=False, poll_s=1) == "07-maria/fix"
     worker.join(timeout=10)
     assert {a["id"]: a["parent"] for a in sdk.adapters()}["07-maria/fix"] == "shared/live"
+
+
+def test_a_queued_run_says_its_place_and_wait() -> None:
+    from workshop.jobs import _describe, wait_words
+
+    assert [wait_words(s) for s in (None, 20, 61, 240, 3600, 4500)] == [
+        "", "under a minute", "about 1 min", "about 4 min", "about 1 h", "about 1 h 15 min"]
+    job = {"status": "queued", "owner": "07-maria", "name": "fix", "position": 7, "eta_s": 250}
+    assert _describe(job) == "07-maria/fix: waiting for a GPU, position 7 in the queue, starts in about 4 min"
+    job["eta_s"] = None  # no GPU ready: no estimate
+    assert _describe(job) == "07-maria/fix: waiting for a GPU, position 7 in the queue"

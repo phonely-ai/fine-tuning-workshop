@@ -7,10 +7,12 @@ import contextlib
 import hmac
 import json
 import logging
+import random
 import time
 from collections.abc import AsyncIterator
 from typing import Any
 
+import anyio.to_thread
 from fastapi import FastAPI
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -22,17 +24,79 @@ from .services import Services
 
 PREFIX = "/services/workshop"
 log = logging.getLogger("workshop_api")
+SLOW_MS = 10_000  # a routine request slower than this is logged at INFO anyway
+
+
+def request_kind(method: str, path: str) -> str | None:
+    """The routine, frequent requests (a room runs thousands a minute): logged at DEBUG when they succeed
+    quickly, and counted in the per-minute summary instead. None for every other request."""
+    if path == "/v1/chat/completions":
+        return "chat"
+    if path in ("/worker/heartbeat", "/worker/jobs/claim", "/healthz", "/v1/status"):
+        return path.rsplit("/", 1)[-1]
+    if path.startswith("/worker/jobs/") and path.endswith("/progress"):
+        return "progress"
+    if method == "GET" and path.startswith("/v1/training/jobs/"):
+        return "job_poll"
+    return None
+
+
+class RequestStats:
+    """Per-minute counts and latency percentiles of the routine requests, logged as one INFO line
+    (journald drops lines beyond 10,000 per 30 s per service, which one line per chat would exceed)."""
+
+    def __init__(self, window_s: float = 60.0, keep: int = 20_000) -> None:
+        self.window_s = window_s
+        self.keep = keep
+        self.started = time.monotonic()
+        self.ms: dict[str, list[float]] = {}
+        self.count: dict[str, int] = {}
+        self.errors: dict[str, int] = {}
+        self.max_ms: dict[str, float] = {}  # exact, whatever the sample keeps
+
+    def add(self, kind: str, status: int, ms: float) -> None:
+        n = self.count.get(kind, 0) + 1
+        self.count[kind] = n
+        if ms > self.max_ms.get(kind, -1.0):
+            self.max_ms[kind] = ms
+        if status >= 400:
+            self.errors[kind] = self.errors.get(kind, 0) + 1
+        samples = self.ms.setdefault(kind, [])
+        if len(samples) < self.keep:
+            samples.append(ms)
+        else:  # a fair sample of the window once it is long (reservoir sampling)
+            j = random.randrange(n)
+            if j < self.keep:
+                samples[j] = ms
+
+    def flush_if_due(self) -> None:
+        elapsed = time.monotonic() - self.started
+        if elapsed < self.window_s:
+            return
+        summary: dict[str, Any] = {}
+        for kind, n in sorted(self.count.items()):
+            v = sorted(self.ms.get(kind) or [0.0])
+            summary[kind] = {"n": n, "per_s": round(n / elapsed, 1), "p50_ms": round(v[len(v) // 2], 1),
+                             "p95_ms": round(v[min(len(v) - 1, int(0.95 * len(v)))], 1),
+                             "max_ms": round(self.max_ms.get(kind, v[-1]), 1),
+                             "errors": self.errors.get(kind, 0)}
+        if summary:
+            log.info(json.dumps({"event": "requests", "window_s": round(elapsed), **summary}))
+        self.started = time.monotonic()
+        self.ms, self.count, self.errors, self.max_ms = {}, {}, {}, {}
 
 
 class PrefixAndLogMiddleware:
     """Serve every route both at `/` and under `/services/workshop/`, and log one JSON line per request.
 
     JupyterHub proxies the API under /services/workshop/, so that prefix is stripped before routing.
-    Worker heartbeats are logged at DEBUG to keep the log readable.
+    Routine requests (chat, heartbeats, claims, progress, job polls, status) are logged at DEBUG unless
+    they fail or are slow, and summarised once a minute at INFO (`RequestStats`).
     """
 
-    def __init__(self, app: Any) -> None:
+    def __init__(self, app: Any, stats: RequestStats | None = None) -> None:
         self.app = app
+        self.stats = stats or RequestStats()
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope["type"] != "http":
@@ -57,7 +121,13 @@ class PrefixAndLogMiddleware:
         try:
             await self.app(scope, receive, send_wrapper)
         finally:
-            level = logging.DEBUG if scope["path"] in ("/worker/heartbeat", "/healthz") else logging.INFO
+            ms = (time.perf_counter() - started) * 1000
+            kind = request_kind(scope["method"], scope["path"])
+            level = logging.INFO
+            if kind is not None:
+                self.stats.add(kind, status["code"], ms)
+                if status["code"] < 400 and ms < SLOW_MS:
+                    level = logging.DEBUG
             if log.isEnabledFor(level):
                 state = scope.get("state") or {}
                 log.log(
@@ -68,7 +138,7 @@ class PrefixAndLogMiddleware:
                             "method": scope["method"],
                             "path": scope["path"],
                             "status": status["code"],
-                            "ms": round((time.perf_counter() - started) * 1000, 1),
+                            "ms": round(ms, 1),
                             "user": state.get("user") if isinstance(state, dict) else None,
                         }
                     ),
@@ -162,39 +232,71 @@ async def _send_json(send: Any, status: int, body: dict[str, Any]) -> None:
     await send({"type": "http.response.body", "body": data})
 
 
-async def _housekeeping(svc: Services) -> None:
-    """Every few seconds: drop dead workers, requeue their jobs, fail jobs past the time limit."""
+FILE_THREADS = 64  # anyio threads for file reads and writes (Starlette uses them for uploads and downloads);
+# more made the API grow to several GB (each thread's malloc arena), hence also MALLOC_ARENA_MAX in hub.env
+CHECKPOINT_EVERY_S = 10.0  # the database's WAL is copied back in a thread this often (Database.checkpoint)
+
+
+async def _housekeeping(svc: Services, request_stats: RequestStats | None = None) -> None:
+    """Every few seconds: drop dead workers, requeue their jobs, fail jobs past the time limit, and wake the
+    waiting requests if the set of healthy workers changed; once a minute, log the routine requests' summary."""
+    healthy_before: frozenset[str] = frozenset()
     while True:
         await asyncio.sleep(svc.settings.reaper_interval_s)
         try:
-            for worker in svc.workers.remove_dead():
+            removed = svc.workers.remove_dead()
+            for worker in removed:
                 log.warning(json.dumps({"event": "worker_removed", "worker": worker.id}))
                 svc.recent_errors.add("workers", f"worker {worker.id} stopped heartbeating and was removed")
                 svc.jobs.on_worker_removed(worker)
             svc.jobs.sweep()
-            await svc.workers.notify()
+            healthy = frozenset(w.id for w in svc.workers.healthy())
+            if removed or healthy != healthy_before:  # e.g. a worker went silent: its waiters look elsewhere
+                await svc.workers.notify()
+            healthy_before = healthy
+            if request_stats is not None:
+                request_stats.flush_if_due()
         except Exception as exc:  # housekeeping must never die
             log.exception("housekeeping failed")
             svc.recent_errors.add("housekeeping", f"{type(exc).__name__}: {exc}")
 
 
+async def _checkpoints(svc: Services) -> None:
+    """Every CHECKPOINT_EVERY_S, copy the database's WAL back in a thread (one at a time), apart from
+    housekeeping, so that a slow disk never holds up finding dead workers or timed-out runs."""
+    while True:
+        await asyncio.sleep(CHECKPOINT_EVERY_S)
+        try:
+            await asyncio.to_thread(svc.db.checkpoint)
+        except Exception as exc:  # noqa: BLE001 - the next one tries again
+            svc.recent_errors.add("database", f"checkpoint failed: {type(exc).__name__}: {exc}")
+
+
 def create_app(settings: Settings) -> FastAPI:
     """Build the API for the given settings."""
+    request_stats = RequestStats()
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # Starlette reads and writes upload and download files in anyio's threads, 40 at a time by default:
+        # with a hundred adapter archives (about 120 MB each) moving at once, a 1 MB training file waited
+        # tens of seconds for a thread.
+        anyio.to_thread.current_default_thread_limiter().total_tokens = FILE_THREADS
         svc = Services.build(settings)
         app.state.services = svc
         app.state.recent_errors = svc.recent_errors
-        task = asyncio.create_task(_housekeeping(svc))
+        tasks = [asyncio.create_task(_housekeeping(svc, request_stats)), asyncio.create_task(_checkpoints(svc)),
+                 asyncio.create_task(svc.loop_lag.run())]
         log.info(json.dumps({"event": "started", "data_dir": str(settings.data_dir),
                              "claude_backend": settings.claude_backend, "base_model": settings.base_model}))
         try:
             yield
         finally:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+            for task in tasks:
+                task.cancel()
+            for task in tasks:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
             await svc.close()
 
     app = FastAPI(title="Workshop API", lifespan=lifespan, docs_url="/docs", redoc_url=None)
@@ -204,5 +306,5 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(routes_admin.admin)
     app.include_router(routes_admin.public)
     app.add_middleware(BodyLimitMiddleware, settings=settings)
-    app.add_middleware(PrefixAndLogMiddleware)  # added last, so it runs first (strips the prefix)
+    app.add_middleware(PrefixAndLogMiddleware, stats=request_stats)  # added last, so it runs first (strips the prefix)
     return app

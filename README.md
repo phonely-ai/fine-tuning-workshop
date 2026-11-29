@@ -11,7 +11,7 @@ that ties them together, and the workshop notebooks.
   on a tablemate, and someone who only wants to watch can run every cell without coding.
 - **A GPU whenever they need one, without managing one.** Notebooks never touch a GPU directly.
   Training runs go into a queue and run on whichever GPU is free, and every person's fine-tuned
-  model is served right away from a shared pool of one to sixty GPUs.
+  model is served right away from a shared pool of one to two hundred GPUs.
 - **An audit, then a fix.** Each person audits a win of a small fine-tuned model over Claude Haiku 5.5:
   how calls are scored, how speed is judged, how mistakes are counted, and a caller nobody trained on.
   Then they fix the break the audit finds in three places (a check in code, the tool descriptions, the

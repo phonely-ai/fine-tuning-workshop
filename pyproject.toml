@@ -22,6 +22,12 @@ api = [
     "pydantic==2.14.4",
     "python-multipart==0.0.34",
     "boto3>=1.40",
+    # The router's client to the GPU workers' vLLM (httpx's connection pool cost most of the API's CPU under load).
+    "aiohttp==3.14.5",
+    # uvicorn uses these when they are installed: a faster event loop and HTTP parser (about 20% less CPU
+    # per chat request; the API is one process, so its one core is the room's limit).
+    "uvloop==0.23.0",
+    "httptools==0.9.0",
 ]
 # JupyterHub and its plugins (hub machine).
 hub = [

@@ -67,6 +67,16 @@ def default_model_ms(base_model: str) -> tuple[Coefficients, Coefficients]:
     return MODEL_MS.get(name, MODEL_MS["qwen3-4b-instruct-2507"])
 
 
+def _env_list(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    """Comma-separated values; "none" or empty turns the setting off."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    if raw.strip().lower() in ("", "none"):
+        return ()
+    return tuple(v.strip() for v in raw.split(",") if v.strip())
+
+
 def _env_int(name: str, default: int) -> int:
     raw = os.environ.get(name, "").strip()
     return int(raw) if raw else default
@@ -100,6 +110,8 @@ class Settings:
 
     # Training jobs.
     job_timeout_s: float = 900.0
+    # Wait estimates assume a run takes this long until a few runs have finished (then their median).
+    train_estimate_s: float = 180.0
     # Identical training requests (same base model, settings and data) train once and are shared.
     cache_training: bool = True
 
@@ -116,11 +128,16 @@ class Settings:
 
     # Chat routing.
     user_inflight_cap: int = 16
-    worker_inflight_cap: int = 96
+    # Requests one worker's vLLM holds at once; the rest wait here, in arrival order. One event GPU peaks at
+    # about 25 model turns a second with 16 or 32 in flight and slows to about 21 at 64 (E14, 2026-11-29).
+    worker_inflight_cap: int = 32
     capacity_wait_s: float = 30.0
     adapter_load_wait_s: float = 90.0
     vllm_timeout_s: float = 300.0
     max_loaded_adapters: int = 48  # above this, least-recently-used adapters are unloaded
+    # Shared adapters every attendee evaluates: kept loaded on every healthy worker (asked at its heartbeats
+    # once the adapter exists), so the room's first calls to them do not all land on one GPU.
+    preload_adapters: tuple[str, ...] = ("shared/live", "shared/e10-r-s2", "shared/e10-rh-s2")  # only published ones
 
     # Chat to base and adapters: output length (tokens) by default and at most.
     chat_default_max_tokens: int = 512
@@ -176,6 +193,7 @@ class Settings:
             claude_sampling=os.environ.get("CLAUDE_SAMPLING", d.claude_sampling).lower(),
             claude_mock_latency_s=_env_float("CLAUDE_MOCK_LATENCY_S", d.claude_mock_latency_s),
             job_timeout_s=_env_float("JOB_TIMEOUT_S", d.job_timeout_s),
+            train_estimate_s=_env_float("TRAIN_ESTIMATE_S", d.train_estimate_s),
             cache_training=os.environ.get("CACHE_TRAINING", "1").strip().lower() not in ("0", "false", "no", "off"),
             prediction_questions=tuple(
                 q.strip() for q in os.environ.get("PREDICTION_QUESTIONS", "").split(",") if q.strip()
@@ -185,7 +203,9 @@ class Settings:
             reaper_interval_s=_env_float("REAPER_INTERVAL_S", d.reaper_interval_s),
             adapter_load_wait_s=_env_float("ADAPTER_LOAD_WAIT_S", d.adapter_load_wait_s),
             capacity_wait_s=_env_float("CAPACITY_WAIT_S", d.capacity_wait_s),
+            worker_inflight_cap=_env_int("WORKER_INFLIGHT_CAP", d.worker_inflight_cap),
             leaderboard_metric=os.environ.get("LEADERBOARD_METRIC", d.leaderboard_metric),
+            preload_adapters=_env_list("PRELOAD_ADAPTERS", d.preload_adapters),
             max_users=_env_int("MAX_USERS", d.max_users),
             event_calls=_env_int("EVENT_CALLS", d.event_calls),
             vllm_stop_token_ids=_env_token_ids(

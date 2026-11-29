@@ -142,11 +142,14 @@ def test_deploy_scale_status_destroy(cli):
     assert main["HubReleaseKey"] == first_hub_release
     assert main["WorkerReleaseKey"] != first_hub_release
 
+    r = cli("scale", "150")  # one GPU per person at the top of the range
+    assert r.returncode == 0, r.all
+    assert (cli.state / "desired").read_text() == "150"
     r = cli("scale", "7")
     assert r.returncode == 0, r.all
     assert (cli.state / "desired").read_text() == "7"
     assert "WORKER_COUNT=7" in cli.env_file.read_text()
-    assert cli("scale", "61").returncode != 0
+    assert cli("scale", "201").returncode != 0
 
     r = cli("status")
     assert r.returncode == 0, r.all

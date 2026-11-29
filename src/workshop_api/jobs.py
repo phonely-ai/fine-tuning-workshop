@@ -1,10 +1,15 @@
-"""Training jobs: the FIFO queue, claims, progress, completion, cancel, timeouts and requeues.
+"""Training jobs: the queue, claims, progress, completion, cancel, timeouts and requeues.
 
 Rules (SPEC.md, "Scheduling"):
-- FIFO across users; at most one queued-or-running job per user.
+- At most one queued-or-running job per user.
+- Fair order: everyone's first run before anyone's second, then FIFO. A run is ordered by how many of
+  its owner's runs had already trained on a GPU when it was queued (`prior_runs`), then by arrival
+  (`queue_seq`). With few GPUs and a full room, someone going again waits behind people who have not
+  trained yet, instead of taking a GPU from them.
 - A worker runs up to its max_jobs runs at once (MAX_CONCURRENT_JOBS, default 1), one per claim.
 - A running job whose worker disappears goes back to the front of the queue, once.
 - A running job older than JOB_TIMEOUT_S is failed and its worker told to cancel it.
+- While queued, a job carries `eta_s`: about how many seconds until it starts (see `estimated_starts`).
 
 Training cache (CACHE_TRAINING=1, the default). Every run has a key: sha256 of the base model, the
 normalized recipe and the training file's content hash. A run that continues from an adapter
@@ -24,8 +29,10 @@ different starts never collide. Many people submit byte-identical data with iden
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import os
+import statistics
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -43,6 +50,9 @@ ACTIVE = ("queued", "running", "following")
 LOG_TAIL_LINES = 50
 EMPTY_PROGRESS = {"step": 0, "total_steps": None, "loss": None, "epoch": None}
 SHARED_NOTE = "trained once for everyone who chose the same data and settings"
+FRONT = -1  # prior_runs of a run put back at the front of the queue (its GPU stopped responding)
+QUEUE_ORDER = "prior_runs, queue_seq"  # the order runs are claimed in
+ETA_CACHE_S = 1.0  # wait estimates are recomputed at most once a second (everyone polls their job)
 
 
 def training_key(base_model: str, recipe: dict[str, Any], data_sha256: str) -> str:
@@ -60,11 +70,23 @@ def _parent(recipe_json: str) -> str | None:
     return recipe.get(INIT_ADAPTER) if isinstance(recipe, dict) else None
 
 
+def _parse_iso(iso: str) -> datetime:
+    return datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+
+
 def _seconds_since(iso: str | None) -> float:
     if not iso:
         return 0.0
-    started = datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
-    return (datetime.now(UTC) - started).total_seconds()
+    return (datetime.now(UTC) - _parse_iso(iso)).total_seconds()
+
+
+def _seconds_between(start: str | None, end: str | None) -> float | None:
+    if not start or not end:
+        return None
+    try:
+        return (_parse_iso(end) - _parse_iso(start)).total_seconds()
+    except ValueError:
+        return None
 
 
 class JobService:
@@ -75,6 +97,8 @@ class JobService:
         self.settings = settings
         self.workers = workers
         self.started = time.monotonic()
+        self._starts: tuple[float, list[float] | None] = (0.0, None)  # (computed at, estimated_starts)
+        self._schedule: tuple[list[float], float] = ([], 0.0)  # (slots' free times as a heap, typical run)
 
     # ----- reading -------------------------------------------------------------------------
 
@@ -82,16 +106,104 @@ class JobService:
         return self.db.one("SELECT * FROM jobs WHERE id = ?", (job_id,))
 
     def position(self, row: dict[str, Any]) -> int | None:
-        """1-based place in the queue while queued, else None."""
+        """1-based place in the queue while queued (the order workers claim in), else None."""
         if row["status"] != "queued":
             return None
+        prior = int(row.get("prior_runs") or 0)
         ahead = self.db.scalar(
-            "SELECT COUNT(*) FROM jobs WHERE status = 'queued' AND queue_seq < ?", (row["queue_seq"],)
+            "SELECT COUNT(*) FROM jobs WHERE status = 'queued' AND (prior_runs < ? OR (prior_runs = ? AND queue_seq < ?))",
+            (prior, prior, row["queue_seq"]),
         )
         return int(ahead or 0) + 1
 
-    def public(self, row: dict[str, Any]) -> dict[str, Any]:
-        """The job object of SPEC.md.
+    def prior_runs(self, owner: str) -> int:
+        """How many of this person's runs a GPU has taken (a run put back in the queue counts; cached and shared
+        runs, which never reach a GPU, do not)."""
+        return int(self.db.scalar(
+            "SELECT COUNT(*) FROM jobs WHERE owner = ? AND attempt > 0 AND cached = 0 AND follows IS NULL",
+            (owner,)) or 0)
+
+    def position_if_queued_now(self, owner: str) -> int:
+        """The place a new run of this person's would take in the queue right now."""
+        prior = self.prior_runs(owner)
+        ahead = self.db.scalar("SELECT COUNT(*) FROM jobs WHERE status = 'queued' AND prior_runs <= ?", (prior,))
+        return int(ahead or 0) + 1
+
+    def typical_run_s(self) -> float:
+        """How long a run takes from claim to done: the median of the last 20 real runs once there are
+        three, else TRAIN_ESTIMATE_S."""
+        rows = self.db.all(
+            "SELECT started_at, finished_at FROM jobs WHERE status = 'succeeded' AND cached = 0 AND follows IS NULL"
+            " AND started_at IS NOT NULL ORDER BY finished_at DESC LIMIT 20"
+        )
+        spans = [_seconds_between(r["started_at"], r["finished_at"]) for r in rows]
+        spans = [s for s in spans if s is not None and s > 0]
+        return statistics.median(spans) if len(spans) >= 3 else self.settings.train_estimate_s
+
+    def estimated_starts(self) -> list[float] | None:
+        """Seconds until each queued run starts, in queue order (index 0 = position 1), followed by when
+        the next slot frees up after them (a run queued now at the end); None when no GPU is healthy.
+
+        Each training slot of a healthy worker frees up when its run ends (from the run's own speed so
+        far), then takes the next run in the queue, which lasts a typical run. Recomputed once a second.
+        """
+        computed_at, cached = self._starts
+        if time.monotonic() - computed_at < ETA_CACHE_S:
+            return cached
+        healthy = self.workers.healthy()
+        slots = sum(max(1, w.max_jobs) for w in healthy)
+        starts: list[float] | None = None
+        if slots:
+            typical = self.typical_run_s()
+            ids = {w.id for w in healthy}  # a run on a worker that stopped answering frees no slot here
+            free_at = sorted(self._remaining_s(r, typical) for r in self.db.all(
+                "SELECT started_at, progress, worker FROM jobs WHERE status = 'running'") if r["worker"] in ids)
+            free_at = (free_at + [0.0] * slots)[:slots]
+            heapq.heapify(free_at)
+            self._schedule = (free_at, typical)
+            starts = []
+            queued = int(self.db.scalar("SELECT COUNT(*) FROM jobs WHERE status = 'queued'") or 0)
+            self._extend(starts, queued + 1)
+        self._starts = (time.monotonic(), starts)
+        return starts
+
+    def _extend(self, starts: list[float], length: int) -> None:
+        """Continue the schedule: each next run takes the earliest free slot and holds it for a typical run."""
+        free_at, typical = self._schedule
+        while len(starts) < length:
+            start = heapq.heappop(free_at)
+            starts.append(start)
+            heapq.heappush(free_at, start + typical)
+
+    def eta_s(self, position: int | None) -> int | None:
+        """About how many seconds until the run at this queue position starts (None: unknown). A position past
+        the schedule computed a moment ago (many runs queued within the second) extends it."""
+        if position is None:
+            return None
+        starts = self.estimated_starts()
+        if not starts:
+            return None
+        if position > len(starts):
+            self._extend(starts, position)
+        return round(starts[position - 1])
+
+    @staticmethod
+    def _remaining_s(row: dict[str, Any], typical: float) -> float:
+        """How long a running run still needs: from its speed so far once it reports steps, else a
+        typical run minus the time it has had (at least a tenth of a typical run)."""
+        elapsed = _seconds_since(row["started_at"])
+        try:
+            progress = json.loads(row["progress"] or "{}")
+        except ValueError:
+            progress = {}
+        step, total = progress.get("step") or 0, progress.get("total_steps") or 0
+        if isinstance(step, int | float) and isinstance(total, int | float) and 0 < step <= total:
+            return elapsed * (total - step) / step + 0.1 * typical
+        return max(typical - elapsed, 0.1 * typical)
+
+    def public(self, row: dict[str, Any], positions: dict[str, int] | None = None) -> dict[str, Any]:
+        """The job object of SPEC.md. `positions` (job id -> place in the queue) saves one query per job when
+        listing many (the admin page lists every active job every 5 s).
 
         A run that waits for an identical earlier run shows that run's status, queue position,
         progress and worker, with its own id, name, owner, log and (later) adapter.
@@ -103,13 +215,15 @@ class JobService:
                 live, status = leader, leader["status"]
             else:
                 status = "queued"  # settled at the next housekeeping pass
+        position = positions.get(live["id"]) if positions is not None else self.position(live)
         return {
             "id": row["id"],
             "name": row["name"],
             "owner": row["owner"],
             "table": row["table_no"],
             "status": status,
-            "position": self.position(live),
+            "position": position,
+            "eta_s": self.eta_s(position),  # while queued: about how long until it starts (None: unknown)
             "file_id": row["file_id"],
             "recipe": json.loads(row["recipe"]),
             "progress": json.loads(live["progress"]),
@@ -144,9 +258,16 @@ class JobService:
         out.update({r["status"]: r["n"] for r in rows})
         return out
 
+    def active_public(self) -> list[dict[str, Any]]:
+        """Every queued and running job, positions counted in one pass over the queue."""
+        rows = self.active_rows()
+        queued = [r for r in rows if r["status"] == "queued"]  # active_rows lists them in claim order
+        positions = {r["id"]: i for i, r in enumerate(queued, start=1)}
+        return [self.public(r, positions) for r in rows]
+
     def active_rows(self) -> list[dict[str, Any]]:
         return self.db.all(
-            "SELECT * FROM jobs WHERE status IN ('queued','running') ORDER BY status DESC, queue_seq, started_at"
+            f"SELECT * FROM jobs WHERE status IN ('queued','running') ORDER BY status DESC, {QUEUE_ORDER}, started_at"
         )
 
     # ----- users ---------------------------------------------------------------------------
@@ -253,6 +374,7 @@ class JobService:
             self._insert_job(fields)
         else:
             fields["queue_seq"] = float(self.db.scalar("SELECT COALESCE(MAX(queue_seq), 0) FROM jobs") or 0) + 1
+            fields["prior_runs"] = self.prior_runs(user.username)
             self._insert_job(fields)
         return self.public(self.get_row(job_id))  # type: ignore[arg-type]
 
@@ -311,10 +433,11 @@ class JobService:
         )
         return adapter_id
 
-    def _after_leader_finished(self, leader_id: str, queue_seq: float | None = None) -> None:
+    def _after_leader_finished(self, leader_id: str, queue_seq: float | None = None,
+                               prior_runs: int | None = None) -> None:
         """Settle the runs waiting for `leader_id` once it has finished (succeeded, failed or cancelled).
 
-        `queue_seq` is the finished run's place in the queue if it was still queued.
+        `queue_seq` and `prior_runs` are the finished run's place in the queue if it was still queued.
         """
         leader = self.get_row(leader_id)
         followers = self.db.all(
@@ -323,7 +446,7 @@ class JobService:
         if leader is None or not followers:
             return
         if leader["status"] == "cancelled":
-            self._promote(followers, queue_seq)
+            self._promote(followers, queue_seq, prior_runs)
             return
         source = self.db.one("SELECT * FROM adapters WHERE id = ?", (leader["adapter"],)) if leader["adapter"] else None
         for row in followers:
@@ -337,16 +460,16 @@ class JobService:
                 error = leader["error"] or "The identical run this one was sharing did not finish."
                 self._finish(row, "failed", error=error, line=f"failed: {error}")
 
-    def _promote(self, followers: list[dict[str, Any]], seq: float | None) -> None:
+    def _promote(self, followers: list[dict[str, Any]], seq: float | None, prior: int | None = None) -> None:
         """The followed run was cancelled by its owner: the oldest follower takes over and trains for real.
 
-        It keeps the cancelled run's place (`seq`) if that was still queued, else goes to the front.
+        It keeps the cancelled run's place (`seq`, `prior`) if that was still queued, else goes to the front.
         """
         heir, rest = followers[0], followers[1:]
-        if seq is None:
-            seq = float(self.db.scalar("SELECT COALESCE(MIN(queue_seq), 1) FROM jobs WHERE status='queued'") or 1) - 1
-        self.db.run("UPDATE jobs SET status='queued', queue_seq=?, follows=NULL, updated_at=? WHERE id=?",
-                    (seq, time.time(), heir["id"]))
+        if seq is None or prior is None:
+            seq, prior = self._front_seq(), FRONT
+        self.db.run("UPDATE jobs SET status='queued', queue_seq=?, prior_runs=?, follows=NULL, updated_at=? WHERE id=?",
+                    (seq, prior, time.time(), heir["id"]))
         self._append_log(heir["id"], [("the identical run this one was sharing was cancelled by its owner; "
                                       "this run now trains on its own")])
         for row in rest:
@@ -381,7 +504,7 @@ class JobService:
         # above its limit) never hide runnable ones behind them.
         rows = self.db.all(
             "SELECT * FROM jobs WHERE status = 'queued' AND CAST(json_extract(recipe, '$.lora_rank') AS INTEGER) <= ?"
-            " ORDER BY queue_seq LIMIT 50",
+            f" ORDER BY {QUEUE_ORDER} LIMIT 50",
             (int(worker.max_lora_rank),),
         )
         for row in rows:
@@ -493,13 +616,16 @@ class JobService:
                 line=f"failed: {reason} (second time)",
             )
             return
-        front = float(self.db.scalar("SELECT COALESCE(MIN(queue_seq), 1) FROM jobs WHERE status='queued'") or 1) - 1
         self.db.run(
-            """UPDATE jobs SET status='queued', queue_seq=?, worker=NULL, started_at=NULL, requeues=requeues+1,
-                   progress=?, updated_at=? WHERE id=?""",
-            (front, dumps(EMPTY_PROGRESS), time.time(), row["id"]),
+            """UPDATE jobs SET status='queued', queue_seq=?, prior_runs=?, worker=NULL, started_at=NULL,
+                   requeues=requeues+1, progress=?, updated_at=? WHERE id=?""",
+            (self._front_seq(), FRONT, dumps(EMPTY_PROGRESS), time.time(), row["id"]),
         )
         self._append_log(row["id"], [f"{reason}; back at the front of the queue"])
+
+    def _front_seq(self) -> float:
+        """A queue_seq before every queued run's (with prior_runs FRONT, the very front of the queue)."""
+        return float(self.db.scalar("SELECT COALESCE(MIN(queue_seq), 1) FROM jobs WHERE status='queued'")) - 1
 
     def sweep(self) -> None:
         """Requeue jobs whose worker vanished and fail jobs that ran past the time limit."""
@@ -539,7 +665,9 @@ class JobService:
         self._append_log(row["id"], [line])
         if row["status"] in ("queued", "running"):
             # Runs waiting for this one (training cache) finish with it, or take over if it was cancelled.
-            self._after_leader_finished(row["id"], row["queue_seq"] if row["status"] == "queued" else None)
+            queued = row["status"] == "queued"
+            self._after_leader_finished(row["id"], row["queue_seq"] if queued else None,
+                                        row.get("prior_runs") if queued else None)
 
     def _append_log(self, job_id: str, lines: list[str]) -> None:
         row = self.db.one("SELECT log_tail FROM jobs WHERE id = ?", (job_id,))
