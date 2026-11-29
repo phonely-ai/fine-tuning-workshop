@@ -14,7 +14,9 @@ an amount (it may lose its last digit; spoken as "750 dollars"). Default kinds k
 so the default wording and its noise do not change. An alternative phrasing is split into parts at its
 slots: a slot keeps the part it has in the default (an account number stays an ``id`` part, a spelled
 number stays ``c``), and its plain words become ``w`` parts: plain words whose yes, no and correction
-words are never dropped, in any form (:data:`bankdesk.noise.SPARED_WORDS`), as the default's own are.
+words are never dropped, in any form (:data:`bankdesk.noise.SPARED_WORDS`), as the default's own are. In
+every wording, the words of a slot value inside plain words (where the money goes, what happened to the
+card) are never dropped either.
 
 Alternative table format (JSON)::
 
@@ -248,10 +250,39 @@ def _segment(ptype: str, slots: dict) -> tuple:
     return ("amt", slots["amount"])
 
 
+def _fill(template: str, slots: dict) -> tuple[str, list[tuple[int, int]]]:
+    """A template with its slots filled in, and where each slot's value sits in the text."""
+    out, spans, pos = "", [], 0
+    for m in _SLOT.finditer(template):
+        out += template[pos : m.start()]
+        value = str(slots[m.group(1)])
+        spans.append((len(out), len(out) + len(value)))
+        out += value
+        pos = m.end()
+    return out + template[pos:], spans
+
+
+def _plain(ptype: str, text: str, spans: list[tuple[int, int]]) -> tuple:
+    """A part of plain words. The words of slot values in it ("my savings account", "stolen") are listed
+    by position, and the recognizer never drops them: dropping a word may lose a filler, never a detail."""
+    keep, start = [], 0
+    for i, word in enumerate(text.split(" ")):
+        end = start + len(word)
+        if any(a < end and start < b for a, b in spans):
+            keep.append(i)
+        start = end + 1
+    return (ptype, text, tuple(keep)) if keep else (ptype, text)
+
+
 def _default_parts(kind: str, slots: dict) -> list[tuple]:
     out = []
     for ptype, text in DEFAULT[kind].parts:
-        out.append((ptype, text.format(**slots)) if ptype in (T, C) else _segment(ptype, slots))
+        if ptype == T:
+            out.append(_plain(T, *_fill(text, slots)))
+        elif ptype == C:
+            out.append((C, text.format(**slots)))
+        else:
+            out.append(_segment(ptype, slots))
     return out
 
 
@@ -260,23 +291,31 @@ def _phrasing_parts(kind: str, text: str, slots: dict) -> list[tuple]:
     types = {name: W if ptype == T else ptype for name, ptype in _slot_parts(kind).items()}
     plain = W if _literal_type(kind) == T else C
     out: list[tuple] = []
-    buf, pos = "", 0
+    buf, spans, pos = "", [], 0
 
     def flush() -> None:
-        nonlocal buf
-        if buf.strip():
-            out.append((plain, buf.strip()))
-        buf = ""
+        nonlocal buf, spans
+        words = buf.strip()
+        if words:
+            shift = len(buf) - len(buf.lstrip())
+            out.append(
+                _plain(plain, words, [(a - shift, b - shift) for a, b in spans])
+                if plain == W
+                else (plain, words)
+            )
+        buf, spans = "", []
 
     for m in _SLOT.finditer(text):
         buf += text[pos : m.start()]
         pos = m.end()
-        ptype = types[m.group(1)]
+        ptype, value = types[m.group(1)], str(slots[m.group(1)])
         if ptype in (W, C) and ptype == plain:
-            buf += str(slots[m.group(1)])
+            if ptype == W:
+                spans.append((len(buf), len(buf) + len(value)))
+            buf += value
             continue
         flush()
-        out.append((ptype, str(slots[m.group(1)])) if ptype in (W, C) else _segment(ptype, slots))
+        out.append((ptype, value) if ptype in (W, C) else _segment(ptype, slots))
     buf += text[pos:]
     flush()
     return out

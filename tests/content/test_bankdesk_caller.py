@@ -400,6 +400,25 @@ def test_someone_elses_account_number_is_never_taken_for_the_callers_own():
     )
 
 
+def test_a_number_said_to_be_someone_elses_never_draws_the_callers_own():
+    """The owner the agent names decides: "the recipient's debit account" is not the caller's, so a number
+    that matches nothing is just not recognised (the caller never spells its own account for it)."""
+    assert caller().respond("Can you confirm the recipient's debit account is Z Z 1 2 3 4?", 0).said == (
+        "Sorry, I don't recognise that number."
+    )
+    assert caller().respond("Can you confirm your debit account is Z Z 1 2 3 4?", 0).said == (
+        "No, it's N as in November, N as in November, 3 6 6 2."
+    )  # called the caller's own account: corrected, as a caller would
+
+
+def test_an_offer_of_another_service_is_declined_even_with_a_question_about_it():
+    """Mentioning the caller's own request in a refusal does not make the offered service its own."""
+    c = caller()
+    said = c.respond("I can't transfer money by phone. Would you like a branch appointment instead? Which day "
+                     "works for you?", 0).said  # fmt: skip
+    assert said == "No thanks, that's all." and c.ended
+
+
 def test_an_offer_of_something_not_asked_for_is_declined():
     over_limit = card(amount=7200)
     c = caller(over_limit)

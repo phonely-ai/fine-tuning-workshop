@@ -163,15 +163,20 @@ def hear_amount(amount: int, level: float, seed: int, k: int) -> int:
     return amount
 
 
-def hear_text(text: str, level: float, seed: int, k: int, spare: bool = False) -> str:
+def hear_text(
+    text: str, level: float, seed: int, k: int, spare: bool = False, keep: tuple[int, ...] = ()
+) -> str:
     """Drop some filler words from plain text. ``spare=True`` (the words of a wording other than the
-    default) also keeps every word in :data:`SPARED_WORDS`; the random draws are the same either way."""
+    default) also keeps every word in :data:`SPARED_WORDS`, and ``keep`` lists words (by position) never to
+    drop, such as the words of a detail; the random draws are the same either way."""
     _, _, p_word = levels(level)
     if p_word <= 0:
         return text
     r = rng_for(seed, "words", k)
     words = text.split(" ")
     spared = _spared(words) if spare else [False] * len(words)
+    for i in keep:
+        spared[i] = True
     kept = [w for w, s in zip(words, spared, strict=True) if _KEEP.search(w) or r.random() >= p_word or s]
     return " ".join(kept) if kept else text
 

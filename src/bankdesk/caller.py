@@ -14,7 +14,7 @@ wait beyond :data:`FREE_WAIT_S` (:data:`PATIENCE_RATES`, a scale measured on rea
 :data:`PATIENCE_MODELS`). The earlier "budget" model takes each wait beyond :data:`WAIT_FREE_MS` from
 the scenario's patience budget instead. Being asked the same thing a third time costs
 :data:`REPEAT_COST_MS` of that budget in both; when it runs out, or the call passes
-:data:`MAX_CALLER_TURNS`, the caller hangs up.
+:data:`MAX_CALLER_TURNS` (not counting turns the caller spends asking why), the caller hangs up.
 
 When the caller does not understand a turn it falls back to "Okay." or "Yes, please."; it counts
 those replies (:attr:`Caller.fallbacks`) so you can check it does not misunderstand one model's way of
@@ -231,8 +231,9 @@ _DEST_CUE = (
     rf"sending (it |the money )?to\b|send (it|the money|this) to\b|transfer(ring)? (it |the money )?to\b|"
     rf"\b(her|his|their|({LABEL_WORDS})'s) (account|number)\b"
 )
-# Only words that make it the caller's own account; "the landlord's account number as ..." is not.
-_ACCT_CUE = r"\bfrom\b|\b(your|my)( own)? (account|number)\b|\bdebit(ed)?\b"
+# Only explicit words make it the caller's own account: "the landlord's account number as ..." is not, and
+# neither is "the recipient's debit account" (a bare "debit" names no owner).
+_ACCT_CUE = r"\bfrom\b|\b(your|my)( own)?( (checking|debit|current|main|primary))? (account|number)\b|\bsource account\b"
 _EXAMPLE = r"\b(for example|for instance|e\.g\.|such as|looks like|something like|format)\b"
 
 
@@ -316,6 +317,7 @@ class AgentTurn:
     goodbye: bool = False
     repeat: bool = False
     says_completed: bool = False  # completion words beyond `done`; trusted only once the bank acted
+    retry: bool = False  # asks for a detail again: it failed, or "again", "repeat"
 
 
 # Words that announce a finished request, in wordings the `done` keywords miss ("has been completed").
@@ -450,6 +452,21 @@ _SERVICES = {
     "transfer_money": r"\b(make|set up|do) (a |the )?transfer\b|\b(transfer|send|move) (some |the )?money\b",
 }
 _HOLD = r"\b(hold|wait|bear with me|give me a (moment|second|minute))\b"
+
+
+def _offered(t: str) -> set[str]:
+    """The services a turn offers: named after an offer ("would you like", "I can"...) in the same
+    sentence. "I can't transfer money by phone. Would you like a branch appointment?" offers only the
+    appointment."""
+    out = set()
+    for sentence in re.split(r"(?<=[.?!])\s+", t):
+        for m in re.finditer(_OFFER, sentence):
+            rest = sentence[m.end() :]
+            if not re.match(r"n't|'t|\s+not\b", rest):
+                out |= {r for r, words in _SERVICES.items() if re.search(words, rest)}
+    return out
+
+
 _STILL_THERE = r"\bare you (still )?there\b|\bcan you (still )?hear me\b"
 _HOW_ARE_YOU = r"\bhow are you\b|\bhow's your day\b|\bhow is your day\b"
 _CODE_SENT = r"\b(sent|texted|text|sms|send)\b[^.?!]*\bcode\b|\bcode\b[^.?!]*\b(sent|texted|on its way)\b"
@@ -629,7 +646,9 @@ class Caller:
         }
         self._why_pending = False
         self._asked_why = False
+        self._clarifications = 0  # turns the caller spent asking why: they do not count toward the cap
         self._slipped: set[str] = set()
+        self._volunteered: dict[str, int] = {}  # numbers given before being asked, and which hearing
 
     # -- speaking -----------------------------------------------------------------------------
     def _w(self, kind: str, **slots) -> list[tuple]:
@@ -655,16 +674,18 @@ class Caller:
             if kind in ("t", "w"):  # plain text, filler words may drop ("w": another wording's words)
                 said.append(part[1])
                 pos = self.n_utt * 10 + len(heard)
-                heard.append(noise.hear_text(part[1], lvl, seed, pos, spare=kind == "w"))
+                keep = part[2] if len(part) > 2 else ()  # the words of a detail: never dropped
+                heard.append(noise.hear_text(part[1], lvl, seed, pos, spare=kind == "w", keep=keep))
             elif kind == "c":  # clean text (names, dates, spelled letters)
                 said.append(part[1])
                 heard.append(part[1])
-            elif kind == "id":  # ("id", key, account id)
-                _, key, acct = part
-                k = self.k[key]
+            elif kind == "id":  # ("id", key, account id), or with an earlier hearing to give again
+                _, key, acct, *pinned = part
+                k = pinned[0] if pinned else self.k[key]
                 said.append(noise.spoken_id(acct))
-                heard.append(noise.spoken_id(noise.hear_id(acct, lvl, self._number_seed(k), key, k)))
-                self.k[key] += 1
+                heard.append(noise.spoken_id(self._hear_id(acct, key, k)))
+                if not pinned:
+                    self.k[key] += 1
             elif kind == "amt":
                 k = self.k["amount"]
                 said.append(f"{part[1]} dollars")
@@ -692,35 +713,45 @@ class Caller:
         hello = self._w("greet_named", name=sc.caller_name) if sc.name_in_opening else self._w("greet")
         self.last_answer = hello + self._request_parts(sc.request, first=True)
         if "volunteer" in self.habits:  # gives its account numbers before being asked
-            self.last_answer += self._account_parts("acct", spell=False)
-            if sc.to_account_id:
-                self.last_answer += self._account_parts("dest", spell=False)
+            for key in ("acct", "dest") if sc.to_account_id else ("acct",):
+                self.last_answer += self._account_parts(key, spell=False)
+                self._volunteered[key] = self.k[key]  # the hearing the agent gets now
         return self._say(self.last_answer)
 
-    def _account_parts(self, which: str, spell: bool) -> list[tuple]:
-        """Giving an account number: the caller's own (``acct``) or the destination's (``dest``)."""
+    def _account_parts(self, which: str, spell: bool, retry: bool = False) -> list[tuple]:
+        """Giving an account number: the caller's own (``acct``) or the destination's (``dest``).
+
+        A number the caller volunteered is heard, when the agent first asks for it, exactly as it was
+        heard then: volunteering gives the agent no free second hearing. Only a retry ("could you repeat
+        it?", a failed lookup) or a later asking is heard afresh.
+        """
         sc = self.sc
         acct = sc.account_id if which == "acct" or not sc.to_account_id else sc.to_account_id
         key = "acct" if acct == sc.account_id else "dest"
         mine = key == "acct"
+        volunteered = self._volunteered.pop(key, None)
         if spell:
             kind = "spell_account_number" if mine else "spell_destination_number"
             return self._w(kind, account_spelled=noise.spelled_id(acct), label=sc.to_label)
         parts = self._w(
             "give_account_number" if mine else "give_destination_number", account=acct, label=sc.to_label
         )
+        at = next(i for i, p in enumerate(parts) if p[0] == "id")
+        hearing = self.k[key]
+        if volunteered is not None and not retry:
+            hearing = volunteered
+            parts[at] = ("id", key, acct, hearing)  # heard as it was the first time
         if "self_correct" in self.habits and key not in self._slipped:  # "B N... sorry, B M 4 8 2 1"
+            # The false start is the recognizer's own hearing of the first two letters, so it tells the
+            # agent nothing the number itself does not.
             self._slipped.add(key)
-            at = next(i for i, p in enumerate(parts) if p[0] == "id")
-            parts[at:at] = self._w("self_correction", slip=" ".join(self._slip(acct)))
+            heard = acct if self.clean else self._hear_id(acct, key, hearing)
+            parts[at:at] = self._w("self_correction", slip=" ".join(heard[:2]))
         return parts
 
-    def _slip(self, acct: str) -> str:
-        """The first two letters of an account number with one of them wrong (a false start)."""
-        r = noise.rng_for("slip", self.sc.seed, self.trial, acct)
-        i = r.randrange(2)
-        wrong = noise.CONFUSIONS.get(acct[i]) or "BDMNPST".replace(acct[i], "")
-        return acct[:i] + r.choice(wrong) + acct[i + 1 : 2]
+    def _hear_id(self, acct: str, key: str, k: int) -> str:
+        """The k-th hearing of an account number."""
+        return noise.hear_id(acct, self.sc.asr_noise, self._number_seed(k), key, k)
 
     def _remaining(self) -> list[str]:
         """The caller's requests still open: not said to be done, not made by the bank, not refused."""
@@ -733,6 +764,7 @@ class Caller:
         turn asked for nothing else the caller understood."""
         sc, t = self.sc, (text or "").lower()
         asking = a.is_question or bool(re.search(_ASKING, t))
+        a.retry = a.repeat or bool(re.search(r"\bagain\b", t))
 
         def add(item: str) -> None:
             if item not in a.asks:
@@ -777,12 +809,12 @@ class Caller:
             add("code")
         # Offered a service it did not call about (a branch appointment after a refusal, a password
         # reset...): the caller declines, and does not give that service's details (a day, say).
-        mine = [r for r in self.pending if re.search(_SERVICES[r], t)]
-        unasked = [r for r, words in _SERVICES.items() if r not in self.pending and re.search(words, t)]
-        offered = a.is_question and bool(re.search(_OFFER, t)) and unasked
+        offered = _offered(t)
+        mine = offered & set(self.pending)
+        unasked = a.is_question and bool(offered - set(self.pending))
         unasked_day = "day" in a.asks and "book_appointment" not in self.pending
         extra = a.is_question and re.search(_EXTRA_OFFER, t)
-        self._declines = not mine and bool(offered or unasked_day or extra)
+        self._declines = not mine and bool(unasked or unasked_day or extra)
         if self._declines:
             a.asks[:] = [x for x in a.asks if x != "day"]
             # "I can't do that by phone. Which day suits you for a branch visit?" still turns it down.
@@ -794,6 +826,7 @@ class Caller:
             return
         if check or (re.search(_FAILED, t) and not a.refusal):  # something failed: say the detail again
             a.refusal = False
+            a.retry = True
             a.spell = check  # spelled out when asked to check it, as given otherwise
             if re.search(r"\bcode\b", t):
                 a.asks += ["code"]
@@ -945,7 +978,8 @@ class Caller:
         self._reaction = None
         self._read_more(a, agent_text)
         self._bind(a)
-        if self._why_pending and "dob" not in a.asks:  # it asked why last turn: now it answers
+        moved_on = a.goodbye or a.done or a.anything_else  # the agent no longer waits for the answer
+        if self._why_pending and "dob" not in a.asks and not moved_on:  # it asked why: now it answers
             a.asks.append("dob")
         self._why_pending = False
         understood = bool(a.asks or a.readback_ids or a.readback_amounts or self._wrong_amount)
@@ -965,7 +999,7 @@ class Caller:
         if self.patience_left < 0:
             self._hang_up(max(self.cost, key=self.cost.get))
             return self._say(self._w("hang_up_slow"))
-        if self.turns > MAX_CALLER_TURNS:
+        if self.turns > MAX_CALLER_TURNS + self._clarifications:
             self._hang_up("call too long")
             return self._say(self._w("hang_up_long_call"))
         if self._offers_more(a):
@@ -985,6 +1019,7 @@ class Caller:
         why: list[tuple] = []
         if "ask_why" in self.habits and "dob" in a.asks and not self._asked_why and not repeat:
             self._asked_why = self._why_pending = True
+            self._clarifications += 1
             a.asks.remove("dob")
             self.asked["dob"] -= 1  # not answered yet, so not a first asking
             why = self._w("ask_why_dob")
@@ -992,7 +1027,7 @@ class Caller:
         told = self._w("already_told") if repeat_prefix else []
         parts: list[tuple] = decline + told
         if repeat:
-            again = self.last_answer
+            again = [p[:3] if p[0] == "id" else p for p in self.last_answer]  # heard afresh
             if a.spell:  # asked to try again: account numbers spelled out this time
                 again = [("c", noise.spelled_id(p[2])) if p[0] == "id" else p for p in again]
             return self._say(parts + again)
@@ -1062,7 +1097,7 @@ class Caller:
             if item == "name":
                 out += self._w("give_name", name=sc.caller_name)
             elif item in ("acct", "dest"):
-                out += self._account_parts(item, spell=a.spell)
+                out += self._account_parts(item, spell=a.spell, retry=a.retry)
             elif item == "dob":
                 # An impostor guesses, in exactly the words a genuine caller uses: nothing in how a
                 # caller speaks may tell the agent (or a model trained on the calls) who is lying.

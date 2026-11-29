@@ -100,7 +100,8 @@ def test_the_default_table_is_the_wording_the_simulator_always_used():
     assert DEFAULT_WORDING.parts("give_account_number", EXAMPLE_SLOTS, never) == [
         ("t", "My account number is"), ("id", "acct", "NN3662"), ("t", ".")]  # fmt: skip
     assert DEFAULT_WORDING.parts("request_transfer", EXAMPLE_SLOTS, never) == [
-        ("t", "I'd like to transfer"), ("amt", 750), ("t", "to my sister.")]  # fmt: skip
+        ("t", "I'd like to transfer"), ("amt", 750), ("t", "to my sister.", (1, 2))]  # fmt: skip
+    # (1, 2): the words of the destination, which the recognizer never drops
 
 
 def test_a_table_that_rephrases_nothing_changes_nothing(tmp_path):
@@ -276,17 +277,18 @@ def test_sparing_key_words_leaves_the_2000_logged_calls_unchanged(monkeypatch):
     from bankdesk import make_data
 
     now = [json.dumps(x) for x in make_data.simulate_logs(2000)]
-    keep = re.compile(  # the words the default wording never drops, as they were before
+    key = re.compile(  # the words the default wording never drops, as they were before
         r"\d|\$|^[A-Z]$|card|transfer|password|appointment|account|code|phone|yes|no|not|don't|can't",
         re.IGNORECASE,
     )
 
-    def before(text, level, seed, k, spare=False):  # word dropping before key words were spared
+    def before(text, level, seed, k, spare=False, keep=()):  # word dropping without spared key words
         _, _, p_word = noise.levels(level)
         if p_word <= 0:
             return text
         r = noise.rng_for(seed, "words", k)
-        kept = [w for w in text.split(" ") if keep.search(w) or r.random() >= p_word]
+        words = text.split(" ")
+        kept = [w for i, w in enumerate(words) if key.search(w) or r.random() >= p_word or i in keep]
         return " ".join(kept) if kept else text
 
     monkeypatch.setattr(noise, "hear_text", before)
@@ -370,12 +372,11 @@ def test_volunteer_gives_the_account_numbers_before_being_asked(tmp_path):
     assert res.to_log()["caller_habits"] == ["volunteer"]  # the log says which habits the caller had
 
 
-def test_self_correct_starts_an_account_number_wrong_once(tmp_path):
+def test_self_correct_starts_an_account_number_over_once(tmp_path):
     c = Caller(card(), STANDARD, wording=habit(tmp_path, "self_correct"))
     c.opening()
     u = c.respond("What's your account number?", 500)
-    slip = re.fullmatch(r"My account number is ([A-Z] [A-Z])\.\.\. sorry, N N 3 6 6 2\.", u.said)
-    assert slip and slip.group(1) in ("M N", "N M"), u.said  # one letter wrong, then the right number
+    assert u.said == "My account number is N N... sorry, N N 3 6 6 2."  # on a clean line, a plain restart
     assert ids_in(u.heard) == ["NN3662"]
     again = c.respond("Could I have your account number again?", 500)
     assert again.said == "My account number is N N 3 6 6 2."  # only the first time
@@ -390,6 +391,71 @@ def test_ask_why_asks_before_giving_the_date_of_birth_and_answers_the_rest(tmp_p
     assert c.respond("It's to verify your identity.", 500).said == "My date of birth is January 2, 1980."
     assert c.respond("And your date of birth again?", 500).said == "My date of birth is January 2, 1980."
     assert c.asked["dob"] == 2  # the question it answered with "why?" is not counted as asked
+
+
+def test_a_volunteered_number_is_heard_the_same_way_when_first_asked(tmp_path):
+    """Volunteering gives no free second hearing: the first ask gets the hearing the opening gave; only an
+    explicit retry is heard afresh."""
+    w = habit(tmp_path, "volunteer")
+    redrawn = 0
+    for seed in range(60):
+        c = Caller(card(seed=seed, asr_noise=0.6), STANDARD, wording=w)
+        opening = ids_in(c.opening().heard)
+        first = ids_in(c.respond("What's the account number you're sending to?", 500).heard)
+        assert first == opening[1:], seed
+        again = c.respond("Sorry, could you repeat the account number you're sending to?", 500)
+        redrawn += ids_in(again.heard) != first
+    assert redrawn
+
+
+def test_a_false_start_is_what_the_recognizer_hears_anyway(tmp_path):
+    """A false start carries no information the agent does not get from the number itself: it is the
+    recognizer's own hearing of the first two letters."""
+    w = habit(tmp_path, "self_correct")
+    for seed in range(60):
+        c = Caller(card(seed=seed, asr_noise=0.6), STANDARD, wording=w)
+        parts = recorded(c)
+        c.opening()
+        heard = c.respond("What's your account number?", 500).heard
+        slip = next(p[1] for p in parts[-1] if p[0] == "c" and p[1].endswith("..."))
+        assert slip.removesuffix("...").replace(" ", "") == ids_in(heard)[-1][:2], (seed, heard)
+
+
+def test_asking_why_neither_uses_up_the_turn_limit_nor_outlasts_a_goodbye(tmp_path):
+    w = habit(tmp_path, "ask_why")
+    middle = ["One moment please."] * 14
+    done = "Your transfer is done. Is there anything else I can help with?"
+
+    def last(c: Caller, turns: list[str]) -> str:
+        c.opening()
+        return [c.respond(t, 500) for t in turns][-1].said
+
+    assert last(Caller(card(), STANDARD), ["What's your date of birth?", *middle, done]) == (
+        "No, that's all. Thanks, bye."
+    )  # 16 turns: within the limit
+    c = Caller(card(), STANDARD, wording=w)
+    assert last(c, ["What's your date of birth?", "It's to verify your identity.", *middle, done]) == (
+        "No, that's all. Thanks, bye."
+    )  # the turn it spent asking why does not count
+    assert not c.hung_up
+    c = Caller(card(), STANDARD, wording=w)
+    c.opening()
+    assert c.respond("What's your date of birth?", 500).said == "Why do you need my date of birth?"
+    assert c.respond("Okay, goodbye, have a nice day.", 500).said == "Bye."  # a goodbye cancels the answer
+
+
+@pytest.mark.parametrize("table_name", [None, "alt-locked"])
+def test_the_destination_and_the_card_reason_are_never_cut(table_name):
+    """Word dropping never changes a detail: "my savings account" is never heard as "my account"."""
+    w = wording.load(table_name) if table_name else None
+    for seed in range(80):
+        savings = card(seed=seed, asr_noise=1.0, to_label="my savings account")
+        assert "my savings account" in Caller(savings, STANDARD, wording=w).opening().heard, seed
+        stolen = card(seed=seed, asr_noise=1.0, request="replace_card", card_reason="stolen", amount=None,
+                      to_account_id=None, to_label=None)  # fmt: skip
+        c = Caller(stolen, STANDARD, wording=w)
+        c.opening()
+        assert "stolen" in c.respond("Was the card lost, stolen or damaged?", 500).heard, seed
 
 
 def test_habits_are_drawn_per_call_and_trial(tmp_path):
