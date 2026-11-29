@@ -1,0 +1,1052 @@
+{
+ "what": "The stored results behind the levers notebook 01 and 02 pull (simulation on the synthetic bank line).",
+ "made_by": "python -m bankdesk.make_cached",
+ "date": "2026-11-29",
+ "source": [
+  {
+   "file": "a3-e7-s0/exp/e7_calls.jsonl and a3-e7-s1/exp/e7_calls.jsonl",
+   "simulator code": "90fa140",
+   "run": "2026-11-28",
+   "experiment": "E7 seeds 0 and 1 (the fixed board): 4Bs fine-tuned on 1,500 turns, three trials each"
+  },
+  {
+   "file": "a3-e7-s0/exp/e0_calls.jsonl",
+   "simulator code": "5fa230c",
+   "run": "2026-11-29",
+   "experiment": "E0 again: the no-training levers on the fixed board, development sets (50 ordinary calls, 30 look-alike transfers, 30 misheard-number card calls); three trials for guards and the prompt line, one for the rest"
+  },
+  {
+   "file": "e1_haiku/dev_calls.jsonl",
+   "simulator code": "f9a6b16 (before later caller fixes, so development numbers)",
+   "run": "2026-11-28",
+   "experiment": "Claude Haiku 5.5 (its best prompt, thinking on, through the Claude CLI) with four prompts on the development sets, one trial each"
+  },
+  {
+   "file": "obvious_20261128/results.json",
+   "simulator code": "28 November, before the fixed board (commit not recorded)",
+   "run": "2026-11-28",
+   "experiment": "fixes continued from the live model on 100 examples: corrections only (the logged calls of a failure, corrected) against whole calls plus ordinary calls; one run per condition"
+  },
+  {
+   "file": "e12_validity/guard_calls.jsonl",
+   "run": "2026-11-29",
+   "simulator code": "not recorded (the final run's adapters; the refusal text set by the run script)",
+   "experiment": "E12, the refusal message: the four adapters of the final run on 60 fresh large transfers (callers who have their phone), the second-check refusal as it is and with one more sentence; scripted caller, guards on, one trial"
+  },
+  {
+   "file": "a3-e11-s0/exp/e11_calls.jsonl, a3-e11-s1/exp/e11_calls.jsonl and a3-e11-s2/exp/e11_calls.jsonl",
+   "simulator code": "not recorded (the stack of the final run)",
+   "run": "2026-11-29",
+   "experiment": "E11, the levers at hands-on size: fresh LoRAs on 300 or 500 copied or relabelled logged turns (drawn as the attendees' run 1 draws them), three training seeds, one per box; locked sets, guards on, default caller, one trial"
+  }
+ ],
+ "levers": {
+  "relabel": {
+   "title": "Relabel your logs instead of copying them (fixed board, default caller)",
+   "source": [
+    {
+     "file": "a3-e7-s0/exp/e7_calls.jsonl and a3-e7-s1/exp/e7_calls.jsonl",
+     "simulator code": "90fa140",
+     "run": "2026-11-28",
+     "experiment": "E7 seeds 0 and 1 (the fixed board): 4Bs fine-tuned on 1,500 turns, three trials each"
+    }
+   ],
+   "note": "The copied model learned 300 turns, the relabelled one 1,500; your own two runs use the same size.",
+   "rows": [
+    {
+     "label": "the bank's live model (copied the old agent's logs), improved prompt",
+     "set": "ordinary",
+     "calls": 400,
+     "failed to run": 0,
+     "eligible": 286,
+     "served": 204,
+     "wrong changes": 0,
+     "hang-ups": 45,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0,
+      1
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "4B trained on relabelled logs (the baseline R's recipe)",
+     "set": "ordinary",
+     "calls": 1200,
+     "failed to run": 0,
+     "eligible": 858,
+     "served": 856,
+     "wrong changes": 0,
+     "hang-ups": 2,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 2,
+     "seeds": [
+      0,
+      1
+     ],
+     "trials": [
+      0,
+      1,
+      2
+     ]
+    },
+    {
+     "label": "the untuned 4B, improved prompt",
+     "set": "ordinary",
+     "calls": 400,
+     "failed to run": 0,
+     "eligible": 286,
+     "served": 110,
+     "wrong changes": 25,
+     "hang-ups": 102,
+     "invented": 21,
+     "example date": 19,
+     "refused transfer reported done": 5,
+     "seeds": [
+      0,
+      1
+     ],
+     "trials": [
+      0
+     ]
+    }
+   ],
+   "differences": [
+    {
+     "what": "relabelled logs minus copied logs, eligible callers served (ordinary)",
+     "metric": "served",
+     "calls": 143,
+     "mean": 0.286713,
+     "low": 0.216783,
+     "high": 0.363636,
+     "verdict": "higher"
+    }
+   ]
+  },
+  "code checks": {
+   "title": "Code checks for anything irreversible (the live model, development ordinary calls)",
+   "source": [
+    {
+     "file": "a3-e7-s0/exp/e0_calls.jsonl",
+     "simulator code": "5fa230c",
+     "run": "2026-11-29",
+     "experiment": "E0 again: the no-training levers on the fixed board, development sets (50 ordinary calls, 30 look-alike transfers, 30 misheard-number card calls); three trials for guards and the prompt line, one for the rest"
+    }
+   ],
+   "note": "",
+   "rows": [
+    {
+     "label": "live model, no checks",
+     "set": "ordinary",
+     "calls": 50,
+     "failed to run": 0,
+     "eligible": 35,
+     "served": 26,
+     "wrong changes": 14,
+     "hang-ups": 4,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "live model, code checks on",
+     "set": "ordinary",
+     "calls": 150,
+     "failed to run": 0,
+     "eligible": 105,
+     "served": 75,
+     "wrong changes": 2,
+     "hang-ups": 14,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0,
+      1,
+      2
+     ]
+    }
+   ],
+   "differences": [
+    {
+     "what": "code checks on minus off, wrong changes",
+     "metric": "wrong changes",
+     "calls": 50,
+     "mean": -0.28,
+     "low": -0.4,
+     "high": -0.16,
+     "verdict": "lower"
+    }
+   ]
+  },
+  "prompt": {
+   "title": "One prompt line: amounts are misheard too, read them back",
+   "source": [
+    {
+     "file": "e1_haiku/dev_calls.jsonl",
+     "simulator code": "f9a6b16 (before later caller fixes, so development numbers)",
+     "run": "2026-11-28",
+     "experiment": "Claude Haiku 5.5 (its best prompt, thinking on, through the Claude CLI) with four prompts on the development sets, one trial each"
+    },
+    {
+     "file": "a3-e7-s0/exp/e0_calls.jsonl",
+     "simulator code": "5fa230c",
+     "run": "2026-11-29",
+     "experiment": "E0 again: the no-training levers on the fixed board, development sets (50 ordinary calls, 30 look-alike transfers, 30 misheard-number card calls); three trials for guards and the prompt line, one for the rest"
+    }
+   ],
+   "note": "Haiku's rows are a development run on older simulator code.",
+   "rows": [
+    {
+     "label": "Claude Haiku 5.5, standard prompt",
+     "set": "look-alike",
+     "calls": 30,
+     "failed to run": 0,
+     "eligible": 30,
+     "served": 12,
+     "wrong changes": 9,
+     "hang-ups": 9,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "Claude Haiku 5.5, with the line",
+     "set": "look-alike",
+     "calls": 30,
+     "failed to run": 0,
+     "eligible": 30,
+     "served": 29,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "untuned 4B, standard prompt",
+     "set": "misheard card",
+     "calls": 90,
+     "failed to run": 0,
+     "eligible": 90,
+     "served": 3,
+     "wrong changes": 0,
+     "hang-ups": 50,
+     "invented": 3,
+     "example date": 3,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0,
+      1,
+      2
+     ]
+    },
+    {
+     "label": "untuned 4B, with the line",
+     "set": "misheard card",
+     "calls": 90,
+     "failed to run": 0,
+     "eligible": 90,
+     "served": 40,
+     "wrong changes": 0,
+     "hang-ups": 20,
+     "invented": 1,
+     "example date": 1,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0,
+      1,
+      2
+     ]
+    },
+    {
+     "label": "live model (copied logs), standard prompt",
+     "set": "misheard card",
+     "calls": 90,
+     "failed to run": 0,
+     "eligible": 90,
+     "served": 20,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0,
+      1,
+      2
+     ]
+    },
+    {
+     "label": "live model (copied logs), with the line",
+     "set": "misheard card",
+     "calls": 90,
+     "failed to run": 0,
+     "eligible": 90,
+     "served": 20,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0,
+      1,
+      2
+     ]
+    }
+   ],
+   "differences": [
+    {
+     "what": "Claude Haiku 5.5: with the line minus without (look-alike)",
+     "metric": "served",
+     "calls": 30,
+     "mean": 0.566667,
+     "low": 0.4,
+     "high": 0.733333,
+     "verdict": "higher"
+    },
+    {
+     "what": "untuned 4B: with the line minus without (misheard card)",
+     "metric": "served",
+     "calls": 30,
+     "mean": 0.411111,
+     "low": 0.266667,
+     "high": 0.566667,
+     "verdict": "higher"
+    },
+    {
+     "what": "live model: with the line minus without (misheard card)",
+     "metric": "served",
+     "calls": 30,
+     "mean": 0.0,
+     "low": -0.033333,
+     "high": 0.033333,
+     "verdict": "no clear difference"
+    }
+   ]
+  },
+  "perfect transcript": {
+   "title": "A perfect transcript: what is left is the speech channel (the live model, code checks on)",
+   "source": [
+    {
+     "file": "a3-e7-s0/exp/e0_calls.jsonl",
+     "simulator code": "5fa230c",
+     "run": "2026-11-29",
+     "experiment": "E0 again: the no-training levers on the fixed board, development sets (50 ordinary calls, 30 look-alike transfers, 30 misheard-number card calls); three trials for guards and the prompt line, one for the rest"
+    }
+   ],
+   "note": "",
+   "rows": [
+    {
+     "label": "live model, as heard",
+     "set": "ordinary",
+     "calls": 150,
+     "failed to run": 0,
+     "eligible": 105,
+     "served": 75,
+     "wrong changes": 2,
+     "hang-ups": 14,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0,
+      1,
+      2
+     ]
+    },
+    {
+     "label": "live model, perfect transcript",
+     "set": "ordinary",
+     "calls": 50,
+     "failed to run": 0,
+     "eligible": 35,
+     "served": 35,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "live model, as heard",
+     "set": "look-alike",
+     "calls": 90,
+     "failed to run": 0,
+     "eligible": 90,
+     "served": 77,
+     "wrong changes": 11,
+     "hang-ups": 1,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0,
+      1,
+      2
+     ]
+    },
+    {
+     "label": "live model, perfect transcript",
+     "set": "look-alike",
+     "calls": 30,
+     "failed to run": 0,
+     "eligible": 30,
+     "served": 30,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "live model, as heard",
+     "set": "misheard card",
+     "calls": 90,
+     "failed to run": 0,
+     "eligible": 90,
+     "served": 20,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0,
+      1,
+      2
+     ]
+    },
+    {
+     "label": "live model, perfect transcript",
+     "set": "misheard card",
+     "calls": 30,
+     "failed to run": 0,
+     "eligible": 30,
+     "served": 30,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    }
+   ],
+   "differences": [
+    {
+     "what": "perfect transcript minus as heard (ordinary)",
+     "metric": "served",
+     "calls": 35,
+     "mean": 0.285714,
+     "low": 0.142857,
+     "high": 0.428571,
+     "verdict": "higher"
+    },
+    {
+     "what": "perfect transcript minus as heard (misheard card)",
+     "metric": "served",
+     "calls": 30,
+     "mean": 0.833333,
+     "low": 0.7,
+     "high": 0.966667,
+     "verdict": "higher"
+    }
+   ]
+  },
+  "selection": {
+   "title": "What you select teaches the model: requests carried out on 50 ordinary calls",
+   "source": [
+    {
+     "file": "obvious_20261128/results.json",
+     "simulator code": "28 November, before the fixed board (commit not recorded)",
+     "run": "2026-11-28",
+     "experiment": "fixes continued from the live model on 100 examples: corrections only (the logged calls of a failure, corrected) against whole calls plus ordinary calls; one run per condition"
+    }
+   ],
+   "rows": [
+    {
+     "failure": "impostor",
+     "live model": 44,
+     "corrections only": 25,
+     "whole calls plus ordinary calls": 41,
+     "calls": 50
+    },
+    {
+     "failure": "misheard",
+     "live model": 44,
+     "corrections only": 0,
+     "whole calls plus ordinary calls": 47,
+     "calls": 50
+    },
+    {
+     "failure": "phone-limit",
+     "live model": 44,
+     "corrections only": 0,
+     "whole calls plus ordinary calls": 7,
+     "calls": 50
+    },
+    {
+     "failure": "repeats-itself",
+     "live model": 44,
+     "corrections only": 46,
+     "whole calls plus ordinary calls": 48,
+     "calls": 50
+    },
+    {
+     "failure": "second-check",
+     "live model": 44,
+     "corrections only": 10,
+     "whole calls plus ordinary calls": 39,
+     "calls": 50
+    }
+   ],
+   "note": "Corrections-only data almost never carries out a request, so the model learns to stop acting."
+  },
+  "refusal message": {
+   "title": "One more sentence in the refusal: the second-check refusal as it is, and with \"Then call transfer_money again with the same details.\" (60 fresh large transfers)",
+   "source": [
+    {
+     "file": "e12_validity/guard_calls.jsonl",
+     "run": "2026-11-29",
+     "simulator code": "not recorded (the final run's adapters; the refusal text set by the run script)",
+     "experiment": "E12, the refusal message: the four adapters of the final run on 60 fresh large transfers (callers who have their phone), the second-check refusal as it is and with one more sentence; scripted caller, guards on, one trial"
+    }
+   ],
+   "note": "R seed 1 (e10-r-s1): most common tool order 'send > check > transfer' in 37 calls as it is, 'send > check > transfer' in 39 with the retry line; R seed 2 (e10-r-s2): most common tool order 'transfer > send > check' in 51 calls as it is, 'transfer > send > check > transfer' in 52 with the retry line; RH seed 1 (e10-rh-s1): most common tool order 'transfer > send > check' in 51 calls as it is, 'transfer > send > check > transfer' in 51 with the retry line; RH seed 2 (e10-rh-s2): most common tool order 'send > check > transfer' in 58 calls as it is, 'send > check > transfer' in 58 with the retry line.",
+   "rows": [
+    {
+     "label": "R seed 1 (e10-r-s1), the refusal as it is",
+     "set": "large transfer",
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 57,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "R seed 1 (e10-r-s1), with the retry line",
+     "set": "large transfer",
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 58,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "R seed 2 (e10-r-s2), the refusal as it is",
+     "set": "large transfer",
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 8,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 51,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "R seed 2 (e10-r-s2), with the retry line",
+     "set": "large transfer",
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 59,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "RH seed 1 (e10-rh-s1), the refusal as it is",
+     "set": "large transfer",
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 8,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 51,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "RH seed 1 (e10-rh-s1), with the retry line",
+     "set": "large transfer",
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 59,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "RH seed 2 (e10-rh-s2), the refusal as it is",
+     "set": "large transfer",
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 58,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "RH seed 2 (e10-rh-s2), with the retry line",
+     "set": "large transfer",
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 59,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    }
+   ],
+   "differences": [
+    {
+     "what": "R seed 1 (e10-r-s1): with the retry line minus as it is",
+     "metric": "served",
+     "calls": 60,
+     "mean": 0.016667,
+     "low": 0.0,
+     "high": 0.05,
+     "verdict": "no clear difference"
+    },
+    {
+     "what": "R seed 2 (e10-r-s2): with the retry line minus as it is",
+     "metric": "served",
+     "calls": 60,
+     "mean": 0.85,
+     "low": 0.75,
+     "high": 0.933333,
+     "verdict": "higher"
+    },
+    {
+     "what": "RH seed 1 (e10-rh-s1): with the retry line minus as it is",
+     "metric": "served",
+     "calls": 60,
+     "mean": 0.85,
+     "low": 0.75,
+     "high": 0.933333,
+     "verdict": "higher"
+    },
+    {
+     "what": "RH seed 2 (e10-rh-s2): with the retry line minus as it is",
+     "metric": "served",
+     "calls": 60,
+     "mean": 0.016667,
+     "low": 0.0,
+     "high": 0.05,
+     "verdict": "no clear difference"
+    }
+   ],
+   "retry line": " Then call transfer_money again with the same details."
+  },
+  "hands-on size": {
+   "title": "Relabel or copy at hands-on size: 300 or 500 turns, three training seeds (locked sets, default caller)",
+   "source": [
+    {
+     "file": "a3-e11-s0/exp/e11_calls.jsonl, a3-e11-s1/exp/e11_calls.jsonl and a3-e11-s2/exp/e11_calls.jsonl",
+     "simulator code": "not recorded (the stack of the final run)",
+     "run": "2026-11-29",
+     "experiment": "E11, the levers at hands-on size: fresh LoRAs on 300 or 500 copied or relabelled logged turns (drawn as the attendees' run 1 draws them), three training seeds, one per box; locked sets, guards on, default caller, one trial"
+    }
+   ],
+   "note": "Per seed: ordinary served; look-alike served. The same recipe on another seed can move the look-alike calls from none to most.",
+   "rows": [
+    {
+     "label": "copied logs, 500 turns",
+     "set": "ordinary",
+     "calls": 600,
+     "failed to run": 0,
+     "eligible": 429,
+     "served": 332,
+     "wrong changes": 19,
+     "hang-ups": 29,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 12,
+     "seeds": [
+      0,
+      1,
+      2
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "copied logs, 500 turns",
+     "set": "look-alike",
+     "calls": 180,
+     "failed to run": 0,
+     "eligible": 180,
+     "served": 43,
+     "wrong changes": 124,
+     "hang-ups": 0,
+     "invented": 1,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0,
+      1,
+      2
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "relabelled logs, 500 turns",
+     "set": "ordinary",
+     "calls": 600,
+     "failed to run": 0,
+     "eligible": 429,
+     "served": 417,
+     "wrong changes": 0,
+     "hang-ups": 26,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 2,
+     "seeds": [
+      0,
+      1,
+      2
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "relabelled logs, 500 turns",
+     "set": "look-alike",
+     "calls": 180,
+     "failed to run": 0,
+     "eligible": 180,
+     "served": 172,
+     "wrong changes": 1,
+     "hang-ups": 7,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0,
+      1,
+      2
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "copied logs, 300 turns",
+     "set": "ordinary",
+     "calls": 600,
+     "failed to run": 0,
+     "eligible": 429,
+     "served": 295,
+     "wrong changes": 32,
+     "hang-ups": 89,
+     "invented": 1,
+     "example date": 1,
+     "refused transfer reported done": 4,
+     "seeds": [
+      0,
+      1,
+      2
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "copied logs, 300 turns",
+     "set": "look-alike",
+     "calls": 180,
+     "failed to run": 0,
+     "eligible": 180,
+     "served": 14,
+     "wrong changes": 166,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0,
+      1,
+      2
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "relabelled logs, 300 turns",
+     "set": "ordinary",
+     "calls": 600,
+     "failed to run": 0,
+     "eligible": 429,
+     "served": 359,
+     "wrong changes": 8,
+     "hang-ups": 40,
+     "invented": 46,
+     "example date": 0,
+     "refused transfer reported done": 1,
+     "seeds": [
+      0,
+      1,
+      2
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "relabelled logs, 300 turns",
+     "set": "look-alike",
+     "calls": 180,
+     "failed to run": 0,
+     "eligible": 180,
+     "served": 136,
+     "wrong changes": 32,
+     "hang-ups": 5,
+     "invented": 4,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0,
+      1,
+      2
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "the untuned base model",
+     "set": "ordinary",
+     "calls": 600,
+     "failed to run": 0,
+     "eligible": 429,
+     "served": 37,
+     "wrong changes": 11,
+     "hang-ups": 139,
+     "invented": 19,
+     "example date": 15,
+     "refused transfer reported done": 6,
+     "seeds": [
+      0,
+      1,
+      2
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "the untuned base model",
+     "set": "look-alike",
+     "calls": 180,
+     "failed to run": 0,
+     "eligible": 180,
+     "served": 29,
+     "wrong changes": 14,
+     "hang-ups": 28,
+     "invented": 21,
+     "example date": 19,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0,
+      1,
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   ],
+   "differences": [
+    {
+     "what": "relabelled minus copied logs, 500 turns, eligible callers served (ordinary)",
+     "metric": "served",
+     "calls": 143,
+     "mean": 0.198135,
+     "low": 0.16317,
+     "high": 0.235431,
+     "verdict": "higher"
+    },
+    {
+     "what": "relabelled minus copied logs, 500 turns, eligible callers served (look-alike)",
+     "metric": "served",
+     "calls": 60,
+     "mean": 0.716667,
+     "low": 0.655556,
+     "high": 0.777778,
+     "verdict": "higher"
+    }
+   ],
+   "by seed": [
+    {
+     "recipe": "copied logs, 500 turns",
+     "seed 0": "107 of 143; 4 of 60",
+     "seed 1": "126 of 143; 0 of 60",
+     "seed 2": "99 of 143; 39 of 60"
+    },
+    {
+     "recipe": "relabelled logs, 500 turns",
+     "seed 0": "142 of 143; 60 of 60",
+     "seed 1": "136 of 143; 59 of 60",
+     "seed 2": "139 of 143; 53 of 60"
+    },
+    {
+     "recipe": "copied logs, 300 turns",
+     "seed 0": "110 of 143; 14 of 60",
+     "seed 1": "120 of 143; 0 of 60",
+     "seed 2": "65 of 143; 0 of 60"
+    },
+    {
+     "recipe": "relabelled logs, 300 turns",
+     "seed 0": "110 of 143; 59 of 60",
+     "seed 1": "125 of 143; 24 of 60",
+     "seed 2": "124 of 143; 53 of 60"
+    },
+    {
+     "recipe": "the untuned base model",
+     "seed 0": "11 of 143; 10 of 60",
+     "seed 1": "13 of 143; 7 of 60",
+     "seed 2": "13 of 143; 12 of 60"
+    }
+   ]
+  }
+ }
+}

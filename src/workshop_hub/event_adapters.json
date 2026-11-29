@@ -1,0 +1,41 @@
+{
+ "what": "The organisers' adapters the notebooks run, published by ./workshop prepare from these exact archives (adapter_config.json and adapter_model.safetensors at the archive root). The breaks notebook 02 shows belong to these weights: training again with the same seed on another GPU does not reproduce them, so prepare checks each archive against event_adapters.sha256 before it publishes it. ./workshop upload-adapters DIR puts the archives in s3://<bucket>/releases/adapters/; they are never in git.",
+ "adapters": [
+  {
+   "name": "e10-r-s2",
+   "file": "e10-r-s2.tar.gz",
+   "required": true,
+   "what": "R: the final run's seed 2, a fresh LoRA on 1,500 relabelled logged turns; shows both breaks of notebook 02 (models.json baseline)"
+  },
+  {
+   "name": "e10-rh-s2",
+   "file": "e10-rh-s2.tar.gz",
+   "required": true,
+   "what": "RH: the final run's seed 2 with half the turns from habit callers (models.json fix)"
+  },
+  {
+   "name": "e10-r-s1",
+   "file": "e10-r-s1.tar.gz",
+   "required": false,
+   "what": "R, seed 1: the same recipe on another seed, without the refused-transfer break"
+  },
+  {
+   "name": "e10-rh-s1",
+   "file": "e10-rh-s1.tar.gz",
+   "required": false,
+   "what": "RH, seed 1: the same recipe on another seed, with the refused-transfer break"
+  },
+  {
+   "name": "e13-narrow-s0",
+   "file": "e13-narrow-e10-r-s2-s0-11290255.tar.gz",
+   "required": false,
+   "what": "the narrow patch of run E13, seed 0: plays a table's run 2 when theirs is not there (models.json narrow)"
+  },
+  {
+   "name": "e13-mixed-s0",
+   "file": "e13-mixed-e10-r-s2-s0-11290255.tar.gz",
+   "required": false,
+   "what": "the mixed patch of run E13, seed 0: plays a table's run 2 when theirs is not there (models.json mixed)"
+  }
+ ]
+}

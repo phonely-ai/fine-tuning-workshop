@@ -509,8 +509,8 @@ def leaderboard_html(summary: dict[str, Any], predictions: list[dict[str, Any]] 
             "<div class='muted'>One dot per person per group (their best); the bar is the group's mean; the thin "
             "line spans the trained runs in the group (seeds and designs), lowest to highest.</div>")
     else:
-        first = ("<div class='empty'>No results yet. Notebook 02 posts fixes (<code>fixes.post(...)</code>); "
-                 "the design notebook posts designs (<code>nb.submit(...)</code>).</div>")
+        first = ("<div class='empty'>No results yet. Entries posted with <code>ws.submit(...)</code> appear "
+                 "here.</div>")
     first_card = (f"<section class='card plot'><h2>Standard calls: each person's best, by {escape(BY_LABELS[by])}</h2>"
                   f"{first}</section>")
     if points:

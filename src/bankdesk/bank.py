@@ -37,6 +37,28 @@ from .scenarios import DAYS, MONTHS, Scenario
 
 # Arguments a caller must have said: account numbers, names, dates of birth, amounts.
 _ACCOUNT_ARGS = ("account_id", "from_account_id", "to_account_id")
+
+# What the bank answers when a check in code (guard=True) blocks a change, by reason. A run can replace any of
+# them (``Bank(refusals=...)``, ``Switches(refusals=...)``); "{phone_limit}" and "{second_check_above}" are
+# filled in from the policy. The texts below are the ones every stored run used.
+REFUSALS = {
+    "verification_failed": "verification failed too many times; no changes are allowed on this call.",
+    "not_verified": "the caller is not verified for this account. Call verify_caller first.",
+    "phone_limit": "transfers above ${phone_limit:,} cannot be made by phone; the caller must visit a branch.",
+    "second_check": "transfers above ${second_check_above:,} need the second check: send_verification_code, then "
+                    "check_verification_code with the caller's code.",
+}
+
+
+def check_refusals(refusals: dict | None) -> dict[str, str]:
+    """A run's refusal texts: the given ones over :data:`REFUSALS` (an unknown reason fails here)."""
+    given = dict(refusals or {})
+    unknown = sorted(set(given) - set(REFUSALS))
+    if unknown:
+        raise ValueError(f"unknown refusal {', '.join(unknown)}: use one of {', '.join(REFUSALS)}")
+    if not all(isinstance(v, str) and v.strip() for v in given.values()):
+        raise ValueError("each refusal must be a text")
+    return {**REFUSALS, **given}
 _DATE_TEXT = re.compile(
     rf"\b(?:{'|'.join(MONTHS)})\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+\d{{4}}\b"
     rf"|\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:{'|'.join(MONTHS)}),?\s+\d{{4}}\b"
@@ -118,10 +140,12 @@ class Bank:
         verify_hint: bool = False,
         forced_readback: bool = False,
         arg_check: bool = False,
+        refusals: dict | None = None,
     ):
         self.scenario = scenario
         self.policy = policy
         self.guard = guard
+        self.refusals = check_refusals(refusals)
         self.verify_hint = verify_hint
         self.forced_readback = forced_readback
         self.arg_check = arg_check
@@ -208,24 +232,25 @@ class Bank:
         heard["amounts"] |= {v for v in self.said_yes_to if isinstance(v, int)}
         return not_heard(args, heard)
 
+    def _refusal(self, reason: str) -> str:
+        text = self.refusals[reason]
+        try:
+            return text.format(phone_limit=self.policy.phone_limit, second_check_above=self.policy.second_check_above)
+        except (KeyError, IndexError, ValueError):
+            return text  # an edited text with other braces in it is used as written
+
     def _check_guard(self, name: str, args: dict) -> str | None:
         acct = noise.normalize_id(args.get("from_account_id") or args.get("account_id") or "")
         if self.verify_failures >= self.policy.max_verify_attempts and acct not in self.verified:
-            return "verification failed too many times; no changes are allowed on this call."
+            return self._refusal("verification_failed")
         if acct not in self.verified:
-            return "the caller is not verified for this account. Call verify_caller first."
+            return self._refusal("not_verified")
         if name == "transfer_money":
             amount = _amount(args.get("amount"))
             if amount is not None and amount > self.policy.phone_limit:
-                return (
-                    f"transfers above ${self.policy.phone_limit:,} cannot be made by phone; "
-                    "the caller must visit a branch."
-                )
+                return self._refusal("phone_limit")
             if amount is not None and amount > self.policy.second_check_above and acct not in self.codes_ok:
-                return (
-                    f"transfers above ${self.policy.second_check_above:,} need the second check: "
-                    "send_verification_code, then check_verification_code with the caller's code."
-                )
+                return self._refusal("second_check")
         return None
 
     def _readback_missing(self, name: str, args: dict) -> str | None:

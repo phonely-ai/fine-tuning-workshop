@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -61,60 +62,88 @@ def _builder():
     return mod
 
 
+NOTEBOOK_NAMES = ["00_start_here", "01_the_labels", "02_the_break_and_the_fix", "03_the_room_and_production"]
+
+
 def test_notebooks_are_up_to_date_and_valid(tmp_path):
     builder = _builder()
     paths = builder.build(tmp_path / "notebooks", tmp_path / "held", extras=tmp_path / "extras")
-    assert [p.stem for p in paths] == [
-        "00_start_here", "01_what_you_care_about", "02_fix_one_failure", "03_the_rule_changes", "design_your_data",
-    ]  # fmt: skip
-    shipped_dirs = {"notebooks": CONTENT / "notebooks", "held": CONTENT / "held" / "notebooks",
-                    "extras": CONTENT / "extras"}
+    assert [p.stem for p in paths] == NOTEBOOK_NAMES
     for p in paths:
-        shipped = shipped_dirs[p.parent.name] / p.name
+        shipped = CONTENT / "notebooks" / p.name
         assert shipped.read_text() == p.read_text(), f"run: python content/build_notebooks.py ({p.name})"
         nbk = nbformat.read(shipped, as_version=4)
         nbformat.validate(nbk)
-        text = " ".join(c.source for c in nbk.cells)
-        # One event sample size, from the API (EVENT_CALLS), never a number written in the notebook.
-        assert "Your turn" in text and "N_CALLS = nb.event_calls()" in text
-        assert "N_CALLS = 12" not in text and "At the event: 50" not in text
-    # Notebook 03 is held back: nothing in the live folder until the organiser releases it.
-    assert sorted(p.name for p in (CONTENT / "notebooks").glob("*.ipynb")) == [
-        "00_start_here.ipynb", "01_what_you_care_about.ipynb", "02_fix_one_failure.ipynb"]
-    assert sorted(p.name for p in (CONTENT / "extras").glob("*.ipynb")) == ["design_your_data.ipynb"]
+        assert "Your turn" in " ".join(c.source for c in nbk.cells)
+    assert sorted(p.stem for p in (CONTENT / "notebooks").glob("*.ipynb")) == NOTEBOOK_NAMES
+    # Nothing is held back or optional any more: the builder leaves those folders without notebooks.
+    assert not list((CONTENT / "held" / "notebooks").glob("*.ipynb")) and not list((CONTENT / "extras").glob("*.ipynb"))
 
 
-def test_notebook_text_names_no_model_size_and_no_results():
-    """The base model comes from ws.status(); measured results come from running cells, not from text."""
+def test_notebook_text_names_no_model_size_and_no_measured_numbers():
+    """The base model comes from ws.status(); every measured number comes from a cell (run live, or read from
+    a stored result whose source the cell prints), never from the text."""
+    import re
+
     builder = _builder()
-    books = {**builder.NOTEBOOKS, **builder.HELD_NOTEBOOKS, **builder.EXTRA_NOTEBOOKS}
-    for name, cells in books.items():
+    for name, cells in builder.NOTEBOOKS.items():
         text = " ".join(c.source for c in cells if c.cell_type == "markdown")
-        for banned in ("4B", "4 billion", "1.7B", "Qwen", "billion parameters", "300 examples"):
+        for banned in ("4B", "4 billion", "1.7B", "Qwen", "billion parameters", "143", "378", "1985-03-03"):
             assert banned not in text, (name, banned)
+        assert not re.search(r"\d+(\.\d+)?\s?%", text.replace("95% interval", "")), name  # no shares in the text
+        assert not re.search(r"\b\d+ of \d+\b", text), name  # no counts in the text
         assert "wins by" not in text.lower(), name
-    # No rule-change evaluation and no word of the coming policy change before notebook 03.
-    for cells in (builder.NB02, builder.EXTRA_DESIGN):
-        text = " ".join(c.source for c in cells)
-        assert "evaluate_mine" not in text and "$500" not in text and '"rule_change"' not in text
-    assert 'sets=("standard",)' in " ".join(c.source for c in builder.EXTRA_DESIGN)
-    # Notebook 02: find the live model's failures before the sorted table, predict, see round 1 (the obvious
-    # fix, trained before the event), then build, train, check and post round 2.
-    nb02 = " ".join(c.source for c in builder.NB02)
-    order = ("fixes.live_table(n=N_CALLS, types=False)", "fixes.mystery_calls(", "fixes.reveal(", "fixes.live_failures()",
-             "fixes.assigned_failure()", "fixes.predict(", "fixes.obvious_fix(FAILURE)", "fixes.obvious_fix_data(FAILURE)",
-             "MY_DATA = fixes.mix(", "fixes.train_fix(MY_DATA", "fixes.check(MY_FIX", "fixes.side_by_side(FIRST, check)",
-             "check.changed_calls()", "fixes.post(check, MY_DATA)")
-    for step in order:
-        assert step in nb02, step
-    assert [nb02.index(s) for s in order] == sorted(nb02.index(s) for s in order)
-    assert "start=MY_FIX" in nb02
-    # The queue is shown before training, and the second round is optional.
-    assert nb02.index("nb.show_queue()") < nb02.index("fixes.train_fix(")
-    assert "GO_AGAIN = False" in nb02 and "Go again if the queue is short" in nb02
-    nb03 = " ".join(c.source for c in builder.NB03)
-    assert "trained weights plus the updated prompt" in nb03
-    assert "lowered the second-check amount from $1,000 to $500" in nb03 and "fixes.LIVE" in nb03
+
+
+def _in_order(text: str, steps: tuple[str, ...]) -> None:
+    for step in steps:
+        assert step in text, step
+    assert [text.index(s) for s in steps] == sorted(text.index(s) for s in steps)
+
+
+def test_notebook_00_starts_run_1_then_scores_one_call_and_names_four_principles():
+    nb00 = " ".join(c.source for c in _builder().NB00)
+    _in_order(nb00, ("audit.setup()", 'RUN1 = audit.start_run("run 1")', "audit.ledger_call()", "audit.show_call(CALL)",
+                     "audit.score_the_right_thing()", "Four principles", "Coverage, not volume",
+                     "Put the instruction where the decision is made", "Labels from what the agent heard",
+                     "One run is one draw, and audit the simulator"))
+
+
+def test_notebook_01_is_experiment_1_label_predict_read_the_room():
+    nb01 = " ".join(c.source for c in _builder().NB01)
+    _in_order(nb01, ('audit.start_run("run 1")', "audit.labeller_turns()", "audit.reveal_labels(MY_LABELS)",
+                     "The same rule book writes those labels and scores every call",
+                     "audit.predict_lookalike(COPY_SERVES, RELABEL_SERVES)", "audit.evaluate_run1(RUN1)",
+                     "audit.post_run1(RESULT)", "audit.room_run1()", "audit.room_dots()",
+                     "MINE = audit.working_model(RUN1)"))
+
+
+def test_notebook_02_finds_the_break_runs_the_refusal_contest_and_decides_run_2():
+    nb02 = " ".join(c.source for c in _builder().NB02)
+    _in_order(nb02, ("audit.working_model(RUN1)", 'RUN2 = audit.start_run("run 2", pick=PATCH)',
+                     "audit.run_pair(MINE, caller_wording=audit.UNSEEN)", "audit.invented_calls(UNSEEN)",
+                     "audit.show_tool_examples()", 'audit.vote("code-check-fixes-it"', '("R", "unseen + code check")',
+                     '("R", "unseen + no examples")', "audit.retry_calls(UNSEEN)", "audit.show_refusal(RETRY.flagged[0])",
+                     "audit.predict_refusal(COMPLETED, ADD)", "MY_REFUSAL = audit.SECOND_CHECK_REFUSAL  #",
+                     "audit.refusal_pair(MY_REFUSAL", 'audit.post_result("refusal", REFUSAL, notes=MY_REFUSAL)',
+                     'audit.lever_table("refusal message")', "without any training", "audit.evaluate_run2(RUN2)",
+                     "audit.post_run2(PATCHED, DECISION, PATCH)", '("mixed", "sealed caller")], "E13")'))
+    # The cheap fixes are stored results, never rerun live; the organisers' answer comes after the attendee's own text.
+    assert "arg_check=True" not in nb02 and "tool_examples=False" not in nb02
+    assert nb02.index("audit.refusal_pair(MY_REFUSAL") < nb02.index('audit.lever_table("refusal message")')
+
+
+def test_notebook_03_shows_the_room_per_experiment_one_traffic_decision_and_the_independent_callers():
+    nb03 = " ".join(c.source for c in _builder().NB03)
+    _in_order(nb03, ("audit.room_run1()", "audit.room_dots()", "audit.room_refusals()", "audit.room_run2()",
+                     "audit.traffic_decision(TRAFFIC)", "audit.haiku_comparison()", "audit.independent_callers()",
+                     "audit.show_independent_call(", "Production next steps"))
+    assert "audit.cost_table()" not in nb03 and "audit.final_board()" not in nb03
+
+
+def test_the_hour_has_about_thirty_code_cells():
+    cells = [c for cells in _builder().NOTEBOOKS.values() for c in cells if c.cell_type == "code"]
+    assert len(cells) <= 34
 
 
 def test_every_notebook_runs_headless_in_under_two_minutes(tmp_path):
@@ -125,22 +154,14 @@ def test_every_notebook_runs_headless_in_under_two_minutes(tmp_path):
         sys.path.pop(0)
     state = tmp_path / "fake_state.json"
     paths = notebook_paths()
-    assert [p.name for p in paths][-1] == "design_your_data.ipynb" and len(paths) == 5
+    assert [p.stem for p in paths] == NOTEBOOK_NAMES
     for path in paths:
         secs = run(path, timeout=120, state=state)
         assert secs < 120, f"{path.name} took {secs:.0f} s"
-
-
-def test_notebooks_read_the_event_call_count_from_the_api(monkeypatch):
-    from types import SimpleNamespace
-
-    from bankdesk import nb
-
-    monkeypatch.setattr(nb, "_ws", lambda: SimpleNamespace(status=lambda: {"event_calls": 50}))
-    assert nb.event_calls() == 50
-
-    def down():
-        raise RuntimeError("no API")
-
-    monkeypatch.setattr(nb, "_ws", lambda: SimpleNamespace(status=down))
-    assert nb.event_calls() == nb.DEV_CALLS == 12
+    # The other capacity: one run per table, tablemates sharing it.
+    os.environ["WORKSHOP_CAPACITY"] = "one per table"
+    try:
+        for path in paths:
+            run(path, timeout=120, state=tmp_path / "fake_state_tables.json")
+    finally:
+        del os.environ["WORKSHOP_CAPACITY"]

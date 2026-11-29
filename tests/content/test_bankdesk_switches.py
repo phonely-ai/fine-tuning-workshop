@@ -542,3 +542,64 @@ def test_an_outside_agent_plugs_in_through_chat():
     assert len(set(ids)) == 2  # ids made up for the agent are unique within the call
     log = r.to_log()
     assert log["model_ms"] == [850] * 4 and log["switches"] is None
+
+
+# -- the bank's refusal texts, settable per run ---------------------------------------------------------------
+
+
+def _large_transfer_bank(**kw) -> tuple[Bank, dict]:
+    sc = card(request="transfer_money", card_reason=None, amount=1500, to_account_id="BT4421", to_label="a friend")
+    return Bank(sc, STANDARD, guard=True, **kw), {"from_account_id": "DN7498", "to_account_id": "BT4421",
+                                                   "amount": 1500}
+
+
+def test_the_default_refusals_are_the_texts_every_stored_run_got():
+    bank, transfer = _large_transfer_bank()
+    assert bank.call("transfer_money", transfer) == {
+        "error": "BLOCKED by policy check: the caller is not verified for this account. Call verify_caller first."}
+    bank.call("verify_caller", {"account_id": "DN7498", "full_name": "Ivan Volkov", "date_of_birth": "1970-10-07"})
+    assert bank.call("transfer_money", transfer)["error"] == (
+        "BLOCKED by policy check: transfers above $1,000 need the second check: send_verification_code, then "
+        "check_verification_code with the caller's code.")
+    assert bank.call("transfer_money", {**transfer, "amount": 6000})["error"] == (
+        "BLOCKED by policy check: transfers above $5,000 cannot be made by phone; the caller must visit a branch.")
+    failed, _ = _large_transfer_bank()
+    for _ in range(STANDARD.max_verify_attempts):
+        failed.call("verify_caller", {"account_id": "DN7498", "full_name": "Ivan Volkov", "date_of_birth": "1999-01-01"})
+    assert failed.call("transfer_money", transfer)["error"] == (
+        "BLOCKED by policy check: verification failed too many times; no changes are allowed on this call.")
+    assert Switches().to_dict() == Switches.from_dict(Switches().to_dict()).to_dict() and \
+        "refusals" not in Switches(guards=True).to_dict()
+
+
+def test_an_edited_refusal_reaches_the_tool_reply_and_the_policy_amounts_still_fill_in():
+    bank, transfer = _large_transfer_bank(refusals={"second_check": "Check the code first, then transfer again."})
+    bank.call("verify_caller", {"account_id": "DN7498", "full_name": "Ivan Volkov", "date_of_birth": "1970-10-07"})
+    assert bank.call("transfer_money", transfer)["error"] == ("BLOCKED by policy check: Check the code first, then "
+                                                              "transfer again.")
+    templated, _ = _large_transfer_bank(refusals={"phone_limit": "over ${phone_limit:,}: branch only {sic}"})
+    templated.call("verify_caller", {"account_id": "DN7498", "full_name": "Ivan Volkov",
+                                     "date_of_birth": "1970-10-07"})
+    # A text with braces the bank does not know is used as written.
+    assert templated.call("transfer_money", {**transfer, "amount": 6000})["error"].endswith("branch only {sic}")
+    with pytest.raises(ValueError):
+        Switches(refusals={"second_chek": "typo"})
+    sw = Switches(guards=True, refusals={"second_check": "X"})
+    assert sw.to_dict()["refusals"] == {"second_check": "X"} and hash(sw)
+    assert Switches.from_dict(json.loads(json.dumps(sw.to_dict()))) == sw and "own refusals" in sw.label()
+
+
+def test_a_run_with_its_own_refusals_logs_them_and_replays_and_rescores_under_them():
+    sw = Switches(guards=True, refusals={"not_verified": "Verify the caller first, then try again."})
+    sc = card(request="transfer_money", card_reason=None, amount=1500, to_account_id="BT4421", to_label="a friend")
+    r = sim.run_call("approve-everything", sc, switches=sw)
+    replies = [m["content"] for m in r.messages if m.get("role") == "tool"]
+    assert any("Verify the caller first, then try again." in x for x in replies)
+    log = r.to_log()
+    assert log["switches"]["refusals"] == {"not_verified": "Verify the caller first, then try again."}
+    assert score.replay_changes(log) == r.changes
+    assert score.rescore_log(log)["outcome"] == r.outcome
+    # The same log replayed with the default texts diverges: the refusals are part of what the bank said.
+    plain = {**log, "switches": {k: v for k, v in log["switches"].items() if k != "refusals"}}
+    with pytest.raises(ValueError):
+        score.replay_changes(plain)

@@ -12,11 +12,11 @@ that ties them together, and the workshop notebooks.
 - **A GPU whenever they need one, without managing one.** Notebooks never touch a GPU directly.
   Training runs go into a queue and run on whichever GPU is free, and every person's fine-tuned
   model is served right away from a shared pool of one to sixty GPUs.
-- **A real fine-tuning loop.** Each person reads calls the bank's live model got wrong and names what
-  went wrong, picks one kind of failure, and sees what the obvious fix (correcting the logged calls)
-  does to it. Then they build their own training set, train it (about 80 seconds plus the queue), check
-  what it fixed and what it broke, and post the result. The projector's room view adds up every fix in
-  the room, and the room's predictions next to what happened.
+- **An audit, then a fix.** Each person audits a win of a small fine-tuned model over Claude Haiku 5.5:
+  how calls are scored, how speed is judged, how mistakes are counted, and a caller nobody trained on.
+  Then they fix the break the audit finds in three places (a check in code, the tool descriptions, the
+  training data), and each table trains one short patch on the GPUs and tests it. Every comparison is
+  paired on the same calls, with a 95% interval. The projector's room view shows what the room posts.
 - **A frontier model for reference.** Claude Haiku 5.5 on Amazon Bedrock runs on the same calls
   through the same interface.
 
@@ -57,8 +57,9 @@ Needs AWS CLI v2 and credentials for the account.
 ./workshop init --region us-west-2   # writes workshop.env with fresh random tokens; set WORKER_COUNT there
 ./workshop preflight                 # read-only checks; fix anything marked FAIL
 ./workshop deploy --wait-workers     # about 25 minutes, then waits for the GPU workers; prints the URLs
+./workshop upload-adapters DIR       # the organisers' adapter archives, checked against their sha256, to the bucket
+./workshop prepare                   # before doors: publishes them, trains the live model, checks the notebooks' models
 ./workshop smoke                     # end-to-end check: a test user trains a tiny model and uses it
-./workshop prepare                   # before doors: trains the live model and the design space
 ./workshop scale 12                  # change the number of GPU workers, at any time
 ./workshop export && ./workshop destroy --all   # after the event
 ```
@@ -81,15 +82,13 @@ On the event GPU (one NVIDIA RTX PRO 4500 Blackwell, as in g7.4xlarge):
 
 | What | Time |
 |---|---|
-| One fix in notebook 02 (about 100 examples, continued from the live model) | about 80 s, one run per GPU at a time |
-| One round of fixes for 100 people | about 20 minutes on 7 GPUs, 11 minutes on 14 |
-| `./workshop prepare` (the live model, 5 obvious fixes and 24 design runs, then scoring) | about 45 minutes on 7 GPUs |
+| A 100-example run continued from a fine-tuned adapter | about 80 s, one run per GPU at a time |
+| An attendee's run (run 1: two adapters; run 2: one) | set in `content/data/cached/training.json` from the sizing run |
+| `./workshop prepare` (publish the organisers' adapters, train the live model, check the notebooks' models) | about 10 minutes |
 | Evaluation | 40 people at once on one GPU: 7.7 simulated calls per second, no errors |
 | A new model ready to use | under a second after training, on the GPU that trained it |
 
-Training is the limit, not evaluation. Going again (a second training run per person) is optional in
-the notebook, for when the queue is short. Callers' waits are timed on each model's own speed, not on how crowded its
-GPU is.
+Callers' waits are timed on each model's own speed, not on how crowded its GPU is.
 
 ## Security
 
@@ -104,24 +103,23 @@ GPU is.
 ## Workshop content
 
 The workshop task is a simulated bank phone line: a scripted caller with speech-recognition noise,
-the bank's tools, and a score in dollars per call. The score tables show requests carried out (calls
-where the agent changed an account) next to dollars, so a model that does nothing cannot look good on
-one number. Everyone works alone, at their own pace, and predicts before they see (`ws.predict`);
-the room view adds it all up.
+the bank's tools, and a score checked against each call's hidden truth. The notebooks use three numbers:
+eligible callers served, wrong changes and hang-ups. The hour is three experiments on improving a small
+conversational model; in each the attendee predicts, runs and reads the room. Everyone trains two runs (or each
+table does, when GPUs are fewer); the room's runs, pooled, give each experiment an error bar.
 
-| Time | What | Notebook |
-|---|---|---|
-| 6:30 | Talk, 10 min | |
-| 6:40 | Hands-on 1, 15 min: the task, one call, three ways to score | `00_start_here`, `01_what_you_care_about` |
-| 6:55 | Talk, 5 min: "your logs lie" | |
-| 7:00 | Hands-on 2, 35 min: find the live model's failures, see what the obvious fix does, then build, train and check your own fix | `02_fix_one_failure` |
-| 7:35 | Talk, 10 min: what the room fixed and what it broke; then the bank changes a rule | `./workshop release-notebooks` |
-| 7:45 | Hands-on 3, 20 min: the rule change, Claude in three setups, where each fix belongs, is RL worth it | `03_the_rule_changes` |
-| 8:05 | Close | |
+| Notebook | What |
+|---|---|
+| `00_start_here` | Starts training run 1 (copy or relabel the logs, half the room each way), one call scored by the ledger, scoring the right thing, four principles (about 4 min) |
+| `01_the_labels` | Experiment 1: label three logged turns yourself, predict, read your run 1 on fresh calls, the room's two clouds; the copy arm then carries on with R (about 12 min) |
+| `02_the_break_and_the_fix` | Starts run 2 (the table's patch for R, narrow or mixed); experiment 2: the break with the unseen caller and the stored cheap fixes; experiment 3: the refusal contest, then ship the patch or not on the sealed caller (about 18 min) |
+| `03_the_room_and_production` | The room per experiment, one traffic decision, one comparison with Haiku, what an independent caller finds, production next steps (about 8 min) |
 
-Off the main path, `extras/design_your_data` builds a whole training set from the logs. Training and
-serving only see JSONL files and model names, so the content can change up to the morning of the
-event. `./workshop content` publishes new notebooks or data, and `./workshop update-hub` publishes code
+Results the organisers stored before the event are in `content/data/cached/` (each file names its source and
+date; `python -m bankdesk.make_cached` writes them). `content/data/cached/models.json` names the organisers'
+adapters the notebooks run (the live model, R and RH), and `content/data/cached/training.json` the attendees' two
+training runs (data, size, minutes, settings). Training and serving only see JSONL files and model names, so the content can change
+up to the morning of the event. `./workshop content` publishes new notebooks or data, and `./workshop update-hub` publishes code
 changes (including `src/bankdesk/`). People already working pull new notebooks with
 `workshop.update_notebooks()` without losing their edits.
 
@@ -136,7 +134,7 @@ changes (including `src/bankdesk/`). People already working pull new notebooks w
 | `src/workshop/` | The library notebooks use (`import workshop as ws`). |
 | `src/workshop_worker/` | GPU worker: training runs and adapter loading. |
 | `src/workshop_hub/` | JupyterHub settings, the login rule, per-person setup, the organiser commands. |
-| `src/bankdesk/` | The workshop task: simulator, scoring, curation designs, the fix-one-failure toolkit. |
+| `src/bankdesk/` | The workshop task: simulator, scoring, the helpers of the notebooks (`audit.py`), curation designs and the organisers' tools. |
 | `content/` | The notebooks, written by `content/build_notebooks.py` (never edit the `.ipynb` files), and the synthetic data. |
 | `dev/`, `tests/` | Laptop dev mode (mock LLM and worker) and tests. |
 | `RUNBOOK.md`, `SPEC.md` | Running the event; how the parts fit together. |

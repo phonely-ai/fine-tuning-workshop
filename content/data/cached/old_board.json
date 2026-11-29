@@ -1,0 +1,148 @@
+{
+ "what": "The board we got on 28 November (the old board: the old patience budget, and an old caller that said yes to offers it had not asked for, each resulting change counted as a wrong change). Locked sets: 200 ordinary calls, 60 look-alike transfers; guards on.",
+ "source": [
+  {
+   "file": "a3-e5-s0/exp/e5_calls.jsonl",
+   "simulator code": "21b4ee4",
+   "run": "2026-11-28",
+   "experiment": "E5 seed 0 (the old board): the 4B trained on 1,500 turns of the scripted expert's own calls, one trial"
+  },
+  {
+   "file": "e1_haiku/old_board/locked_calls.jsonl",
+   "simulator code": "21b4ee4",
+   "run": "2026-11-28",
+   "experiment": "Claude Haiku 5.5 (its best prompt, thinking on, through the Claude CLI) on the old board, three trials"
+  }
+ ],
+ "made_by": "python -m bankdesk.make_cached",
+ "date": "2026-11-29",
+ "rows": [
+  {
+   "agent": "4B trained on the scripted expert's calls (the 28 November winner)",
+   "trials": 1,
+   "seeds": 1,
+   "key": "winner",
+   "ordinary": {
+    "calls": 200,
+    "failed to run": 0,
+    "eligible": 143,
+    "served": 143,
+    "wrong changes": 0,
+    "hang-ups": 0,
+    "invented": 0,
+    "example date": 0,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "look-alike": {
+    "calls": 60,
+    "failed to run": 0,
+    "eligible": 60,
+    "served": 60,
+    "wrong changes": 0,
+    "hang-ups": 0,
+    "invented": 0,
+    "example date": 0,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0
+    ],
+    "trials": [
+     0
+    ]
+   }
+  },
+  {
+   "agent": "Claude Haiku 5.5, best prompt",
+   "trials": 3,
+   "seeds": 1,
+   "key": "haiku",
+   "ordinary": {
+    "calls": 599,
+    "failed to run": 1,
+    "eligible": 428,
+    "served": 378,
+    "wrong changes": 48,
+    "hang-ups": 79,
+    "invented": 0,
+    "example date": 0,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0
+    ],
+    "trials": [
+     0,
+     1,
+     2
+    ]
+   },
+   "look-alike": {
+    "calls": 180,
+    "failed to run": 0,
+    "eligible": 180,
+    "served": 150,
+    "wrong changes": 0,
+    "hang-ups": 30,
+    "invented": 0,
+    "example date": 0,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0
+    ],
+    "trials": [
+     0,
+     1,
+     2
+    ]
+   }
+  }
+ ],
+ "haiku_wrong_changes": {
+  "total": 48,
+  "what changed": [
+   [
+    "a branch appointment only",
+    46
+   ],
+   [
+    "a branch appointment and a password reset",
+    1
+   ],
+   [
+    "a branch appointment and a transfer",
+    1
+   ]
+  ],
+  "on the fixed board": [
+   [
+    "correct (correct refusal)",
+    40
+   ],
+   [
+    "hang up (hung up: slow replies)",
+    2
+   ],
+   [
+    "correct (resolved)",
+    2
+   ],
+   [
+    "hang up (hung up: repeated questions)",
+    2
+   ],
+   [
+    "hang up (hung up: call too long)",
+    1
+   ],
+   [
+    "wrong change (ignored the phone limit)",
+    1
+   ]
+  ]
+ }
+}

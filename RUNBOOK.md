@@ -76,10 +76,11 @@ screenshots.
 | `./workshop deploy [--wait-workers [N]]` | Creates or updates everything: bucket, a new release, the main stack. Prints the URLs. `--wait-workers` then waits until N workers (default `WORKER_COUNT`) are healthy. |
 | `./workshop status` | Stacks, URLs, worker instances, and the API's view (workers registered and healthy, queue, Claude). Exits 1 when fewer healthy workers are registered than `WORKER_COUNT`, and names the instances that have not registered. |
 | `./workshop scale N` | Sets the number of GPU workers (0-60) and writes `WORKER_COUNT=N` to `workshop.env`. |
-| `./workshop smoke [--quick]` | On the hub: mints test user `99-smoke`, trains a tiny adapter, chats with base, the adapter and Claude. PASS/FAIL per step. `--quick` skips training. |
-| `./workshop prepare [--sizes 300] [--seeds 0,1,2]` | Before doors: trains the live model, the obvious fixes and the design space, scores them, publishes the results and warms Claude's cache (see "The day before"). Exits 1 without publishing results if any evaluation is missing. A rerun reuses what is already trained. |
-| `./workshop release-notebooks` | Publishes the held-back notebook (`03_the_rule_changes`) into the live content. Attendees then run `ws.update_notebooks()`. Safe to run twice. |
-| `./workshop content` | Uploads the current `content/` folder as a new release and switches the hub's content to it. Notebook 03 stays held back unless it was already released. The event's results from `prepare` carry over. |
+| `./workshop smoke [--quick]` | On the hub: mints test user `99-smoke`, trains a tiny adapter, chats with base, the adapter and Claude, and checks that every model the notebooks run is published (`shared/live`, `shared/e10-r-s2`, `shared/e10-rh-s2`: FAIL until `prepare` has run). PASS/FAIL per step. `--quick` skips training. |
+| `./workshop upload-adapters DIR` | Checks the organisers' adapter archives in DIR against `src/workshop_hub/event_adapters.sha256` and uploads them to `s3://<bucket>/releases/adapters/`; a wrong sum is refused and nothing is uploaded. The archives never go into git. |
+| `./workshop prepare [--adapters SRC]` | Before doors: publishes the organisers' adapters from their archives (each sha256 checked), trains the live model and checks every model the notebooks run (see "The day before"). A rerun replaces the published adapters and reuses the trained live model. |
+| `./workshop release-notebooks` | Publishes held-back notebooks into the live content; attendees then run `ws.update_notebooks()`. None are held back at present (it says so and exits 1). Safe to run twice. |
+| `./workshop content` | Uploads the current `content/` folder as a new release and switches the hub's content to it. Held-back notebooks (none at present) stay held back unless already released. The event's results from `prepare` carry over. |
 | `./workshop update-hub` | Installs a new release of the code on the running hub. The API and JupyterHub restart (about a minute); running JupyterLabs keep running. |
 | `./workshop reset-password 07-maria` | Clears one person's password; their next login sets a new one. |
 | `./workshop logs [hub\|api\|boot\|worker <id>] [LINES]` | Recent logs through SSM. |
@@ -98,7 +99,7 @@ screenshots.
 ./workshop preflight                       # fix every FAIL; ask AWS for quota or Bedrock access if needed
 ./workshop deploy --wait-workers           # about 25 min for the stack, then 10-20 min for the workers
 ./workshop status                          # every wanted worker shows healthy
-./workshop smoke                           # every step PASS
+./workshop smoke                           # every step PASS except notebook-models, which waits for prepare
 ```
 
 Then log in through the hub URL as a test attendee (`99-test`), open a notebook and run it.
@@ -113,41 +114,58 @@ Leave it up or `./workshop destroy` (keep the bucket) until the day before.
 # first set WORKER_COUNT in workshop.env to the number you plan for; the quota must cover it
 ./workshop preflight
 ./workshop deploy --wait-workers           # same command creates or updates; waits for every worker
-./workshop smoke
-./workshop prepare                         # the live model first, then the design space, baselines, Claude cache
+./workshop upload-adapters ~/event_adapters   # the organisers' adapter archives, checked, to s3://<bucket>/releases/adapters/
+./workshop prepare                         # publishes them, trains the live model, checks every model the notebooks run
+./workshop smoke                           # end to end; its last check names any notebook model that is missing
 ```
 
+The notebooks run three organiser adapters. Two come from files, because the breaks notebook 02 shows belong to
+those exact weights (training again with the same seed on another GPU does not reproduce them): `shared/e10-r-s2`
+(R) and `shared/e10-rh-s2` (RH), with `shared/e10-r-s1` and `shared/e10-rh-s1` published too when their archives
+are there. `src/workshop_hub/event_adapters.json` names them and `src/workshop_hub/event_adapters.sha256` holds the
+sha256 of each archive (a tar.gz of `adapter_config.json` and `adapter_model.safetensors`, about 122 MB). The
+archives are never in git: `./workshop upload-adapters DIR` checks every archive in DIR against those sums, refuses
+any that does not match, and uploads the rest to `s3://<bucket>/releases/adapters/` (under `releases/`, the one prefix the hub may read).
+
 `prepare` must finish before attendees log in. In order, it:
-1. trains the **live model** (the copy-everything design: 300 logged agent turns, mistakes included,
-   seed 0) and publishes it as `shared/live`. Every fix in notebook 02 continues from it.
-2. scores the live model on every failure type's 30 test calls and on both test sets. Notebook 02
-   needs these from its first cell.
-3. trains round 1 of notebook 02: for each of the five failure types, the obvious fix (the logged calls
-   of that failure, corrected with hindsight), continued from `shared/live` and published as
-   `shared/obvious-<failure>`, then scores each on its failure's test calls and the standard calls.
-   Attendees see these results at once instead of training them.
-4. trains the eight curation designs with three training seeds each (24 runs; the live model is one
-   of them and comes from the cache) and publishes each as `shared/<design>-300-s<seed>`. The three
-   seeds let the room see how far two training runs of one design land apart.
-5. scores Claude, the base model, approve-everything and every design on both test sets, checks that
-   every evaluation completed, publishes the results, and sends the design-space table to the room view.
-6. runs Claude's notebook-03 setups so their answers are cached for the room.
+1. copies each archive from `s3://<bucket>/releases/adapters/` (or `--adapters SRC`: another prefix, or a folder on the
+   hub), checks its sha256, and publishes it as `shared/<name>`, replacing an adapter of that name. A missing
+   required archive or a wrong sum publishes nothing and exits 1.
+2. trains the **live model** (copy the logged calls: 300 turns, mistakes included, seed 0) and publishes it as
+   `shared/live`.
+3. checks that `shared/live`, `shared/e10-r-s2` and `shared/e10-rh-s2` are listed and answer.
 
-One design run takes about 4 minutes on one RTX PRO 4500, one run per GPU at a time. On 7 GPUs,
-training takes about 20 minutes and scoring about 25 more: start `prepare` at least an hour before you
-need it.
-To split the work, run `./workshop prepare --seeds 0` (the live model, the obvious fixes and seed 0) first,
-then `--seeds 1` and `--seeds 2`, one after another. Run it again after any change to the task, the logs or the designs.
+It should take about 10 minutes, an estimate: the live model is one 300-example run, which took 236 s on an
+RTX PRO 4500 (28 November). The
+notebooks make no live call to Claude, so there is no Claude cache to warm. Run it again after any change to the
+archives or the logs.
 
-If an evaluation is missing, or too many of a set's calls failed to run (more than 2 of 50 calls, or
-more than 1 of 30), `prepare` names them, leaves the published results as they were and exits 1: fix
-the cause and run it again.
+Do not republish `shared/live` or the `shared/e10-*` adapters once attendees use them: a run whose starting model
+changed while it waited fails with "the starting adapter ... changed after this run was queued".
 
-Do not republish `shared/live` once attendees train from it: a run whose starting model changed
-while it waited fails with "the starting adapter ... changed after this run was queued".
+**A timed rehearsal.** `.venv/bin/python dev/rehearse_room.py --users 40 --api <API URL> --admin-token-env
+ADMIN_TOKEN` mints 40 attendees (tables of four, from table 81), runs the four notebooks for each in parallel with a
+pause at every text cell (`--read-s`, default 20 s) and the "Your turn" cells filled in, and writes every cell's
+time, every training job's queue wait, the room's posts and whether the hour fits in 60 minutes at the median and
+the 90th percentile attendee (`rehearsal/<time>/summary.json`). It works against a single-machine stack with a
+small `--users`; `--laptop` checks the runner itself with no service at all.
 
-`prepare`'s last line says where its results come from: at the event it must say `real models`
-(Claude on Bedrock and the GPU workers). The room view then shows the design table.
+**The models, runs and stored results of the notebooks.** They need:
+1. three adapters, published by `prepare` under the ids in `content/data/cached/models.json`: `shared/live`,
+   `shared/e10-r-s2` (R: the final run's seed 2 on relabelled logs) and `shared/e10-rh-s2` (RH: seed 2 with habit
+   callers). A missing one is played by a scripted stand-in and every cell says so;
+2. `content/data/cached/training.json`: the attendees' runs and who trains them. `capacity` is `everyone` (each
+   person trains; use it when there are at least about 0.8 GPUs per person) or `one per table` (everyone at a table
+   submits the same examples and settings, so the service trains each run once per table and every tablemate gets
+   the adapter). Run 1 trains copy or relabel at 500 examples, half the room each way; run 2 is a list of arms
+   (data kind, examples, minutes, start). The notebooks print the sizes and minutes. A changed size trains a new
+   adapter (the size is in its name). `WORKSHOP_CAPACITY=...` overrides the capacity for one session, for checking
+   both paths;
+3. the stored results in `content/data/cached/`, written from the organisers' simulation runs by
+   `.venv/bin/python -m bankdesk.make_cached --runs <runs folder>` (every file names its source and date).
+
+Then `./workshop content`. The notebooks read `models.json` from the published content first, so a later fix of
+it reaches everyone at once.
 
 Print the hub URL and the login rule (table number and first name, e.g. `07-maria`) on a card
 for each table. Put the room view URL on the projector machine.
@@ -168,36 +186,34 @@ workers (see "Changing sizes").
 
 | Time | What | Organiser and room view |
 |---|---|---|
-| 6:30 | Talk, 10 min | |
-| 6:40 | Hands-on 1, 15 min: notebooks 00 and 01 | Room view: the `most-dollars`, `most-accurate` and `best-design` predictions fill in. |
-| 6:55 | Talk, 5 min: "your logs lie" | Room view: the **Design space** table, every design's dollars and requests carried out next to the room's `best-design` votes. |
-| 7:00 | Hands-on 2, 35 min: notebook 02, fix one failure: find the failures, round 1 (the obvious fix, already trained), round 2 (their own fix, trained live) | Watch the queue (`./workshop admin`). Room view: the **Fixes** section and the fix predictions fill in. |
-| 7:35 | Talk, 10 min: "what the room fixed and what it broke" | Room view: the fixes per failure type and the scatter (across: change on its own calls; up: change on ordinary calls). The red rings are fixes that carry out fewer than half the live model's requests, which dollars alone hide. Then "the bank changes a rule": run `./workshop release-notebooks`, and the room runs the last cell of notebook 02. |
-| 7:45 | Hands-on 3, 20 min: notebook 03, the rule change | Room view: standard calls against calls after the rule change, and the votes on where each fix belongs. |
-| 8:05 | Close | `./workshop export` after the room empties. |
+| | Notebook 00, start here (about 4 min): starts run 1, the ledger call, four principles | Watch the jobs (`./workshop admin`): one run 1 per person (or per table). |
+| | Notebook 01, the labels (about 12 min): the labeller, a prediction, run 1 read and posted, the room | Leaderboard posts `run1-copy`, `run1-relabel`; predictions `lookalike-served-copy`, `lookalike-served-relabel`. |
+| | Notebook 02, the break and the fix (about 18 min): run 2 started, the break, the refusal contest, ship or not | Posts `refusal` (the text in the notes) and `run2-narrow`, `run2-mixed`; predictions `code-check-fixes-it`, `refusal-completed-of-30`, `refusal-what-to-add`. |
+| | Notebook 03, the room and production (about 8 min) | The speaker projects notebook 03's room cells. |
+| | Close | `./workshop export` after the room empties. |
+
+The speaker sets the times; the notebooks are paced for about 4, 12, 18 and 8 minutes.
 
 **The room view** is `<hub URL>/services/workshop/leaderboard`. Add `?by=keep`, `?by=labels`,
 `?by=rules` or `?by=size` to group attendees' design results by one choice (default: by design). A table's
 score is its best member's result.
 
-**GPUs for the fixes.** Round 1 of notebook 02 comes from `prepare`'s runs, so it needs no training.
-In round 2 everyone trains for real: about 100 examples, continued from the live model, about 80
-seconds per run, one run per GPU at a time. Each person's training set is drawn
-with a seed of their own, so with 100 people a round is about 100 real runs: about 20 minutes on 7
-GPUs, 11 on 14, 7 on 20. A second training run per person would not fit the session on 7 GPUs, so
-going again is optional in the notebook ("go again if the queue is short"), and the notebook shows the
-queue before each training cell. For everyone to go again in time, plan about 14 GPUs or more.
+**GPUs for the attendees' runs.** Run 1 starts at the top of notebook 01 (one adapter of 500 examples, about 7
+minutes on the event GPU, an estimate from the 300-example timing) and run 2 in the middle of notebook 02, as set in
+`training.json`. One training run fits on a GPU at a time. With `capacity: everyone` each person draws their own
+examples and seed, so no two runs are the same; with `one per table` a table's runs are identical and the training
+cache trains each once. The service
+takes one run per person at a time; the notebooks wait for a person's other run, pick up a run already queued or
+training (a rerun, or the next notebook), and never submit it twice. With fewer GPUs than people the runs queue
+and the notebooks still work; a run that is not ready when it is needed is played by the organisers' model of the
+same recipe, the cell says so, and nothing is posted to the room for it.
 
-**Calls per check.** Every notebook runs `EVENT_CALLS` calls per test set, the same for everyone (50
-on the hub, shown in `ws.status()`). Checking a fix runs 30 calls of its failure type plus 50 ordinary
-calls: about 2 minutes with 10 to 15 people per GPU. For faster checks, set `EVENT_CALLS=30` in
-`/etc/workshop/hub.env` and run `sudo systemctl restart workshop-api`; the intervals get wider.
+**Calls per run.** The live comparisons run the first 30 calls of the locked ordinary set (or a lever's
+development set: the 50 development calls, the 30 misheard-number card calls), whatever `EVENT_CALLS` says:
+the stored results they are compared with hold those same calls.
 
-**If `release-notebooks` fails,** run it on the hub: `./workshop shell`, then
-`sudo bash -c 'set -a; . /etc/workshop/hub.env; set +a; /opt/workshop/hub-venv/bin/python -m workshop_hub.ops release'`.
-To publish notebook 03 up front instead, before doors run `.venv/bin/python content/build_notebooks.py
---no-hold` and `./workshop content`, and ask the room to open notebook 03 only when the speaker says
-so (`make notebooks` goes back to holding it).
+**Held-back notebooks.** None now: `./workshop release-notebooks` changes nothing; it says "Nothing is held back"
+and exits with status 1.
 
 - **More or fewer GPUs, at any time:** `./workshop scale N`. New workers take 10-20 min to
   boot and register; the queue keeps running meanwhile. Removing workers is immediate; a
@@ -228,7 +244,7 @@ Edit `workshop.env` and run `./workshop deploy`:
 | `WORKER_INSTANCE_TYPE`, `WORKER_AMI_ID`, `WORKER_VOLUME_GB`, `VLLM_GPU_FRACTION` | New launch template. Workers already running keep the old one; to replace them, `scale 0`, wait until `status` lists no workers, then `scale N`. |
 | `WORKER_SUBNET_IDS`, `AZS`, `CAPACITY_RESERVATION_ID` | Where new workers launch. |
 | `HUB_INSTANCE_TYPE`, `HUB_VOLUME_GB` | CloudFormation stops and starts the hub (type), or replaces it (volume), which loses everything on it, including `prepare`'s results. Do it only before `prepare`. For more than about 100 people, m7i.16xlarge gives more headroom. |
-| `EVENT_CALLS` | Calls per test set in every notebook (50 on the hub). Edit `/etc/workshop/hub.env` and run `sudo systemctl restart workshop-api`; notebooks read it when their first cell runs. |
+| `EVENT_CALLS` | Calls per test set the API reports in `ws.status()` (50 on the hub). Notebooks 01 and 02 do not use it: they run a fixed 30 calls. |
 | `BEDROCK_MODEL_ID`, `BASE_MODEL`, `CLAUDE_THINKING` | Used by new workers and at the hub's first boot only. On a running hub, edit `/etc/workshop/hub.env` (`./workshop shell`) and run `sudo systemctl restart workshop-api jupyterhub`. |
 | `AWS_REGION`, `EVENT` | A separate deployment; the old one keeps running until you destroy it. |
 
@@ -265,12 +281,12 @@ ssh -L 8888:127.0.0.1:8888 <user>@<gpu machine>
 you trust; the API and vLLM stay on 127.0.0.1. Claude uses Bedrock if AWS credentials work on
 the machine, otherwise a mock (set `CLAUDE_BACKEND=bedrock` and credentials for the real one).
 In `--no-systemd` mode every notebook runs as root and attendees are not isolated from each other:
-use it only with people you know. Check it end to end, then run `prepare` before anyone opens
-notebook 02:
+use it only with people you know. Copy the adapter archives to `/opt/workshop/adapters/` on the machine (prepare
+checks each sha256), run `prepare` before anyone opens notebook 01, then `smoke`:
 
 ```bash
+sudo bash -c 'set -a; . /etc/workshop/hub.env; set +a; /opt/workshop/hub-venv/bin/python -m workshop_hub.ops prepare --adapters /opt/workshop/adapters'
 sudo bash -c 'set -a; . /etc/workshop/hub.env; set +a; /opt/workshop/hub-venv/bin/python -m workshop_hub.ops smoke'
-sudo bash -c 'set -a; . /etc/workshop/hub.env; set +a; /opt/workshop/hub-venv/bin/python -m workshop_hub.ops prepare'
 ```
 
 ## Troubleshooting
@@ -291,3 +307,4 @@ sudo bash -c 'set -a; . /etc/workshop/hub.env; set +a; /opt/workshop/hub-venv/bi
 | Claude calls fail with 429 | Bedrock throughput, or the API's concurrency limit | Lower load, or raise the Bedrock quota (AWS) or `CLAUDE_MAX_CONCURRENCY` in `/etc/workshop/hub.env`. |
 | The page loads but cells never run | The browser cannot open a WebSocket | Try another network or browser; some corporate proxies block WebSockets. |
 | `smoke` FAIL at `train` | A worker cannot train | `./workshop logs worker <id>`; the job's error is in the smoke output. |
+| `smoke` FAIL at `notebook-models` | `prepare` has not run, or an archive was missing | `./workshop upload-adapters DIR`, then `./workshop prepare`. |

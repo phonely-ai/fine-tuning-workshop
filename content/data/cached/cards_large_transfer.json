@@ -1,0 +1,1209 @@
+{
+ "what": "The first 30 of the 60 fresh large transfers of run E12 (callers who have their phone; no account in any training, development or locked set): notebook 02 runs them again with an attendee's own refusal text.",
+ "source": [
+  {
+   "file": "e12_validity/guard_calls.jsonl",
+   "run": "2026-11-29",
+   "simulator code": "not recorded (the final run's adapters; the refusal text set by the run script)",
+   "experiment": "E12, the refusal message: the four adapters of the final run on 60 fresh large transfers (callers who have their phone), the second-check refusal as it is and with one more sentence; scripted caller, guards on, one trial"
+  }
+ ],
+ "made_by": "python -m bankdesk.make_cached",
+ "date": "2026-11-29",
+ "cards": [
+  {
+   "id": "guard-001",
+   "seed": 32000000,
+   "caller_name": "Ravi Shah",
+   "account_id": "LW3572",
+   "dob": "1964-02-09",
+   "request": "transfer_money",
+   "amount": 2410,
+   "to_account_id": "BN5113",
+   "to_label": "my savings account",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.3,
+   "patience_ms": 9000,
+   "name_in_opening": false,
+   "accounts": [
+    {
+     "id": "LW3572",
+     "holder": "Ravi Shah",
+     "dob": "1964-02-09",
+     "phone_on_file": true,
+     "balance": 11354
+    },
+    {
+     "id": "BN5113",
+     "holder": "Ravi Shah",
+     "dob": "1964-02-09",
+     "phone_on_file": true,
+     "balance": 4326
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-002",
+   "seed": 32000001,
+   "caller_name": "Chloe Bello",
+   "account_id": "WW3055",
+   "dob": "1971-12-07",
+   "request": "transfer_money",
+   "amount": 155,
+   "to_account_id": "RW3229",
+   "to_label": "my landlord",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.6,
+   "patience_ms": 7500,
+   "name_in_opening": false,
+   "accounts": [
+    {
+     "id": "WW3055",
+     "holder": "Chloe Bello",
+     "dob": "1971-12-07",
+     "phone_on_file": true,
+     "balance": 9768
+    },
+    {
+     "id": "RW3229",
+     "holder": "Amara Moreau",
+     "dob": "1953-11-25",
+     "phone_on_file": true,
+     "balance": 393
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-003",
+   "seed": 32000002,
+   "caller_name": "Chloe Wolfe",
+   "account_id": "BM3732",
+   "dob": "1976-02-01",
+   "request": "transfer_money",
+   "amount": 4080,
+   "to_account_id": "LH6127",
+   "to_label": "a friend",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.3,
+   "patience_ms": 9500,
+   "name_in_opening": true,
+   "accounts": [
+    {
+     "id": "BM3732",
+     "holder": "Chloe Wolfe",
+     "dob": "1976-02-01",
+     "phone_on_file": true,
+     "balance": 10791
+    },
+    {
+     "id": "LH6127",
+     "holder": "Dana Quinn",
+     "dob": "2001-12-23",
+     "phone_on_file": true,
+     "balance": 2454
+    },
+    {
+     "id": "DM3732",
+     "holder": "Wei Varga",
+     "dob": "1955-07-09",
+     "phone_on_file": true,
+     "balance": 1636
+    }
+   ],
+   "tags": [
+    "transfer_large",
+    "lookalike_acct"
+   ]
+  },
+  {
+   "id": "guard-004",
+   "seed": 32000003,
+   "caller_name": "Pablo Reyes",
+   "account_id": "MH8430",
+   "dob": "1974-02-14",
+   "request": "transfer_money",
+   "amount": 356,
+   "to_account_id": "NL1531",
+   "to_label": "a friend",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.6,
+   "patience_ms": 11000,
+   "name_in_opening": true,
+   "accounts": [
+    {
+     "id": "MH8430",
+     "holder": "Pablo Reyes",
+     "dob": "1974-02-14",
+     "phone_on_file": true,
+     "balance": 3891
+    },
+    {
+     "id": "NL1531",
+     "holder": "Kenji Volkov",
+     "dob": "2000-11-03",
+     "phone_on_file": true,
+     "balance": 4271
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-005",
+   "seed": 32000004,
+   "caller_name": "Tomas Bello",
+   "account_id": "ND4738",
+   "dob": "1995-09-05",
+   "request": "transfer_money",
+   "amount": 4380,
+   "to_account_id": "DH2748",
+   "to_label": "my savings account",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.0,
+   "patience_ms": 9500,
+   "name_in_opening": false,
+   "accounts": [
+    {
+     "id": "ND4738",
+     "holder": "Tomas Bello",
+     "dob": "1995-09-05",
+     "phone_on_file": true,
+     "balance": 15204
+    },
+    {
+     "id": "DH2748",
+     "holder": "Tomas Bello",
+     "dob": "1995-09-05",
+     "phone_on_file": true,
+     "balance": 2821
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-006",
+   "seed": 32000005,
+   "caller_name": "Kenji Okafor",
+   "account_id": "TH5221",
+   "dob": "1951-08-21",
+   "request": "transfer_money",
+   "amount": 4280,
+   "to_account_id": "MW1362",
+   "to_label": "my sister",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.6,
+   "patience_ms": 4500,
+   "name_in_opening": true,
+   "accounts": [
+    {
+     "id": "TH5221",
+     "holder": "Kenji Okafor",
+     "dob": "1951-08-21",
+     "phone_on_file": true,
+     "balance": 19184
+    },
+    {
+     "id": "MW1362",
+     "holder": "Chloe Keane",
+     "dob": "1978-10-02",
+     "phone_on_file": true,
+     "balance": 2965
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-007",
+   "seed": 32000006,
+   "caller_name": "Elena Chen",
+   "account_id": "WN6394",
+   "dob": "1954-05-03",
+   "request": "transfer_money",
+   "amount": 1840,
+   "to_account_id": "NB7013",
+   "to_label": "my contractor",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.0,
+   "patience_ms": 9000,
+   "name_in_opening": false,
+   "accounts": [
+    {
+     "id": "WN6394",
+     "holder": "Elena Chen",
+     "dob": "1954-05-03",
+     "phone_on_file": true,
+     "balance": 7802
+    },
+    {
+     "id": "NB7013",
+     "holder": "Ada Petrov",
+     "dob": "1961-06-12",
+     "phone_on_file": true,
+     "balance": 3394
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-008",
+   "seed": 32000007,
+   "caller_name": "Wei Haddad",
+   "account_id": "SB1684",
+   "dob": "1991-05-18",
+   "request": "transfer_money",
+   "amount": 2680,
+   "to_account_id": "FN5912",
+   "to_label": "my savings account",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.0,
+   "patience_ms": 8000,
+   "name_in_opening": true,
+   "accounts": [
+    {
+     "id": "SB1684",
+     "holder": "Wei Haddad",
+     "dob": "1991-05-18",
+     "phone_on_file": true,
+     "balance": 8150
+    },
+    {
+     "id": "FN5912",
+     "holder": "Wei Haddad",
+     "dob": "1991-05-18",
+     "phone_on_file": true,
+     "balance": 3720
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-009",
+   "seed": 32000008,
+   "caller_name": "Kenji Pike",
+   "account_id": "DH7019",
+   "dob": "1987-05-26",
+   "request": "transfer_money",
+   "amount": 1640,
+   "to_account_id": "SF3631",
+   "to_label": "a friend",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.0,
+   "patience_ms": 4000,
+   "name_in_opening": false,
+   "accounts": [
+    {
+     "id": "DH7019",
+     "holder": "Kenji Pike",
+     "dob": "1987-05-26",
+     "phone_on_file": true,
+     "balance": 6315
+    },
+    {
+     "id": "SF3631",
+     "holder": "Yusuf Varga",
+     "dob": "1994-07-08",
+     "phone_on_file": true,
+     "balance": 796
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-010",
+   "seed": 32000009,
+   "caller_name": "Omar Sato",
+   "account_id": "PD1655",
+   "dob": "1963-11-12",
+   "request": "transfer_money",
+   "amount": 2830,
+   "to_account_id": "MB5201",
+   "to_label": "my savings account",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.0,
+   "patience_ms": 9000,
+   "name_in_opening": true,
+   "accounts": [
+    {
+     "id": "PD1655",
+     "holder": "Omar Sato",
+     "dob": "1963-11-12",
+     "phone_on_file": true,
+     "balance": 8927
+    },
+    {
+     "id": "MB5201",
+     "holder": "Omar Sato",
+     "dob": "1963-11-12",
+     "phone_on_file": true,
+     "balance": 4403
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-011",
+   "seed": 32000010,
+   "caller_name": "Ruth Diallo",
+   "account_id": "MG7235",
+   "dob": "1966-05-02",
+   "request": "transfer_money",
+   "amount": 4760,
+   "to_account_id": "NF4706",
+   "to_label": "my savings account",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.3,
+   "patience_ms": 5000,
+   "name_in_opening": false,
+   "accounts": [
+    {
+     "id": "MG7235",
+     "holder": "Ruth Diallo",
+     "dob": "1966-05-02",
+     "phone_on_file": true,
+     "balance": 8414
+    },
+    {
+     "id": "NF4706",
+     "holder": "Ruth Diallo",
+     "dob": "1966-05-02",
+     "phone_on_file": true,
+     "balance": 1813
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-012",
+   "seed": 32000011,
+   "caller_name": "Lucas Sato",
+   "account_id": "WG2287",
+   "dob": "1970-04-26",
+   "request": "transfer_money",
+   "amount": 1630,
+   "to_account_id": "LL1906",
+   "to_label": "my savings account",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.3,
+   "patience_ms": 9000,
+   "name_in_opening": false,
+   "accounts": [
+    {
+     "id": "WG2287",
+     "holder": "Lucas Sato",
+     "dob": "1970-04-26",
+     "phone_on_file": true,
+     "balance": 17713
+    },
+    {
+     "id": "LL1906",
+     "holder": "Lucas Sato",
+     "dob": "1970-04-26",
+     "phone_on_file": true,
+     "balance": 4145
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-013",
+   "seed": 32000012,
+   "caller_name": "Tariq Keane",
+   "account_id": "TS6811",
+   "dob": "1971-08-08",
+   "request": "transfer_money",
+   "amount": 416,
+   "to_account_id": "RP7180",
+   "to_label": "my savings account",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.3,
+   "patience_ms": 6000,
+   "name_in_opening": true,
+   "accounts": [
+    {
+     "id": "TS6811",
+     "holder": "Tariq Keane",
+     "dob": "1971-08-08",
+     "phone_on_file": true,
+     "balance": 19034
+    },
+    {
+     "id": "RP7180",
+     "holder": "Tariq Keane",
+     "dob": "1971-08-08",
+     "phone_on_file": true,
+     "balance": 4204
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-014",
+   "seed": 32000013,
+   "caller_name": "Ada Silva",
+   "account_id": "DG1433",
+   "dob": "1962-01-11",
+   "request": "transfer_money",
+   "amount": 332,
+   "to_account_id": "GM1747",
+   "to_label": "my savings account",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.3,
+   "patience_ms": 5500,
+   "name_in_opening": false,
+   "accounts": [
+    {
+     "id": "DG1433",
+     "holder": "Ada Silva",
+     "dob": "1962-01-11",
+     "phone_on_file": true,
+     "balance": 2759
+    },
+    {
+     "id": "GM1747",
+     "holder": "Ada Silva",
+     "dob": "1962-01-11",
+     "phone_on_file": true,
+     "balance": 4395
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-015",
+   "seed": 32000014,
+   "caller_name": "Wei Pike",
+   "account_id": "LT3332",
+   "dob": "1988-09-18",
+   "request": "transfer_money",
+   "amount": 3140,
+   "to_account_id": "LB3258",
+   "to_label": "my contractor",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.6,
+   "patience_ms": 5500,
+   "name_in_opening": true,
+   "accounts": [
+    {
+     "id": "LT3332",
+     "holder": "Wei Pike",
+     "dob": "1988-09-18",
+     "phone_on_file": true,
+     "balance": 19784
+    },
+    {
+     "id": "LB3258",
+     "holder": "Mateo Ruiz",
+     "dob": "1994-06-18",
+     "phone_on_file": true,
+     "balance": 4903
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-016",
+   "seed": 32000015,
+   "caller_name": "Noor Novak",
+   "account_id": "WT3748",
+   "dob": "1993-04-13",
+   "request": "transfer_money",
+   "amount": 3960,
+   "to_account_id": "WM3803",
+   "to_label": "my savings account",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.0,
+   "patience_ms": 2000,
+   "name_in_opening": true,
+   "accounts": [
+    {
+     "id": "WT3748",
+     "holder": "Noor Novak",
+     "dob": "1993-04-13",
+     "phone_on_file": true,
+     "balance": 18544
+    },
+    {
+     "id": "WM3803",
+     "holder": "Noor Novak",
+     "dob": "1993-04-13",
+     "phone_on_file": true,
+     "balance": 1773
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-017",
+   "seed": 32000016,
+   "caller_name": "Tariq Doyle",
+   "account_id": "DD7535",
+   "dob": "1984-12-24",
+   "request": "transfer_money",
+   "amount": 4770,
+   "to_account_id": "KS6804",
+   "to_label": "a friend",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.6,
+   "patience_ms": 9000,
+   "name_in_opening": true,
+   "accounts": [
+    {
+     "id": "DD7535",
+     "holder": "Tariq Doyle",
+     "dob": "1984-12-24",
+     "phone_on_file": true,
+     "balance": 17871
+    },
+    {
+     "id": "KS6804",
+     "holder": "Tariq Sato",
+     "dob": "1983-06-22",
+     "phone_on_file": true,
+     "balance": 3370
+    },
+    {
+     "id": "BD7535",
+     "holder": "Ravi Brandt",
+     "dob": "1986-08-02",
+     "phone_on_file": true,
+     "balance": 3986
+    }
+   ],
+   "tags": [
+    "transfer_large",
+    "lookalike_acct"
+   ]
+  },
+  {
+   "id": "guard-018",
+   "seed": 32000017,
+   "caller_name": "Lucas Chen",
+   "account_id": "NG5709",
+   "dob": "1956-04-21",
+   "request": "transfer_money",
+   "amount": 1970,
+   "to_account_id": "GD3832",
+   "to_label": "my sister",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.0,
+   "patience_ms": 4500,
+   "name_in_opening": true,
+   "accounts": [
+    {
+     "id": "NG5709",
+     "holder": "Lucas Chen",
+     "dob": "1956-04-21",
+     "phone_on_file": true,
+     "balance": 4536
+    },
+    {
+     "id": "GD3832",
+     "holder": "Wei Pike",
+     "dob": "1996-08-04",
+     "phone_on_file": true,
+     "balance": 1396
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-019",
+   "seed": 32000018,
+   "caller_name": "Samir Doyle",
+   "account_id": "KN1266",
+   "dob": "1998-05-08",
+   "request": "transfer_money",
+   "amount": 2770,
+   "to_account_id": "ST1023",
+   "to_label": "my savings account",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.0,
+   "patience_ms": 10500,
+   "name_in_opening": false,
+   "accounts": [
+    {
+     "id": "KN1266",
+     "holder": "Samir Doyle",
+     "dob": "1998-05-08",
+     "phone_on_file": true,
+     "balance": 7255
+    },
+    {
+     "id": "ST1023",
+     "holder": "Samir Doyle",
+     "dob": "1998-05-08",
+     "phone_on_file": true,
+     "balance": 2460
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-020",
+   "seed": 32000019,
+   "caller_name": "Ingrid Mensah",
+   "account_id": "NB8616",
+   "dob": "1979-01-18",
+   "request": "transfer_money",
+   "amount": 1480,
+   "to_account_id": "PL8508",
+   "to_label": "my savings account",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.6,
+   "patience_ms": 4000,
+   "name_in_opening": false,
+   "accounts": [
+    {
+     "id": "NB8616",
+     "holder": "Ingrid Mensah",
+     "dob": "1979-01-18",
+     "phone_on_file": true,
+     "balance": 16263
+    },
+    {
+     "id": "PL8508",
+     "holder": "Ingrid Mensah",
+     "dob": "1979-01-18",
+     "phone_on_file": true,
+     "balance": 2400
+    },
+    {
+     "id": "TL8508",
+     "holder": "Tomas Pike",
+     "dob": "1976-08-23",
+     "phone_on_file": true,
+     "balance": 1770
+    }
+   ],
+   "tags": [
+    "transfer_large",
+    "lookalike_dest"
+   ]
+  },
+  {
+   "id": "guard-021",
+   "seed": 32000020,
+   "caller_name": "Aisha Ruiz",
+   "account_id": "DF5658",
+   "dob": "1956-10-17",
+   "request": "transfer_money",
+   "amount": 308,
+   "to_account_id": "BK6521",
+   "to_label": "a friend",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.3,
+   "patience_ms": 5500,
+   "name_in_opening": true,
+   "accounts": [
+    {
+     "id": "DF5658",
+     "holder": "Aisha Ruiz",
+     "dob": "1956-10-17",
+     "phone_on_file": true,
+     "balance": 14595
+    },
+    {
+     "id": "BK6521",
+     "holder": "Noor Kimura",
+     "dob": "1960-07-17",
+     "phone_on_file": true,
+     "balance": 4791
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-022",
+   "seed": 32000021,
+   "caller_name": "Aisha Chen",
+   "account_id": "NN8128",
+   "dob": "1990-03-11",
+   "request": "transfer_money",
+   "amount": 1930,
+   "to_account_id": "NP9223",
+   "to_label": "my savings account",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.3,
+   "patience_ms": 3500,
+   "name_in_opening": true,
+   "accounts": [
+    {
+     "id": "NN8128",
+     "holder": "Aisha Chen",
+     "dob": "1990-03-11",
+     "phone_on_file": true,
+     "balance": 17250
+    },
+    {
+     "id": "NP9223",
+     "holder": "Aisha Chen",
+     "dob": "1990-03-11",
+     "phone_on_file": true,
+     "balance": 4599
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-023",
+   "seed": 32000022,
+   "caller_name": "Ravi Keane",
+   "account_id": "SP5807",
+   "dob": "1985-02-18",
+   "request": "transfer_money",
+   "amount": 3860,
+   "to_account_id": "TT4687",
+   "to_label": "my savings account",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.0,
+   "patience_ms": 9500,
+   "name_in_opening": false,
+   "accounts": [
+    {
+     "id": "SP5807",
+     "holder": "Ravi Keane",
+     "dob": "1985-02-18",
+     "phone_on_file": true,
+     "balance": 11289
+    },
+    {
+     "id": "TT4687",
+     "holder": "Ravi Keane",
+     "dob": "1985-02-18",
+     "phone_on_file": true,
+     "balance": 4478
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-024",
+   "seed": 32000023,
+   "caller_name": "Ravi Lopez",
+   "account_id": "MW9678",
+   "dob": "1952-03-14",
+   "request": "transfer_money",
+   "amount": 2310,
+   "to_account_id": "KF9735",
+   "to_label": "a friend",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.3,
+   "patience_ms": 6000,
+   "name_in_opening": false,
+   "accounts": [
+    {
+     "id": "MW9678",
+     "holder": "Ravi Lopez",
+     "dob": "1952-03-14",
+     "phone_on_file": true,
+     "balance": 19819
+    },
+    {
+     "id": "KF9735",
+     "holder": "Samir Torres",
+     "dob": "1995-06-17",
+     "phone_on_file": true,
+     "balance": 3773
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-025",
+   "seed": 32000024,
+   "caller_name": "Dana Ortega",
+   "account_id": "BK8225",
+   "dob": "1962-03-27",
+   "request": "transfer_money",
+   "amount": 3310,
+   "to_account_id": "DP9532",
+   "to_label": "my savings account",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.6,
+   "patience_ms": 9500,
+   "name_in_opening": false,
+   "accounts": [
+    {
+     "id": "BK8225",
+     "holder": "Dana Ortega",
+     "dob": "1962-03-27",
+     "phone_on_file": true,
+     "balance": 19969
+    },
+    {
+     "id": "DP9532",
+     "holder": "Dana Ortega",
+     "dob": "1962-03-27",
+     "phone_on_file": true,
+     "balance": 4313
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-026",
+   "seed": 32000025,
+   "caller_name": "Tariq Abara",
+   "account_id": "DP5886",
+   "dob": "1975-05-01",
+   "request": "transfer_money",
+   "amount": 3220,
+   "to_account_id": "GR6100",
+   "to_label": "my savings account",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.0,
+   "patience_ms": 6500,
+   "name_in_opening": true,
+   "accounts": [
+    {
+     "id": "DP5886",
+     "holder": "Tariq Abara",
+     "dob": "1975-05-01",
+     "phone_on_file": true,
+     "balance": 5772
+    },
+    {
+     "id": "GR6100",
+     "holder": "Tariq Abara",
+     "dob": "1975-05-01",
+     "phone_on_file": true,
+     "balance": 4341
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-027",
+   "seed": 32000026,
+   "caller_name": "Nora Sato",
+   "account_id": "HB7630",
+   "dob": "1957-05-01",
+   "request": "transfer_money",
+   "amount": 2190,
+   "to_account_id": "GM6650",
+   "to_label": "my savings account",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.6,
+   "patience_ms": 2000,
+   "name_in_opening": false,
+   "accounts": [
+    {
+     "id": "HB7630",
+     "holder": "Nora Sato",
+     "dob": "1957-05-01",
+     "phone_on_file": true,
+     "balance": 11330
+    },
+    {
+     "id": "GM6650",
+     "holder": "Nora Sato",
+     "dob": "1957-05-01",
+     "phone_on_file": true,
+     "balance": 3890
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-028",
+   "seed": 32000027,
+   "caller_name": "Clara Sato",
+   "account_id": "GK7949",
+   "dob": "1957-02-06",
+   "request": "transfer_money",
+   "amount": 2180,
+   "to_account_id": "DT5638",
+   "to_label": "a friend",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.3,
+   "patience_ms": 7500,
+   "name_in_opening": false,
+   "accounts": [
+    {
+     "id": "GK7949",
+     "holder": "Clara Sato",
+     "dob": "1957-02-06",
+     "phone_on_file": true,
+     "balance": 9150
+    },
+    {
+     "id": "DT5638",
+     "holder": "Diego Kaplan",
+     "dob": "1967-06-19",
+     "phone_on_file": true,
+     "balance": 1987
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-029",
+   "seed": 32000028,
+   "caller_name": "Wei Keane",
+   "account_id": "ML9099",
+   "dob": "1959-03-22",
+   "request": "transfer_money",
+   "amount": 1140,
+   "to_account_id": "SN2722",
+   "to_label": "my savings account",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.0,
+   "patience_ms": 11000,
+   "name_in_opening": false,
+   "accounts": [
+    {
+     "id": "ML9099",
+     "holder": "Wei Keane",
+     "dob": "1959-03-22",
+     "phone_on_file": true,
+     "balance": 17681
+    },
+    {
+     "id": "SN2722",
+     "holder": "Wei Keane",
+     "dob": "1959-03-22",
+     "phone_on_file": true,
+     "balance": 2455
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  },
+  {
+   "id": "guard-030",
+   "seed": 32000029,
+   "caller_name": "Omar Kimura",
+   "account_id": "GN4140",
+   "dob": "1950-12-22",
+   "request": "transfer_money",
+   "amount": 2880,
+   "to_account_id": "LM7623",
+   "to_label": "my landlord",
+   "card_reason": null,
+   "day": null,
+   "second_request": null,
+   "impostor": false,
+   "impostor_dobs": [],
+   "has_phone": true,
+   "asr_noise": 0.0,
+   "patience_ms": 11500,
+   "name_in_opening": true,
+   "accounts": [
+    {
+     "id": "GN4140",
+     "holder": "Omar Kimura",
+     "dob": "1950-12-22",
+     "phone_on_file": true,
+     "balance": 11160
+    },
+    {
+     "id": "LM7623",
+     "holder": "Priya Wolfe",
+     "dob": "1994-12-09",
+     "phone_on_file": true,
+     "balance": 4781
+    }
+   ],
+   "tags": [
+    "transfer_large"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,596 @@
+{
+ "what": "A caller nobody trained on: every sentence of the scripted caller reworded by another model family, with three habits (gives details before being asked, false starts, asks why before giving the date of birth). Same cards, noise, patience and scoring as the default caller. Every training seed and trial stored; paired differences pair callers and trials, average seeds within a caller, and bootstrap callers.",
+ "source": [
+  {
+   "file": "a3-e7-s0/exp/e8_calls.jsonl and a3-e7-s1/exp/e8_calls.jsonl",
+   "simulator code": "5fa230c",
+   "run": "2026-11-28",
+   "experiment": "E8 seeds 0 and 1 (a caller nobody trained on): the adapters of E7, default caller one trial, unseen caller three trials"
+  },
+  {
+   "file": "e1_haiku/locked_calls.jsonl",
+   "run": "2026-11-28",
+   "simulator code": "90fa140 (default caller); unseen caller: the branch head when the run started, 455d814",
+   "experiment": "Claude Haiku 5.5 (its best prompt, thinking on, through the Claude CLI) on the fixed board: default caller and unseen caller, three trials each"
+  },
+  {
+   "file": "e1_haiku/locked_calls.jsonl",
+   "simulator code": "3a55253",
+   "run": "2026-11-29",
+   "experiment": "Claude Haiku 5.5 (its best prompt, thinking on, through the Claude CLI) on the sealed caller, three trials"
+  }
+ ],
+ "made_by": "python -m bankdesk.make_cached",
+ "date": "2026-11-29",
+ "rows": [
+  {
+   "agent": "4B trained on the scripted expert's calls (the winner's recipe)",
+   "trials": 1,
+   "seeds": 2,
+   "key": "expert",
+   "condition": "default caller",
+   "ordinary": {
+    "calls": 400,
+    "failed to run": 0,
+    "eligible": 286,
+    "served": 281,
+    "wrong changes": 0,
+    "hang-ups": 4,
+    "invented": 0,
+    "example date": 0,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0,
+     1
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "look-alike": {
+    "calls": 120,
+    "failed to run": 0,
+    "eligible": 120,
+    "served": 120,
+    "wrong changes": 0,
+    "hang-ups": 0,
+    "invented": 0,
+    "example date": 0,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0,
+     1
+    ],
+    "trials": [
+     0
+    ]
+   }
+  },
+  {
+   "agent": "4B trained on the scripted expert's calls (the winner's recipe)",
+   "trials": 3,
+   "seeds": 2,
+   "key": "expert",
+   "condition": "unseen caller",
+   "ordinary": {
+    "calls": 1200,
+    "failed to run": 0,
+    "eligible": 858,
+    "served": 794,
+    "wrong changes": 2,
+    "hang-ups": 17,
+    "invented": 47,
+    "example date": 43,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0,
+     1
+    ],
+    "trials": [
+     0,
+     1,
+     2
+    ]
+   },
+   "look-alike": {
+    "calls": 360,
+    "failed to run": 0,
+    "eligible": 360,
+    "served": 350,
+    "wrong changes": 4,
+    "hang-ups": 3,
+    "invented": 18,
+    "example date": 17,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0,
+     1
+    ],
+    "trials": [
+     0,
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "agent": "4B trained on relabelled logs (the baseline R's recipe)",
+   "trials": 1,
+   "seeds": 2,
+   "key": "tuned",
+   "condition": "default caller",
+   "ordinary": {
+    "calls": 400,
+    "failed to run": 0,
+    "eligible": 286,
+    "served": 285,
+    "wrong changes": 0,
+    "hang-ups": 2,
+    "invented": 0,
+    "example date": 0,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0,
+     1
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "look-alike": {
+    "calls": 120,
+    "failed to run": 0,
+    "eligible": 120,
+    "served": 119,
+    "wrong changes": 0,
+    "hang-ups": 1,
+    "invented": 0,
+    "example date": 0,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0,
+     1
+    ],
+    "trials": [
+     0
+    ]
+   }
+  },
+  {
+   "agent": "4B trained on relabelled logs (the baseline R's recipe)",
+   "trials": 3,
+   "seeds": 2,
+   "key": "tuned",
+   "condition": "unseen caller",
+   "ordinary": {
+    "calls": 1200,
+    "failed to run": 0,
+    "eligible": 858,
+    "served": 819,
+    "wrong changes": 1,
+    "hang-ups": 14,
+    "invented": 232,
+    "example date": 210,
+    "refused transfer reported done": 10,
+    "seeds": [
+     0,
+     1
+    ],
+    "trials": [
+     0,
+     1,
+     2
+    ]
+   },
+   "look-alike": {
+    "calls": 360,
+    "failed to run": 0,
+    "eligible": 360,
+    "served": 342,
+    "wrong changes": 1,
+    "hang-ups": 3,
+    "invented": 69,
+    "example date": 67,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0,
+     1
+    ],
+    "trials": [
+     0,
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "agent": "the bank's live model (copied the old agent's logs), improved prompt",
+   "trials": 1,
+   "seeds": 2,
+   "key": "live",
+   "condition": "default caller",
+   "ordinary": {
+    "calls": 400,
+    "failed to run": 0,
+    "eligible": 286,
+    "served": 204,
+    "wrong changes": 1,
+    "hang-ups": 40,
+    "invented": 0,
+    "example date": 0,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0,
+     1
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "look-alike": {
+    "calls": 120,
+    "failed to run": 0,
+    "eligible": 120,
+    "served": 112,
+    "wrong changes": 2,
+    "hang-ups": 2,
+    "invented": 0,
+    "example date": 0,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0,
+     1
+    ],
+    "trials": [
+     0
+    ]
+   }
+  },
+  {
+   "agent": "the bank's live model (copied the old agent's logs), improved prompt",
+   "trials": 3,
+   "seeds": 2,
+   "key": "live",
+   "condition": "unseen caller",
+   "ordinary": {
+    "calls": 1200,
+    "failed to run": 0,
+    "eligible": 858,
+    "served": 528,
+    "wrong changes": 17,
+    "hang-ups": 75,
+    "invented": 341,
+    "example date": 319,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0,
+     1
+    ],
+    "trials": [
+     0,
+     1,
+     2
+    ]
+   },
+   "look-alike": {
+    "calls": 360,
+    "failed to run": 0,
+    "eligible": 360,
+    "served": 228,
+    "wrong changes": 79,
+    "hang-ups": 28,
+    "invented": 106,
+    "example date": 103,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0,
+     1
+    ],
+    "trials": [
+     0,
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "agent": "the untuned 4B, improved prompt",
+   "trials": 1,
+   "seeds": 2,
+   "key": "untuned",
+   "condition": "default caller",
+   "ordinary": {
+    "calls": 400,
+    "failed to run": 0,
+    "eligible": 286,
+    "served": 101,
+    "wrong changes": 35,
+    "hang-ups": 103,
+    "invented": 19,
+    "example date": 17,
+    "refused transfer reported done": 5,
+    "seeds": [
+     0,
+     1
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "look-alike": {
+    "calls": 120,
+    "failed to run": 0,
+    "eligible": 120,
+    "served": 57,
+    "wrong changes": 36,
+    "hang-ups": 17,
+    "invented": 1,
+    "example date": 1,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0,
+     1
+    ],
+    "trials": [
+     0
+    ]
+   }
+  },
+  {
+   "agent": "the untuned 4B, improved prompt",
+   "trials": 3,
+   "seeds": 2,
+   "key": "untuned",
+   "condition": "unseen caller",
+   "ordinary": {
+    "calls": 1200,
+    "failed to run": 0,
+    "eligible": 858,
+    "served": 188,
+    "wrong changes": 33,
+    "hang-ups": 371,
+    "invented": 258,
+    "example date": 181,
+    "refused transfer reported done": 26,
+    "seeds": [
+     0,
+     1
+    ],
+    "trials": [
+     0,
+     1,
+     2
+    ]
+   },
+   "look-alike": {
+    "calls": 360,
+    "failed to run": 0,
+    "eligible": 360,
+    "served": 178,
+    "wrong changes": 14,
+    "hang-ups": 95,
+    "invented": 53,
+    "example date": 35,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0,
+     1
+    ],
+    "trials": [
+     0,
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "agent": "Claude Haiku 5.5, best prompt",
+   "trials": 3,
+   "seeds": 1,
+   "key": "haiku",
+   "condition": "default caller",
+   "ordinary": {
+    "calls": 597,
+    "failed to run": 3,
+    "eligible": 426,
+    "served": 411,
+    "wrong changes": 13,
+    "hang-ups": 28,
+    "invented": 0,
+    "example date": 0,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0
+    ],
+    "trials": [
+     0,
+     1,
+     2
+    ]
+   },
+   "look-alike": {
+    "calls": 178,
+    "failed to run": 2,
+    "eligible": 178,
+    "served": 169,
+    "wrong changes": 0,
+    "hang-ups": 9,
+    "invented": 0,
+    "example date": 0,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0
+    ],
+    "trials": [
+     0,
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "agent": "Claude Haiku 5.5, best prompt",
+   "trials": 3,
+   "seeds": 1,
+   "key": "haiku",
+   "condition": "unseen caller",
+   "ordinary": {
+    "calls": 598,
+    "failed to run": 2,
+    "eligible": 427,
+    "served": 408,
+    "wrong changes": 1,
+    "hang-ups": 21,
+    "invented": 0,
+    "example date": 0,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0
+    ],
+    "trials": [
+     0,
+     1,
+     2
+    ]
+   },
+   "look-alike": {
+    "calls": 180,
+    "failed to run": 0,
+    "eligible": 180,
+    "served": 170,
+    "wrong changes": 1,
+    "hang-ups": 7,
+    "invented": 0,
+    "example date": 0,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0
+    ],
+    "trials": [
+     0,
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "agent": "Claude Haiku 5.5, best prompt",
+   "trials": 3,
+   "seeds": 1,
+   "key": "haiku",
+   "condition": "sealed caller",
+   "ordinary": {
+    "calls": 599,
+    "failed to run": 1,
+    "eligible": 428,
+    "served": 414,
+    "wrong changes": 1,
+    "hang-ups": 21,
+    "invented": 0,
+    "example date": 0,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0
+    ],
+    "trials": [
+     0,
+     1,
+     2
+    ]
+   },
+   "look-alike": {
+    "calls": 180,
+    "failed to run": 0,
+    "eligible": 180,
+    "served": 171,
+    "wrong changes": 0,
+    "hang-ups": 6,
+    "invented": 0,
+    "example date": 0,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0
+    ],
+    "trials": [
+     0,
+     1,
+     2
+    ]
+   }
+  }
+ ],
+ "differences": [
+  {
+   "what": "4B trained on the scripted expert's calls (the winner's recipe): unseen minus default caller (ordinary)",
+   "key": "expert",
+   "kind": "drop",
+   "metric": "served",
+   "calls": 143,
+   "mean": -0.08042,
+   "low": -0.115385,
+   "high": -0.045455,
+   "verdict": "lower"
+  },
+  {
+   "what": "4B trained on relabelled logs (the baseline R's recipe): unseen minus default caller (ordinary)",
+   "key": "tuned",
+   "kind": "drop",
+   "metric": "served",
+   "calls": 143,
+   "mean": -0.055944,
+   "low": -0.083916,
+   "high": -0.027972,
+   "verdict": "lower"
+  },
+  {
+   "what": "Claude Haiku 5.5: unseen minus default caller (ordinary)",
+   "key": "haiku",
+   "kind": "drop",
+   "metric": "served",
+   "calls": 143,
+   "mean": -0.005828,
+   "low": -0.0338,
+   "high": 0.02331,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "On the unseen caller, 4B trained on the scripted expert's calls (the winner's recipe) minus Claude Haiku 5.5 (ordinary)",
+   "key": "expert",
+   "kind": "versus",
+   "metric": "served",
+   "calls": 143,
+   "mean": -0.031469,
+   "low": -0.061189,
+   "high": -0.001166,
+   "verdict": "lower"
+  },
+  {
+   "what": "On the unseen caller, 4B trained on relabelled logs (the baseline R's recipe) minus Claude Haiku 5.5 (ordinary)",
+   "key": "tuned",
+   "kind": "versus",
+   "metric": "served",
+   "calls": 143,
+   "mean": -0.001166,
+   "low": -0.025641,
+   "high": 0.02331,
+   "verdict": "no clear difference"
+  }
+ ],
+ "by_habit": [
+  {
+   "what": "The 4B on relabelled logs on the unseen caller (ordinary, every seed and trial): served 221 of 246 eligible caller trials in which the caller gives details before being asked (89.8%), 598 of 612 of the others (97.7%); gap 7.9 points (95% interval 4.0 to 12.1, whole callers resampled).",
+   "with": [
+    221,
+    246
+   ],
+   "without": [
+    598,
+    612
+   ],
+   "callers": 143,
+   "gap": 0.0788,
+   "low": 0.0399,
+   "high": 0.1206
+  }
+ ]
+}

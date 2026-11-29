@@ -71,7 +71,7 @@ from the hub URL).
 | Method, path | Body | Returns |
 |---|---|---|
 | `GET /v1/me` | | `{user, table, name}` |
-| `GET /v1/status` | | `{workers: [{id, gpu, healthy, state, loaded_adapters, inflight, max_jobs, running_jobs}], queue_length, running_jobs, base_model, event_calls, claude: {available, backend, cache_entries}}` (`event_calls`: calls per test set every notebook runs) |
+| `GET /v1/status` | | `{workers: [{id, gpu, healthy, state, loaded_adapters, inflight, max_jobs, running_jobs}], queue_length, running_jobs, base_model, event_calls, claude: {available, backend, cache_entries}}` (`event_calls`: calls per test set, as the organisers set it; the notebooks' live comparisons run a fixed 30) |
 | `GET /v1/models` | | OpenAI list of the models this user may use |
 | `POST /v1/chat/completions` | OpenAI chat completion request (non-streaming; `stream: true` returns 400) | OpenAI chat completion response, plus header `x-workshop-latency-ms` and, for Claude, `x-workshop-cache: hit\|miss` |
 | `POST /v1/files` | multipart, field `file` (JSONL, at most 20 MB and 20,000 lines, each a JSON object; 200 MB per person in all) | `{id, filename, bytes, lines, created_at}` |
@@ -214,7 +214,7 @@ The fixes and design tables show requests carried out next to dollars.
 `CLAUDE_MAX_CONCURRENCY`, `JOB_TIMEOUT_S`, `CACHE_TRAINING` (1), `VLLM_STOP_TOKEN_IDS` (default from
 `BASE_MODEL`'s tokenizer), `VLLM_MODEL_MS_BASE` and `VLLM_MODEL_MS_ADAPTER` (`a,b,c`: model time in ms =
 a + b × prompt tokens + c × completion tokens; defaults per model in `config.py`), `EVENT_CALLS`
-(calls per test set the notebooks run: 12 by default, 50 as the hub install writes it),
+(calls per test set reported in `/v1/status`: 12 by default, 50 as the hub install writes it),
 `PREDICTION_QUESTIONS` (optional: when set, only these question ids are accepted). One process
 (uvicorn, asyncio); SQLite in WAL mode under `DATA_DIR`; files under `DATA_DIR/files`, adapters under
 `DATA_DIR/adapters`.
@@ -310,13 +310,42 @@ about the workshop task: `bankdesk` turns logged calls into this format.
     `baselines.json`, keeping every call's outcome so notebooks can pair calls. The file names where its
     numbers come from (`backend`: real models, or scripted models for laptop mode and the tests, as in
     the sample file in the repo), the event and the base model. `--merge`, `--verify`, `--post-room` and
-    `--warm-claude` are the steps `./workshop prepare` runs.
-  - `bankdesk.fixes`: fix one failure. The live model `shared/live`; five failure types (`impostor`,
+    `--warm-claude` are the steps the earlier `./workshop prepare` ran (it no longer does: the notebooks read none
+    of it).
+  - `bankdesk.audit`: the helpers of notebooks 00 to 03. Live runs use the first 30 calls of the locked
+    ordinary set on the fixed board (guards on, measured-scale patience), or a lever's development set. `run_pair` runs one agent twice on
+    the same calls (settings before and after) and `compare` two agents; both report the three numbers
+    (eligible callers served, wrong changes, hang-ups) and the calls in which a tool got a value the caller
+    never said, on the calls that ran in both arms, with paired differences and 95% bootstrap intervals over
+    calls (training seeds averaged within a call). A rerun retries only the calls that failed to run.
+    `invented_values` flags values the caller never said (a date of birth whose year was never said, a name with
+    words never said, the tool descriptions' example values); `invented_calls` lists a run's lost and flagged
+    calls and falls back to the stored calls of the real model when a scripted stand-in cannot show the break;
+    `show_call` prints a call with the flags, the ledger (the bank's changes next to what the caller wanted) and
+    the three numbers. Stored results are read from `content/data/cached/`: `fix_table`, `stored_fix` and
+    `show_e9_call` show the organisers' training-data runs (E9, and E10 when stored) and `final_board` the
+    locked results. `models.json` names the organisers' adapters, `live`, `baseline` (R) and `fix` (RH)
+    (`get_agent("baseline")`); when one is not available, and on a laptop (where a script answers for every
+    model), a scripted stand-in plays it and every cell says so. `start_run("run 1")` trains a person's adapters
+    of one run of `training.json` one after the other in a background thread and returns at once: deterministic
+    adapter names (run, arm, size), each person's own seed for the draw and the training, the data drawn as the
+    organisers' sizing run draws it (`training_rows`: copy, relabel, habits, relabel+habits); a rerun or the next
+    notebook picks up adapters already trained and runs already queued or training, waits for the person's other
+    active run, and looks again on a 409. `TrainingRun.agents()` waits and returns the adapters, replacing a
+    missing one by the organisers' model of the same recipe (and never posting it). The levers without training:
+    `score_the_right_thing`, `readback_prompt` and `prompt_with`, `lever_table` (stored levers), `cost_table`.
+    `retry_calls` and `claimed_done` find a refused transfer reported to the caller as done; `seed_note` puts the
+    organisers' seed spread beside a single run. `post_result` posts a lever's paired result (own adapters only)
+    and `room_levers` pools everyone's latest post per lever with a 95% bootstrap interval across people. `vote`
+    posts to the room view and carries on, saying so, when the room view is not reachable.
+  - `bankdesk.make_cached`: writes `content/data/cached/` from the organisers' simulation runs (`--runs`),
+    naming every file's source and date.
+  - `bankdesk.fixes`: fix one failure (the earlier notebook 02; the scenario checks still use it). The live model `shared/live`; five failure types (`impostor`,
     `misheard`, `second-check`, `phone-limit`, `repeats-itself`), each with the score causes it covers,
     30 test calls of its own and the logged calls that belong to it. `mystery_calls` plays some of the
     live model's failed test calls again without saying what went wrong, and `reveal` puts each guess
     next to the cause. Round 1, `obvious_fix` and `obvious_fix_data`: the logged calls of a failure
-    corrected with hindsight, the same examples for everyone, trained and scored by `prepare`. Building
+    corrected with hindsight, the same examples for everyone, trained and scored by the earlier `prepare`. Building
     blocks that return plain example lists: `relabeled`, `generated`, `ordinary` and `from_logs`; `mix`
     puts blocks together (a fix has 50 to 150 examples) and `describe` shows what a set teaches.
     `train_fix` continues `shared/live` (or another start) with `init_adapter`; `check` runs a fix on its
@@ -327,16 +356,21 @@ about the workshop task: `bankdesk` turns logged calls into this format.
     `post` sends it to the room view with the recipe `fix:<failure>|<sources>`.
   - `bankdesk.mock_policy`: the scripted agents behind dev mode, so that `base`, adapters and `claude`
     behave differently and the notebooks show meaningful numbers without a GPU.
-- `content/notebooks/`: `00_start_here`, `01_what_you_care_about`, `02_fix_one_failure`.
-  `content/held/notebooks/03_the_rule_changes` is held back: the hub installs it next to the live
-  content, and `./workshop release-notebooks` copies it in, after which `ws.update_notebooks()`
-  delivers it. `content/extras/design_your_data` is optional. `content/build_notebooks.py` writes all of
-  them; never edit the `.ipynb` files.
-- Prediction questions the notebooks use: `most-dollars`, `most-accurate`, `best-design`,
-  `<failure>-fix-works`, `<failure>-fix-breaks-ordinary`, `score-<design>-<size>`, `rule-<recipe>` and
-  `fix-<failure cause>`.
-- `content/data/`: the logged calls, generated by `python -m bankdesk.make_data`, and the shipped
-  baselines. All of it is synthetic.
+- `content/notebooks/`: `00_start_here`, `01_the_labels`, `02_the_break_and_the_fix`,
+  `03_the_room_and_production`. Notebooks held back
+  until `./workshop release-notebooks` would go to `content/held/notebooks/`, optional ones to
+  `content/extras/`; there are none now. `content/build_notebooks.py` writes all of them; never edit the
+  `.ipynb` files.
+- Prediction questions the notebooks use: `lookalike-served-copy`, `lookalike-served-relabel`,
+  `code-check-fixes-it`, `refusal-completed-of-30`, `refusal-what-to-add`. Leaderboard recipes the notebooks post:
+  `run1-copy`, `run1-relabel`, `refusal` and `run2-narrow`, `run2-mixed` (each with both arms' numbers; every post
+  after run 1 carries `arm_relabel`, so the room splits by arm).
+- `content/data/`: the logged calls (`logs.jsonl`, `logs_habits.jsonl`), generated by
+  `python -m bankdesk.make_data`, the caller wordings, the shipped baselines, and `cached/`: the stored
+  results of the notebooks (small: the first 30 locked calls per condition, a few calls that show why a fix holds
+  or not, summary tables of the full locked sets over every stored seed and trial, including the training-data
+  runs E9 and E10, the levers without training, cost per call), `models.json` and `training.json`. All of it is
+  synthetic.
 
 ## Hub
 
