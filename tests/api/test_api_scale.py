@@ -497,4 +497,4 @@ def test_file_transfers_get_enough_threads(api: ApiHarness) -> None:
     async def tokens() -> float:
         return anyio.to_thread.current_default_thread_limiter().total_tokens
 
-    assert api.c.portal.call(tokens) == FILE_THREADS >= 200
+    assert api.c.portal.call(tokens) == FILE_THREADS >= 64

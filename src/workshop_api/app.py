@@ -232,7 +232,8 @@ async def _send_json(send: Any, status: int, body: dict[str, Any]) -> None:
     await send({"type": "http.response.body", "body": data})
 
 
-FILE_THREADS = 256  # anyio threads for file reads and writes (Starlette uses them for uploads and downloads)
+FILE_THREADS = 64  # anyio threads for file reads and writes (Starlette uses them for uploads and downloads);
+# more made the API grow to several GB (each thread's malloc arena), hence also MALLOC_ARENA_MAX in hub.env
 CHECKPOINT_EVERY_S = 10.0  # the database's WAL is copied back in a thread this often (Database.checkpoint)
 
 
