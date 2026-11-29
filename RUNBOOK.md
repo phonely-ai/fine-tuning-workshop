@@ -154,9 +154,13 @@ while it waited fails with "the starting adapter ... changed after this run was 
    (R: the final run's seed 2 on relabelled logs) and `shared/e10-rh-s2` (RH: seed 2 with habit callers). Publish
    them under those ids or change the ids there. A missing one is played by a scripted stand-in and every cell
    says so;
-2. `content/data/cached/training.json`: the two runs each attendee trains (data kind, examples, minutes,
-   settings). Set `examples` and `minutes` from the sizing run; the notebooks print them. A changed size trains
-   a new adapter (the size is in its name);
+2. `content/data/cached/training.json`: the attendees' runs and who trains them. `capacity` is `everyone` (each
+   person trains; use it when there are at least about 0.8 GPUs per person) or `one per table` (everyone at a table
+   submits the same examples and settings, so the service trains each run once per table and every tablemate gets
+   the adapter). Run 1 trains copy or relabel at 500 examples, half the room each way; run 2 is a list of arms
+   (data kind, examples, minutes, start). The notebooks print the sizes and minutes. A changed size trains a new
+   adapter (the size is in its name). `WORKSHOP_CAPACITY=...` overrides the capacity for one session, for checking
+   both paths;
 3. the stored results in `content/data/cached/`, written from the organisers' simulation runs by
    `.venv/bin/python -m bankdesk.make_cached --runs <runs folder>` (every file names its source and date).
 
@@ -194,9 +198,11 @@ The speaker sets the times; the notebooks are paced for about 3, 12, 20 and 8 mi
 `?by=rules` or `?by=size` to group attendees' design results by one choice (default: by design). A table's
 score is its best member's result.
 
-**GPUs for the attendees' runs.** One GPU per person. Each person trains run 1 (two adapters, one after the
-other) at the top of notebook 01 and run 2 in the middle of notebook 02, as set in `training.json`. Each draws
-their own examples and seed, so no two runs are the same and the training cache does not merge them. The service
+**GPUs for the attendees' runs.** Run 1 starts at the top of notebook 01 (one adapter of 500 examples, about 7
+minutes on the event GPU, an estimate from the 300-example timing) and run 2 in the middle of notebook 02, as set in
+`training.json`. One training run fits on a GPU at a time. With `capacity: everyone` each person draws their own
+examples and seed, so no two runs are the same; with `one per table` a table's runs are identical and the training
+cache trains each once. The service
 takes one run per person at a time; the notebooks wait for a person's other run, pick up a run already queued or
 training (a rerun, or the next notebook), and never submit it twice. With fewer GPUs than people the runs queue
 and the notebooks still work; a run that is not ready when it is needed is played by the organisers' model of the

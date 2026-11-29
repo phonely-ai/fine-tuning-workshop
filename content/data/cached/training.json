@@ -1,7 +1,10 @@
 {
- "what": "The training runs each attendee makes on their own GPU: run 1 (notebook 01, two adapters one after the other) and run 2 (notebook 02). The organisers set the sizes and the minutes per run here from the sizing run; the notebooks print them. Notebook 02 refers to run 1's adapters by name (copy and relabel) and to run 2's last adapter.",
+ "what": "The training runs attendees make: run 1 (started in notebook 01: half the room trains copy, half relabel, by parity) and run 2 (notebook 02). Notebook 02 evaluates run 1's adapter and compares run 2's last adapter with the organisers' R.",
  "date": "2026-11-29",
- "status": "sizes and minutes to be set from the sizing run (300 and 500 examples, copy against relabel, a relabel patch on the live model, relabel plus out-of-order callers at 500)",
+ "status": "run 1 set from the sizing run E11 (copy 500 against relabel 500, three seeds); run 2 is not settled: the organisers are measuring a 300-turn mixed patch continued from shared/e10-r-s2",
+ "capacity": "everyone",
+ "capacity rule": "everyone: each person trains their own run (when there are at least about 0.8 GPUs per person). one per table: everyone at a table submits the same examples and settings (the table's seed and arm), so the service trains them once per table and every tablemate gets the adapter (when GPUs are fewer). The environment variable WORKSHOP_CAPACITY overrides it for one session.",
+ "minutes": "7 minutes for 500 examples on the event GPU is an estimate: 300 examples took 236 s on an RTX PRO 4500 (28 November) and 500 took 249 s on an RTX 5090 (E11). One training run per GPU at a time (two at once ran out of memory). Not yet timed at 500 on a G7.",
  "settings": {
   "epochs": 1,
   "learning_rate": 0.0002,
@@ -9,24 +12,27 @@
   "lora_rank": 16
  },
  "runs": {
-  "run 1": [
-   {
-    "name": "copy",
-    "data": "copy",
-    "examples": 500,
-    "start": "base",
-    "minutes": null,
-    "what": "the bank's logged calls, every reply as the old agent said it (mistakes included)"
-   },
-   {
-    "name": "relabel",
-    "data": "relabel",
-    "examples": 500,
-    "start": "base",
-    "minutes": null,
-    "what": "the same logged calls, every reply relabelled by the rule book from what the agent heard"
-   }
-  ],
+  "run 1": {
+   "choose": "parity",
+   "arms": [
+    {
+     "name": "copy",
+     "data": "copy",
+     "examples": 500,
+     "start": "base",
+     "minutes": 7,
+     "what": "the bank's logged calls, every reply as the old agent said it (mistakes included)"
+    },
+    {
+     "name": "relabel",
+     "data": "relabel",
+     "examples": 500,
+     "start": "base",
+     "minutes": 7,
+     "what": "the same logged calls, every reply relabelled by the rule book from what the agent heard"
+    }
+   ]
+  },
   "run 2": [
    {
     "name": "relabel + out-of-order",
@@ -44,6 +50,7 @@
   "relabel+habits": "half relabelled logged calls, half relabelled calls of habit callers (logs_habits.jsonl)",
   "habits": "relabelled calls of habit callers only (for a patch continued from another adapter)"
  },
+ "draw": "every kind is drawn as the sizing run (eval/workshop_v2/e11_sizes.py) draws it: the copied turns (recipes.build all-logged-fixed), the relabelled turns (onpolicy.label_calls, select all) and the habit-caller turns, shuffled in that order by one random.Random(4000 + seed); relabel+habits of n takes relabelled turns n to 1.5 n and habit turns 0 to n/2",
  "start": "base: a fresh adapter on the base model; or the name of an organiser adapter in models.json (for example live) to continue training it",
  "patches": "An arm with start set to an organiser model continues that adapter (a patch). Give a patch mixed data (relabel+habits), not habit turns alone: in the final run E10, R continued on 150 habit-caller turns only added 16 to 23 hang-ups per 100 calls, mostly impostors and callers who must be refused (content/data/cached/e10.json): a narrow patch breaks how calls end."
 }

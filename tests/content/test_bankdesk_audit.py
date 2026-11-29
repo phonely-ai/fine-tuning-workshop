@@ -16,7 +16,7 @@ CACHED = Path(__file__).resolve().parents[2] / "content" / "data" / "cached"
 CALL_FILES = ("calls_ledger.jsonl", "calls_haiku_old_board.jsonl", "calls_haiku_fixed_board.jsonl", "calls_tuned.jsonl",
               "calls_e9.jsonl", "calls_e10.jsonl")
 TABLE_FILES = ("old_board.json", "fixed_board.json", "unseen_caller.json", "clocks.json", "e9.json", "e10.json",
-               "levers.json", "cost.json", "cards_large_transfer.json")
+               "levers.json", "cost.json", "cards_large_transfer.json", "cards_fresh.json")
 
 
 def card(**kw) -> Scenario:
@@ -175,9 +175,12 @@ def test_the_shipped_models_json_names_the_live_model_r_and_rh_with_stand_ins_th
     assert "R" in cfg["baseline"]["label"] and "RH" in cfg["fix"]["label"]
     assert (cfg["live"]["adapter"], cfg["baseline"]["adapter"], cfg["fix"]["adapter"]) == (
         "shared/live", "shared/e10-r-s2", "shared/e10-rh-s2")
-    runs = json.loads((CACHED / "training.json").read_text())["runs"]
-    assert [a["name"] for a in runs["run 1"]] == ["copy", "relabel"] and len(runs["run 2"]) == 1
-    assert all(a["data"] in audit.DATA_KINDS for arms in runs.values() for a in arms)
+    training = json.loads((CACHED / "training.json").read_text())
+    run1, run2 = training["runs"]["run 1"], training["runs"]["run 2"]
+    assert training["capacity"] in audit.CAPACITY and run1["choose"] == "parity"
+    assert [(a["name"], a["data"], a["examples"], a["minutes"]) for a in run1["arms"]] == [
+        ("copy", "copy", 500, 7), ("relabel", "relabel", 500, 7)]
+    assert all(a["data"] in audit.DATA_KINDS for a in [*run1["arms"], *run2])
 
 
 # -- the stored results --------------------------------------------------------------------------------
@@ -407,7 +410,7 @@ def test_the_refusal_lever_posts_the_organisers_model_but_never_a_stand_in(monke
     pair = audit.Pair(calls([False] * 10), calls([True] * 10), "as it is", "yours", False, "shared/e10-r-s2",
                       "shared/e10-r-s2")
     audit.post_result("refusal", pair)
-    audit.post_result("lever1", pair)  # not the person's own adapters: not posted
+    audit.post_result("lever5", pair)  # not the person's own adapters: not posted
     pair.stand_in = True
     audit.post_result("refusal", pair)
     assert posted == ["refusal"] and capsys.readouterr().out.count("not posted") == 2
@@ -508,8 +511,8 @@ def test_a_failed_adapter_is_played_by_the_organisers_model_and_never_posted(ser
     assert models["copy"].model == "shared/live" and models["copy"].stand_in
     assert "GPU lost" in capsys.readouterr().out
     pair = audit.Pair(calls([True] * 10), calls([True] * 10), "a", "b", models["copy"].stand_in,
-                      models["copy"].model, models["relabel"].model)
-    audit.post_result("lever1", pair)
+                      models["copy"].model, models["copy"].model)
+    audit.post_result("lever5", pair)
     assert "not posted" in capsys.readouterr().out
 
 
@@ -535,6 +538,64 @@ def test_laptop_mode_is_the_services_answer_and_a_network_error_is_asked_again(m
     vllm = {"choices": [{"message": {"content": "Hi"}}], "workshop": {"backend": "vllm"}}
     monkeypatch.setattr(audit, "_ws", lambda: SimpleNamespace(chat=lambda *a, **k: vllm))
     assert audit.scripted_backend() is False and audit._SCRIPTED == [False]
+
+
+def test_each_person_or_each_table_owns_a_run_with_its_own_seed_and_arm():
+    me, mate, other = (audit.who_trains(u) for u in ("07-maria", "07-ana", "08-li"))
+    assert len({me[1], mate[1], other[1]}) == 3 and me[0] == "07-maria"
+    parities = {audit.who_trains(f"{t:02d}-p{i}")[2] for t in range(10) for i in range(10)}
+    assert parities == {0, 1}  # about half the room each way
+    t_me, t_mate, t_other = (audit.who_trains(u, "one per table") for u in ("07-maria", "07-ana", "08-li"))
+    assert t_me == t_mate and t_me[0] == "table 07" and t_me[2] == 1 and t_other[2] == 0 and t_other[1] != t_me[1]
+    with pytest.raises(ValueError):
+        audit.who_trains("07-maria", "everyone twice")
+
+
+PARITY = {"settings": RUNS["settings"], "runs": {"run 1": {"choose": "parity", "arms": [
+    {"name": "copy", "data": "copy", "examples": 10}, {"name": "relabel", "data": "relabel", "examples": 10}]}}}
+
+
+def test_run_1_trains_one_arm_by_parity_and_a_table_trains_it_once(service, monkeypatch, capsys):
+    monkeypatch.setattr(audit, "training_config", lambda: dict(PARITY))
+    fake = service()
+    run = audit.start_run("run 1")
+    run.agents()
+    _, seed, parity = audit.who_trains("03-ana")
+    assert len(fake.trained) == 1 and run.arm == ("copy", "relabel")[parity]
+    assert fake.trained[0]["recipe"]["seed"] == seed and "half the room trains copy" in capsys.readouterr().out
+    # One per table: tablemates submit the same examples and settings, so the service trains them once.
+    recipes = []
+    for user in ("03-ana", "03-bo"):
+        monkeypatch.setattr(audit, "_TRAINING", {})
+        monkeypatch.setattr(audit, "training_config", lambda: {**PARITY, "capacity": "one per table"})
+        fake = service()
+        fake.me = lambda user=user: {"user": user, "table": 3}
+        audit.start_run("run 1").agents()
+        recipes.append((fake.trained[0]["name"], fake.trained[0]["recipe"]))
+    assert recipes[0] == recipes[1] and recipes[0][1]["seed"] == audit.who_trains("03-x", "one per table")[1]
+    assert "One run per table" in capsys.readouterr().out
+
+
+def test_the_capacity_can_be_set_for_one_session(monkeypatch):
+    monkeypatch.setenv("WORKSHOP_CAPACITY", "one per table")
+    assert audit.training_config()["capacity"] == "one per table"
+
+
+def test_the_pools_follow_the_sizing_runs_single_random_sequence(monkeypatch):
+    import random as rnd
+
+    from bankdesk import onpolicy, recipes
+
+    copy, relab = [{"c": i} for i in range(30)], [{"r": i} for i in range(20)]
+    monkeypatch.setattr(recipes, "build", lambda design, logs: list(copy))
+    monkeypatch.setattr(onpolicy, "label_calls", lambda logs, select="all": list(relab))
+    monkeypatch.setattr("bankdesk.data.load_logs", lambda n=None: [])
+    monkeypatch.setattr(audit, "_POOLS", {})
+    rng = rnd.Random(4000 + 5)
+    want_copy, want_relab = list(copy), list(relab)
+    rng.shuffle(want_copy)
+    rng.shuffle(want_relab)
+    assert list(audit._pool("relabel", 5)) == want_relab and list(audit._pool("copy", 5)) == want_copy
 
 
 def test_training_rows_draw_as_the_sizing_run_does(monkeypatch):
@@ -583,14 +644,57 @@ def test_the_read_back_line_changes_rule_2_only():
 
 
 def test_the_stored_levers_and_costs_print_their_sources(capsys):
-    for name in ("code checks", "prompt", "perfect transcript", "relabel", "selection", "refusal message"):
+    for name in ("code checks", "prompt", "perfect transcript", "relabel", "selection", "refusal message",
+                 "hands-on size"):
         assert audit.lever_table(name) is not None
     assert audit.lever_table("no such lever") is None
     costs = audit.cost_table()
     assert costs.loc["Claude Haiku 5.5", "price per call"] == "$0.0022"
     assert audit.starting_point().shape[0] == 4
     out = capsys.readouterr().out
-    assert out.count("Source:") >= 8 and "pending" in out and "13 to 17 times less" in out
+    assert out.count("Source:") >= 9 and "pending" in out and "13 to 17 times less" in out
+
+
+# -- run 1 on fresh calls, and the room's two halves ----------------------------------------------------------
+
+
+def test_run_1_is_scored_on_fresh_cards_and_posted_with_its_arm(monkeypatch, capsys):
+    meta = json.loads((CACHED / "cards_fresh.json").read_text())
+    assert (len(meta["ordinary"]), len(meta["look-alike"])) == (30, 20)
+    fresh = {a["id"] for kind in ("ordinary", "look-alike") for c in meta[kind] for a in c["accounts"]}
+    assert not fresh & scenarios.evaluation_account_ids()
+    monkeypatch.setattr(audit, "_RUNS", {})
+    monkeypatch.setattr(audit, "fresh_calls", lambda kind: [audit.Scenario.from_dict(c) for c in meta[kind][:3]])
+    stub = SimpleNamespace(agent=lambda: audit.Agent("oracle", "your relabel model"), arm="relabel")
+    result = audit.evaluate_run1(stub)
+    assert set(result.calls) == {"ordinary", "look-alike"} and len(result.table()) == 2
+    posted: list[dict] = []
+    fake = SimpleNamespace(me=lambda: {"user": "03-ana"}, submit=lambda model, metrics, recipe, notes="":
+                           posted.append({"model": model, "metrics": metrics, "recipe": recipe}))
+    monkeypatch.setattr(audit, "_ws", lambda: fake)
+    audit.post_run1(result)  # the oracle is not the person's adapter: not posted
+    own = audit.RunResult(audit.Agent("03-ana/run-1-relabel-500", "your relabel model"), "relabel",
+                          {"ordinary": calls([True] * 3 + [False]), "look-alike": calls([True, False])})
+    audit.post_run1(own)
+    assert [p["recipe"] for p in posted] == ["run1-relabel"] and posted[0]["metrics"]["served_ordinary"] == 0.75
+    assert posted[0]["metrics"]["served_lookalike"] == 0.5 and "not posted" in capsys.readouterr().out
+
+
+def test_the_room_puts_both_halves_of_run_1_side_by_side(monkeypatch, capsys):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    entries = [{"user": f"0{i}-c", "recipe": "run1-copy", "served_ordinary": 0.7, "served_lookalike": lk,
+                "created_at": "2026-12-01T10:00:00Z"} for i, lk in enumerate((0.0, 0.1, 0.6))]
+    entries += [{"user": f"0{i}-r", "recipe": "run1-relabel", "served_ordinary": 0.95, "served_lookalike": lk,
+                 "created_at": "2026-12-01T10:00:00Z"} for i, lk in enumerate((0.9, 1.0, 0.95, 0.85))]
+    monkeypatch.setattr(audit, "_ws", lambda: SimpleNamespace(leaderboard=lambda: entries))
+    room = audit.room_run1()
+    assert room.loc["run 1, copy", "people"] == 3 and room.loc["run 1, relabel", "people"] == 4
+    assert "people from 0% to 60%" in room.loc["run 1, copy", "look-alike"]
+    assert room.loc["relabel minus copy, across people", "look-alike"].startswith("+69.2 points (95% interval")
+    assert "seed 2: 99 of 143; 39 of 60" in capsys.readouterr().out
+    assert audit.room_dots() is not None
 
 
 # -- the room: each person's run is one repeat ---------------------------------------------------------------
@@ -598,21 +702,21 @@ def test_the_stored_levers_and_costs_print_their_sources(capsys):
 
 def test_a_lever_is_posted_with_both_arms_and_the_room_pools_people(monkeypatch, capsys):
     posted: list[dict] = []
-    entries = [{"user": f"0{i}-p", "recipe": "lever1", "served_change": ch, "invented_change": 0.0,
+    entries = [{"user": f"0{i}-p", "recipe": "lever5", "served_change": ch, "invented_change": 0.0,
                 "created_at": f"2026-12-01T10:0{i}:00Z"} for i, ch in enumerate((0.1, 0.2, 0.3, 0.2))]
-    entries.append({"user": "00-p", "recipe": "lever1", "served_change": 0.5, "created_at": "2026-12-01T09:00:00Z"})
+    entries.append({"user": "00-p", "recipe": "lever5", "served_change": 0.5, "created_at": "2026-12-01T09:00:00Z"})
     fake = SimpleNamespace(me=lambda: {"user": "03-ana"}, leaderboard=lambda: entries,
                            submit=lambda model, metrics, recipe, notes="": posted.append(
                                {"model": model, "metrics": metrics, "recipe": recipe}))
     monkeypatch.setattr(audit, "_ws", lambda: fake)
-    pair = audit.Pair(calls([True] * 5 + [False] * 5), calls([True] * 9 + [False]), "copy", "relabel", False,
-                      "03-ana/run-1-copy-10", "03-ana/run-1-relabel-10")
-    audit.post_result("lever1", pair)
+    pair = audit.Pair(calls([True] * 5 + [False] * 5), calls([True] * 9 + [False]), "default", "unseen", False,
+                      "03-ana/run-1-relabel-10", "03-ana/run-1-relabel-10")
+    audit.post_result("lever5", pair)
     m = posted[0]["metrics"]
-    assert posted[0]["recipe"] == "lever1" and m["served_first"] == 0.5 and m["served_second"] == 0.9
+    assert posted[0]["recipe"] == "lever5" and m["served_first"] == 0.5 and m["served_second"] == 0.9
     assert m["served_change"] == pytest.approx(0.4) and "dollars_per_call" in m
     room = audit.room_levers()
-    row = room.loc[next(i for i in room.index if i.startswith("lever1"))]
+    row = room.loc[next(i for i in room.index if i.startswith("lever5"))]
     # Each person's latest post counts once: the older post of 00-p is replaced by its newer one.
     assert row["people"] == 4 and row["change in eligible callers served"].startswith("+20.0 points (95% interval")
     with pytest.raises(ValueError):

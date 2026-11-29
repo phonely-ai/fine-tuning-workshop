@@ -1355,37 +1355,69 @@ ACTIVE = ("queued", "running")
 # The organisers' model of the same recipe, used when your adapter is not there (and on a laptop).
 FALLBACKS = {"copy": "live", "relabel": "baseline", "relabel+habits": "fix", "habits": "fix"}
 DATA_KINDS = ("copy", "relabel", "habits", "relabel+habits")
+CAPACITY = ("everyone", "one per table")
+POOL_ORDER = ("copy", "relabel", "habits")
 
 
 def training_config() -> dict:
-    """``training.json``: the runs, their sizes and minutes (the organisers set them from the sizing run)."""
+    """``training.json``: the capacity, the runs, their sizes and minutes. The environment variable
+    WORKSHOP_CAPACITY overrides the capacity for a session (how the organisers check both paths)."""
     cfg = read_cached("training.json")
-    return cfg if isinstance(cfg, dict) else {}
+    cfg = dict(cfg) if isinstance(cfg, dict) else {}
+    if os.environ.get("WORKSHOP_CAPACITY"):
+        cfg["capacity"] = os.environ["WORKSHOP_CAPACITY"]
+    return cfg
+
+
+def _seed_of(text: str) -> int:
+    return int(hashlib.sha256(text.encode()).hexdigest(), 16) % 1_000_000
 
 
 def _user_seed(user: str) -> int:
     """Each person's own draw of examples and training seed, so the room's runs are real repeats."""
-    return int(hashlib.sha256(f"runs|{user}".encode()).hexdigest(), 16) % 1_000_000
+    return _seed_of(f"runs|{user}")
 
 
-@functools.lru_cache(maxsize=3)
+def who_trains(user: str, capacity: str = "everyone") -> tuple[str, int, int]:
+    """(whose run it is, its seed, its parity) for a person. "everyone": their own run and seed, and a parity drawn
+    from their name (about half the room each way). "one per table": their table's, so tablemates submit the same
+    examples and settings, the service trains them once, and every tablemate gets the adapter."""
+    if capacity not in CAPACITY:
+        raise ValueError(f"capacity must be one of {', '.join(CAPACITY)}, not {capacity!r}")
+    if capacity == "one per table":
+        table = user.split("-", 1)[0]
+        return f"table {table}", _seed_of(f"runs|table {table}"), (int(table) if table.isdigit() else
+                                                                    _seed_of(table)) % 2
+    return user, _user_seed(user), _seed_of(f"arm|{user}") % 2
+
+
+_POOLS: dict[int, dict] = {}
+_POOL_LOCK = threading.Lock()
+
+
 def _pool(kind: str, seed: int) -> tuple[dict, ...]:
-    """Every training turn of one kind, shuffled with your seed: "copy" (the logged agent's replies as logged),
-    "relabel" (every logged turn relabelled by the rule book from what the agent heard) or "habits" (the same for
-    calls with habit callers). A few seconds of labelling, done once per notebook."""
+    """Every training turn of one kind, shuffled as the organisers' sizing run shuffles them: one random sequence
+    from 4000 + seed over the copied turns ("copy": the logged agent's replies as logged), then the relabelled
+    ones ("relabel": every logged turn relabelled by the rule book from what the agent heard), then those of habit
+    callers ("habits"). A few seconds of labelling, done once per notebook."""
     from . import onpolicy, recipes
     from .data import load_logs
 
-    if kind == "copy":
-        ex = list(recipes.build(recipes.COPY_EVERYTHING, load_logs()))
-    elif kind == "relabel":
-        ex = list(onpolicy.label_calls(load_logs(), select="all"))
-    elif kind == "habits":
-        ex = list(onpolicy.label_calls(logs_habits(), select="all"))
-    else:
+    if kind not in POOL_ORDER:
         raise ValueError(f"unknown pool {kind!r}")
-    random.Random(f"{kind}|{seed}").shuffle(ex)
-    return tuple(ex)
+    with _POOL_LOCK:
+        have = _POOLS.setdefault(seed, {"rng": random.Random(4000 + seed)})
+        for k in POOL_ORDER[:POOL_ORDER.index(kind) + 1]:
+            if k not in have:
+                if k == "copy":
+                    ex = list(recipes.build(recipes.COPY_EVERYTHING, load_logs()))
+                elif k == "relabel":
+                    ex = list(onpolicy.label_calls(load_logs(), select="all"))
+                else:
+                    ex = list(onpolicy.label_calls(logs_habits(), select="all"))
+                have["rng"].shuffle(ex)
+                have[k] = tuple(ex)
+        return have[kind]
 
 
 def training_rows(kind: str, n: int, seed: int = 0) -> list[dict]:
@@ -1447,9 +1479,15 @@ class TrainingRun:
     (a rerun of the cell, or the next notebook) picks up the adapters already trained and the runs already queued
     or training, instead of starting them again."""
 
-    def __init__(self, run_name: str, arms: list[Arm], user: str, seed: int, settings: dict):
+    def __init__(self, run_name: str, arms: list[Arm], user: str, seed: int, settings: dict, whose: str = ""):
         self.run_name, self.arms, self.user, self.seed, self.settings = run_name, arms, user, seed, settings
+        self.whose = whose or user
         self._thread: threading.Thread | None = None
+
+    @property
+    def arm(self) -> str:
+        """The name of the run's adapter when it has one (run 1: copy or relabel)."""
+        return self.arms[-1].name
 
     def start(self) -> TrainingRun:
         self._thread = threading.Thread(target=self._work, name=f"training {self.run_name}", daemon=True)
@@ -1569,6 +1607,17 @@ class TrainingRun:
 _TRAINING: dict[str, TrainingRun] = {}
 
 
+def _run_spec(cfg: dict, run_name: str) -> tuple[str, list[dict]]:
+    """("all" or "parity", the arms) of a run in training.json: a list of arms trains them all; {"choose": "parity",
+    "arms": [a, b]} trains one, a for even parity and b for odd."""
+    spec = (cfg.get("runs") or {}).get(run_name)
+    if isinstance(spec, dict) and spec.get("arms"):
+        return spec.get("choose", "all"), list(spec["arms"])
+    if isinstance(spec, list) and spec:
+        return "all", spec
+    raise ValueError(f"training.json has no run called {run_name!r}")
+
+
 def start_run(run_name: str = "run 1") -> TrainingRun:
     """Start your training run (see training.json) in the background and return at once. Starting it again in the
     same notebook returns the same run; in another notebook it picks up what is trained or training."""
@@ -1576,20 +1625,23 @@ def start_run(run_name: str = "run 1") -> TrainingRun:
         _TRAINING[run_name].status()
         return _TRAINING[run_name]
     cfg = training_config()
-    spec = (cfg.get("runs") or {}).get(run_name)
-    if not spec:
-        raise ValueError(f"training.json has no run called {run_name!r}")
+    choose, spec = _run_spec(cfg, run_name)
     names = {f.name for f in dataclasses.fields(Arm)}
-    arms = [Arm(**{k: v for k, v in a.items() if k in names}) for a in spec]
+    every = [Arm(**{k: v for k, v in a.items() if k in names}) for a in spec]
+    capacity = cfg.get("capacity", "everyone")
     try:
         user = _ws().me()["user"]
     except Exception:  # noqa: BLE001 - offline: nothing can train
         print("The workshop service is not reachable from here, so nothing trains; the organisers' models stand in.")
+        _, _, parity = who_trains("offline", "everyone")
+        arms = [every[parity % len(every)]] if choose == "parity" else every
         run_ = TrainingRun(run_name, arms, "offline", 0, {})
         for arm in arms:
             arm.state, arm.error = "not started", "the workshop service is not reachable"
         _TRAINING[run_name] = run_
         return run_
+    whose, seed, parity = who_trains(user, capacity)
+    arms = [every[parity % len(every)]] if choose == "parity" else every
 
     try:
         trained = {a.get("id") for a in _ws().adapters()}
@@ -1606,18 +1658,198 @@ def start_run(run_name: str = "run 1") -> TrainingRun:
         start = "" if a.start == "base" else f", continuing the {a.start} model"
         return f"{a.name}: {a.examples} examples of {a.what or a.data}{start} ({minutes})"
 
+    if choose == "parity":
+        print(f"{run_name.capitalize()}: half the room trains {every[0].name}, half {every[1 % len(every)].name}. "
+              f"{'Your table' if capacity == 'one per table' else 'You'}: {arms[0].name}.")
+    if capacity == "one per table":
+        print("One run per table: everyone at your table submits the same examples and settings, so the service "
+              "trains them once and each of you gets the adapter.")
     if all(a.adapter for a in arms):
         print(f"{run_name.capitalize()} is trained:")
     else:
-        print(f"{run_name.capitalize()} trains on your GPU in the background, one adapter after the other (a run "
-              "already queued or training is picked up, not started again):")
+        print(f"{run_name.capitalize()} trains in the background (a run already queued or training is picked up, not "
+              "started again):")
     for a in arms:
         print(f"- {plan(a)}")
     if not all(a.adapter for a in arms):
         print("Carry on with the next cells; status() on this run shows how far it is.")
-    run_ = TrainingRun(run_name, arms, user, _user_seed(user), dict(cfg.get("settings") or {})).start()
+    run_ = TrainingRun(run_name, arms, user, seed, dict(cfg.get("settings") or {}), whose).start()
     _TRAINING[run_name] = run_
     return run_
+
+
+# ---------------------------------------------------------------------------------------------
+# Run 1, the room experiment: your adapter on fresh calls, and the room's two halves side by side
+# ---------------------------------------------------------------------------------------------
+
+FRESH_SETS = ("ordinary", "look-alike")
+RUN1_RECIPE = "run1-{arm}"  # the leaderboard recipe of a run 1 result
+
+
+def fresh_calls(kind: str) -> list[Scenario]:
+    """Locked-style cards nobody has used (cards_fresh.json): "ordinary" or "look-alike"."""
+    meta = read_cached("cards_fresh.json")
+    if not isinstance(meta, dict):
+        raise FileNotFoundError("content/data/cached/cards_fresh.json is missing")
+    return [Scenario.from_dict(c) for c in meta[kind]]
+
+
+@dataclass
+class RunResult:
+    """One adapter on the fresh ordinary calls and look-alike transfers."""
+
+    agent: Agent
+    arm: str
+    calls: dict[str, list[Call]]
+
+    def table(self):
+        pd = _pd()
+        rows = {f"{self.agent.label}, {kind}": _row(cs, len(cs)) for kind, cs in self.calls.items()}
+        return pd.DataFrame(rows).T[[c for c in COLUMNS if c != "calls compared"] + ["calls compared"]]
+
+
+def evaluate_run1(training: TrainingRun) -> RunResult:
+    """Your run 1 adapter (copy or relabel) on the fresh calls: ordinary calls and look-alike transfers, where a
+    misheard account number or amount still looks valid. Waits for the run."""
+    agent = training.agent()
+    _say_stand_in(agent)
+    calls = {kind: run(agent, fresh_calls(kind)) for kind in FRESH_SETS}
+    for kind, cs in calls.items():
+        print(f"{kind}: eligible callers served {_served_text(three_numbers(cs))}")
+    return RunResult(agent, training.arm, calls)
+
+
+def post_run1(result: RunResult) -> None:
+    """Post your run 1 result to the room view: eligible callers served on each set of fresh calls. Only your own
+    adapter is posted, never a stand-in."""
+    try:
+        user = _ws().me()["user"]
+    except Exception:  # noqa: BLE001 - no room view reachable
+        print("run 1: the room view is not reachable from here, so nothing was posted.")
+        return
+    if result.agent.stand_in or not _own(result.agent.model, user):
+        print("run 1: not posted, because a stand-in played your adapter; the room counts only people's own adapters.")
+        return
+    n = {kind: three_numbers(cs) for kind, cs in result.calls.items()}
+    ran = [c for cs in result.calls.values() for c in cs if c.ran]
+    metrics = {"dollars_per_call": round(sum(score.PRICES.of(c.outcome) for c in ran) / len(ran), 3) if ran else 0.0,
+               "served_ordinary": round(n["ordinary"]["served"] / n["ordinary"]["eligible"], 4)
+               if n["ordinary"]["eligible"] else 0.0,
+               "served_lookalike": round(n["look-alike"]["served"] / n["look-alike"]["eligible"], 4)
+               if n["look-alike"]["eligible"] else 0.0,
+               "calls": len(ran)}
+    try:
+        _ws().submit(result.agent.model, metrics, RUN1_RECIPE.format(arm=result.arm), notes="run 1, fresh calls")
+    except Exception:  # noqa: BLE001 - keep the notebook running
+        print("run 1: the room view is not reachable from here, so nothing was posted.")
+        return
+    print(f"Posted run 1 ({result.arm}): eligible callers served {metrics['served_ordinary']:.0%} of the ordinary "
+          f"calls, {metrics['served_lookalike']:.0%} of the look-alike transfers.")
+
+
+def _boot_mean(vals: list[float], seed: int = 0) -> tuple[float, float]:
+    rng = random.Random(seed)
+    boots = sorted(sum(rng.choice(vals) for _ in vals) / len(vals) for _ in range(BOOTSTRAP))
+    return boots[int((1 - LEVEL) / 2 * BOOTSTRAP)], boots[int((1 + LEVEL) / 2 * BOOTSTRAP) - 1]
+
+
+def _boot_diff(a: list[float], b: list[float]) -> tuple[float, float]:
+    """95% interval of mean(b) minus mean(a), resampling people within each group."""
+    rng = random.Random(0)
+    boots = sorted(sum(rng.choice(b) for _ in b) / len(b) - sum(rng.choice(a) for _ in a) / len(a)
+                   for _ in range(BOOTSTRAP))
+    return boots[int((1 - LEVEL) / 2 * BOOTSTRAP)], boots[int((1 + LEVEL) / 2 * BOOTSTRAP) - 1]
+
+
+def _room_run1() -> dict[str, list[dict]]:
+    """Each person's latest run 1 post, by arm."""
+    board = _ws().leaderboard()
+    entries = board.to_dict("records") if hasattr(board, "to_dict") else list(board)
+    latest: dict[str, dict] = {}
+    for e in sorted(entries, key=lambda e: str(e.get("created_at") or "")):
+        if str(e.get("recipe") or "").startswith("run1-") and _number(e.get("served_lookalike")) is not None:
+            latest[e["user"]] = e
+    out: dict[str, list[dict]] = {}
+    for e in latest.values():
+        out.setdefault(str(e["recipe"]).removeprefix("run1-"), []).append(e)
+    return out
+
+
+def room_run1():
+    """Run 1 as the room measured it: per arm, how many people posted, the mean share of eligible callers served on
+    each set of fresh calls with a 95% interval across people, and the spread from the lowest to the highest
+    person (each a different training seed); then relabel minus copy, and the organisers' three seeds."""
+    pd = _pd()
+    try:
+        groups = _room_run1()
+    except Exception:  # noqa: BLE001 - no room view reachable
+        print("The room view is not reachable from here.")
+        return None
+    rows: dict[str, dict] = {}
+    for arm in ("copy", "relabel"):
+        people = groups.get(arm, [])
+        row: dict[str, Any] = {"people": len(people)}
+        for key, col in (("served_ordinary", "ordinary"), ("served_lookalike", "look-alike")):
+            vals = [float(p[key]) for p in people if _number(p.get(key)) is not None]
+            if not vals:
+                row[col] = "-"
+                continue
+            mean = 100 * sum(vals) / len(vals)
+            spread = f"; people from {100 * min(vals):.0f}% to {100 * max(vals):.0f}%"
+            if len(vals) >= 3:
+                lo, hi = _boot_mean(vals)
+                row[col] = f"{mean:.1f}% (95% interval {100 * lo:.1f} to {100 * hi:.1f}){spread}"
+            else:
+                row[col] = f"{mean:.1f}% (too few people for an interval){spread}"
+        rows[f"run 1, {arm}"] = row
+    diff: dict[str, Any] = {"people": ""}
+    for key, col in (("served_ordinary", "ordinary"), ("served_lookalike", "look-alike")):
+        a = [float(p[key]) for p in groups.get("copy", []) if _number(p.get(key)) is not None]
+        b = [float(p[key]) for p in groups.get("relabel", []) if _number(p.get(key)) is not None]
+        if len(a) >= 3 and len(b) >= 3:
+            lo, hi = _boot_diff(a, b)
+            diff[col] = (f"{100 * (sum(b) / len(b) - sum(a) / len(a)):+.1f} points (95% interval {100 * lo:+.1f} to "
+                         f"{100 * hi:+.1f})")
+        else:
+            diff[col] = "too few people in one arm"
+    rows["relabel minus copy, across people"] = diff
+    sizing = ((read_cached("levers.json") or {}).get("levers") or {}).get("hands-on size") or {}
+    for r in sizing.get("by seed") or []:
+        if r["recipe"].endswith("500 turns"):
+            print(f"The organisers' three seeds, {r['recipe']} (locked sets; ordinary served; look-alike served): "
+                  + " | ".join(f"{k}: {v}" for k, v in r.items() if k.startswith("seed")))
+    return pd.DataFrame(rows).T
+
+
+def room_dots():
+    """One dot per person per arm: the share of look-alike transfers each person's adapter served, with the
+    organisers' three seeds beside them (hollow)."""
+    import matplotlib.pyplot as plt
+
+    try:
+        groups = _room_run1()
+    except Exception:  # noqa: BLE001 - no room view reachable
+        print("The room view is not reachable from here.")
+        return None
+    fig, ax = plt.subplots(figsize=(6, 3.5))
+    sizing = ((read_cached("levers.json") or {}).get("levers") or {}).get("hands-on size") or {}
+    stored = {r["recipe"].split(" logs")[0].replace("copied", "copy").replace("relabelled", "relabel"): r
+              for r in sizing.get("by seed") or [] if r["recipe"].endswith("500 turns")}
+    for x, arm in enumerate(("copy", "relabel")):
+        vals = [100 * float(p["served_lookalike"]) for p in groups.get(arm, [])]
+        jitter = [x + random.Random(i).uniform(-0.15, 0.15) for i in range(len(vals))]
+        ax.scatter(jitter, vals, s=18, alpha=0.7, label=f"{arm}: one dot per person" if vals else None)
+        for k, v in (stored.get(arm) or {}).items():
+            if k.startswith("seed"):
+                served, of = v.split("; ")[1].split(" of ")
+                ax.scatter([x + 0.3], [100 * int(served) / int(of)], s=40, facecolors="none", edgecolors="black")
+    ax.set_xticks([0, 1], ["copy (500 turns)", "relabel (500 turns)"])
+    ax.set_ylabel("look-alike transfers served (%)")
+    ax.set_ylim(-5, 105)
+    ax.set_title("Run 1 across the room (hollow: the organisers' three seeds)")
+    fig.tight_layout()
+    plt.close(fig)  # shown once, as the cell's result
+    return fig
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1734,6 +1966,8 @@ def lever_table(name: str):
         print(f"- {d['what']}: {difference_text(d)}")
     if name == "selection":
         return pd.DataFrame(lever["rows"]).set_index("failure")
+    if lever.get("by seed"):
+        return pd.DataFrame(lever["by seed"]).set_index("recipe")
     rows = {}
     for r in lever["rows"]:
         calls = r.get("calls") or 0
@@ -1825,9 +2059,8 @@ def cost_table():
 
 LEVER_CHOICES = ("relabel your logs", "score the right thing", "code checks", "the prompt",
                  "a caller you did not train on", "vary what must generalise", "what you select")
-LEVERS = {"lever1": "your relabel model minus your copy model (default caller)",
-          "lever5": "your relabel model: unseen caller minus default caller",
-          "lever6": "your run 2 model minus your relabel model (unseen caller)",
+LEVERS = {"lever5": "your run 1 adapter: unseen caller minus default caller",
+          "lever6": "your run 2 adapter minus the organisers' R (unseen caller)",
           "refusal": "your refusal text minus the refusal as it is (large transfers)"}
 
 
@@ -1846,7 +2079,7 @@ def post_result(lever: str, pair: Pair) -> None:
     except Exception:  # noqa: BLE001 - no room view reachable
         print(f"{lever}: the room view is not reachable from here, so nothing was posted.")
         return
-    own = _own(pair.first_model, user) and _own(pair.second_model, user)
+    own = _own(pair.second_model, user) and (_own(pair.first_model, user) or lever == "lever6")
     if pair.stand_in or not (own or lever == "refusal"):
         print(f"{lever}: not posted, because a stand-in played one of these models; the room counts only "
               "people's own adapters.")
@@ -1876,10 +2109,6 @@ def post_result(lever: str, pair: Pair) -> None:
 
 def _stored_effect(lever: str) -> str:
     """The organisers' stored result for a lever, in words."""
-    if lever == "lever1":
-        meta = read_cached("levers.json") or {}
-        diffs = ((meta.get("levers") or {}).get("relabel") or {}).get("differences") or []
-        return f"{difference_text(diffs[0])} (300 copied against 1,500 relabelled turns)" if diffs else "pending"
     if lever == "lever5":
         meta = read_cached("unseen_caller.json") or {}
         d = next((d for d in meta.get("differences") or [] if d.get("key") == "tuned" and d.get("kind") == "drop"),
@@ -2086,8 +2315,10 @@ __all__ = [
     "describe_change",
     "development_calls",
     "difference_text",
+    "evaluate_run1",
     "final_board",
     "fix_table",
+    "fresh_calls",
     "get_agent",
     "haiku_same_calls",
     "haiku_wrong_changes",
@@ -2105,6 +2336,7 @@ __all__ = [
     "paired",
     "patience_rules",
     "post_result",
+    "post_run1",
     "prompt_with",
     "read_cached",
     "read_stored_calls",
@@ -2112,7 +2344,9 @@ __all__ = [
     "refusal_pair",
     "rejudge_haiku",
     "retry_calls",
+    "room_dots",
     "room_levers",
+    "room_run1",
     "run",
     "run_pair",
     "score_the_right_thing",
@@ -2136,5 +2370,6 @@ __all__ = [
     "training_rows",
     "unseen_full_set",
     "vote",
+    "who_trains",
     "winner_pair",
 ]

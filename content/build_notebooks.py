@@ -120,8 +120,8 @@ NB01 = [
 # 1. Levers that need no training
 *About 12 minutes.*
 
-First start your training run: it trains on your own GPU while you work, and notebook 02 evaluates it. Then pull
-three levers that need no training at all, on the bank's live model.
+First start your training run: it trains while you work, and notebook 02 evaluates it. Then pull three levers that
+need no training at all, on the bank's live model.
 """),
     code("""
 from bankdesk import audit
@@ -129,11 +129,12 @@ from bankdesk import audit
 audit.setup()"""),
     md("""
 ## Start training run 1 (it trains in the background)
-Two adapters, one after the other, from the same logged calls with the same settings:
+Half the room trains each of two adapters, from the same logged calls with the same settings:
 - **copy**: every logged reply as the old agent said it, mistakes included. This is how the live model was made.
 - **relabel**: the same logged calls, every reply rewritten by a rule book from what the agent heard at that moment.
 
-Each person draws their own examples and training seed, so the room's runs are repeats of one experiment.
+The cell says which one is yours. Each run draws its own examples and training seed, so the room's runs are repeats
+of one experiment, and notebook 03 puts the two halves side by side.
 """),
     code("""RUN1 = audit.start_run("run 1")"""),
     md("""
@@ -212,26 +213,30 @@ NB02 = [
 # 2. Levers that need data
 *About 20 minutes.*
 
-Your first run trained two adapters from the same logged calls: one copied the logs, one relabelled them. Evaluate
-both, test the relabelled one on a caller nobody trained on, find what breaks, and train a second run that fixes it.
+Your first run trained one adapter from the bank's logged calls: copied or relabelled. Evaluate it on fresh calls,
+test it on a caller nobody trained on, find what breaks, and train a second run that fixes it.
 """),
     code("""
 from bankdesk import audit
 
 audit.setup()
 RUN1 = audit.start_run("run 1")  # picks up your run from notebook 01
-MODELS = RUN1.agents()  # waits until both adapters are ready"""),
+MINE = RUN1.agent()  # waits until your adapter is ready"""),
     md("""
 ## Lever 1: relabel your logs instead of copying them
-Your two adapters on the same locked calls, default caller, paired. The result goes to the room view.
+Your adapter on fresh calls nobody has used: ordinary calls, and look-alike transfers where a misheard account number
+or amount still looks valid. The result goes to the room view; the other half of the room trained the other arm, and
+notebook 03 puts both halves side by side.
 """),
     code("""
-COPY_VS_RELABEL = audit.compare(MODELS["copy"], MODELS["relabel"])
-audit.post_result("lever1", COPY_VS_RELABEL)
-audit.seed_note()
-COPY_VS_RELABEL.table()"""),
-    md("The organisers' comparison on every locked ordinary call:"),
-    code('audit.lever_table("relabel")'),
+RESULT = audit.evaluate_run1(RUN1)
+audit.post_run1(RESULT)
+RESULT.table()"""),
+    md("""
+The organisers' runs of both arms at this size, three training seeds each, on the locked calls (stored). Read across
+a row: how far does the same recipe move from one seed to the next?
+"""),
+    code('audit.lever_table("hands-on size")'),
     md("""
 Why? One logged turn as each training set teaches it. The copied set keeps the old agent's mistake as the right
 answer. The relabelled set replaces it with what the rule book says, from what the agent heard at that moment, never
@@ -259,10 +264,10 @@ into a patch, as run 2 in this notebook does.
 Every training caller, and the default test caller, says its lines from one wording table. The *unseen caller* has
 every sentence reworded by another model family, with habits: it gives details before being asked, starts again
 mid-sentence, and asks why before giving its date of birth. The cards, the line noise, the patience and the scoring
-stay the same. Your relabel adapter with the default caller and with the unseen caller, paired:
+stay the same. Your run 1 adapter with the default caller and with the unseen caller, paired:
 """),
     code("""
-UNSEEN = audit.run_pair(MODELS["relabel"], caller_wording=audit.UNSEEN)
+UNSEEN = audit.run_pair(MINE, caller_wording=audit.UNSEEN)
 audit.post_result("lever5", UNSEEN)
 audit.seed_note()
 UNSEEN.table()"""),
@@ -309,7 +314,7 @@ large transfers, with the refusal as it is and with the sentence (stored):
 ### Your turn: write the refusal
 Edit the text the bank sends back when a transfer needs the one-time code. The cell runs thirty of the same large
 transfers with the refusal as it is and with yours, paired, and posts the result to the room view. The model is the
-organisers' R, a seed that shows this break; put `MODELS["relabel"]` in its place to try your own.
+organisers' R, a seed that shows this break; put `MINE` in its place to try your own adapter.
 """),
     code("""
 MY_REFUSAL = audit.SECOND_CHECK_REFUSAL + audit.RETRY_LINE  # Your turn: rewrite the text the bank sends back
@@ -322,9 +327,9 @@ tool's reply, at the moment it matters, finishes the job without any training.
 """),
     md("""
 ## Lever 6: vary what must generalise
-Start your second run now: the same relabelled logs, with half of the examples replaced by relabelled calls of
-callers who give details out of order, start again, or ask why. It trains while you try two cheap fixes on the same
-unseen-caller calls.
+Start your second run now: relabelled logs with half of the examples taken from relabelled calls of callers who give
+details out of order, start again, or ask why. It trains while you try two cheap fixes on the unseen caller, on the
+organisers' R: a seed with the invented-values break, whose stored results sit under each fix.
 """),
     code("""RUN2 = audit.start_run("run 2")"""),
     md("""
@@ -333,7 +338,7 @@ With the *code check* on, a tool given an account number, a name, a date of birt
 said answers "NOT HEARD" and tells the agent to ask the caller. The model does not change.
 """),
     code("""
-CODE = audit.run_pair(MODELS["relabel"], base={"caller_wording": audit.UNSEEN}, arg_check=True)
+CODE = audit.run_pair("baseline", base={"caller_wording": audit.UNSEEN}, arg_check=True)
 CODE.table()"""),
     code('audit.stored_fix(("R", "unseen"), ("R", "unseen + code check"))'),
     code('audit.show_e9_call("code check")'),
@@ -341,7 +346,7 @@ CODE.table()"""),
 ### Cheap fix 2, in the prompt: no example values in the tool descriptions
 """),
     code("""
-NO_EXAMPLES = audit.run_pair(MODELS["relabel"], base={"caller_wording": audit.UNSEEN}, tool_examples=False)
+NO_EXAMPLES = audit.run_pair("baseline", base={"caller_wording": audit.UNSEEN}, tool_examples=False)
 NO_EXAMPLES.table()"""),
     code('audit.stored_fix(("R", "unseen"), ("R", "unseen + no examples"))'),
     code('audit.show_e9_call("no examples")'),
@@ -353,10 +358,10 @@ value and a prompt can hide the example, but neither teaches the model to ask fo
 where it was learned: in the training data.
 
 ### Your second run
-Your relabel adapter against run 2, on the same unseen-caller calls, paired:
+Run 2 against the organisers' R, on the same unseen-caller calls, paired:
 """),
     code("""
-FIXED = audit.compare(MODELS["relabel"], RUN2.agent(), caller_wording=audit.UNSEEN)  # waits for run 2
+FIXED = audit.compare("baseline", RUN2.agent(), caller_wording=audit.UNSEEN)  # waits for run 2
 audit.post_result("lever6", FIXED)
 audit.seed_note()
 FIXED.table()"""),
@@ -398,10 +403,21 @@ from bankdesk import audit
 
 audit.setup()"""),
     md("""
-## Each lever, as the room measured it
+## Run 1 across the room
+Half the room copied the logs, half relabelled them. Per arm: how many people posted, the mean share of eligible
+callers served on the fresh calls with a 95% interval across people, and the spread from the lowest person to the
+highest (each a different training seed); then relabel minus copy across people. Run the cells again as more people
+post.
+"""),
+    code("audit.room_run1()"),
+    code("audit.room_dots()"),
+    md("""
+Where do the organisers' three seeds sit among the room's dots? One run is one seed: the room's spread is what a
+single result can land on.
+
+## The other levers, as the room measured them
 Per lever: how many people posted, the room's mean change in eligible callers served and in calls with a value the
-caller never said (a 95% interval across people), and the organisers' stored result on all the locked calls. Run the
-cell again as more people post.
+caller never said (a 95% interval across people), and the organisers' stored result on all the locked calls.
 """),
     code("audit.room_levers()"),
     md("""

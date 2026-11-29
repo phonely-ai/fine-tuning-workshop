@@ -55,6 +55,11 @@ SOURCES = {
                                               "trial per seed"},
     "haiku_sealed": {"file": "e1_haiku/locked_calls.jsonl", "simulator code": "3a55253", "run": "2026-11-29",
                      "experiment": f"{HAIKU} on the sealed caller, three trials"},
+    "e11": {"file": "a3-e11-s0/exp/e11_calls.jsonl, a3-e11-s1/exp/e11_calls.jsonl and a3-e11-s2/exp/e11_calls.jsonl",
+            "simulator code": "not recorded (the stack of the final run)", "run": "2026-11-29",
+            "experiment": "E11, the levers at hands-on size: fresh LoRAs on 300 or 500 copied or relabelled logged turns "
+                          "(drawn as the attendees' run 1 draws them), three training seeds, one per box; locked "
+                          "sets, guards on, default caller, one trial"},
     "e12": {"file": "e12_validity/guard_calls.jsonl", "run": "2026-11-29",
             "simulator code": "not recorded (the final run's adapters; the refusal text set by the run script)",
             "experiment": "E12, the refusal message: the four adapters of the final run on 60 fresh large transfers "
@@ -352,6 +357,63 @@ def lever_block(title: str, sources: list[dict], rows: list[tuple[str, str, list
             "differences": [difference(label, a, b, metric) for label, a, b, metric in diffs]}
 
 
+E11_FILES = tuple(f"a3-e11-s{s}/exp/e11_calls.jsonl" for s in (0, 1, 2))
+E11_ARMS = {"copy 500": "copied logs, 500 turns", "relabel 500": "relabelled logs, 500 turns",
+            "copy 300": "copied logs, 300 turns", "relabel 300": "relabelled logs, 300 turns",
+            "untuned": "the untuned base model"}
+FRESH = {"ordinary": 30, "look-alike": 20}  # the cards each attendee's run 1 adapter is scored on
+
+
+def sizing_block(runs: Path) -> dict:
+    """The stored hands-on-size result (E11): per recipe and training seed, eligible callers served on the locked
+    ordinary and look-alike calls; and relabel 500 minus copy 500, paired (each call's seeds averaged)."""
+    store: dict[tuple, list] = {}
+    for r in read_all(runs, E11_FILES):
+        if r["exp_condition"] == "default caller" and r["exp_arm"] in E11_ARMS:
+            store.setdefault((r["exp_arm"], r["exp_set"]), []).append(compact(r))
+    rows, by_seed = [], []
+    for arm, words in E11_ARMS.items():
+        for s in ("standard", "lookalike"):
+            rows.append((words, SET_NAMES[s], store[(arm, s)]))
+        seeds = sorted({c.seed for c in store[(arm, "standard")]})
+        cell = {}
+        for seed in seeds:
+            o, lk = (numbers([c for c in store[(arm, s)] if c.seed == seed]) for s in ("standard", "lookalike"))
+            cell[f"seed {seed}"] = f"{o['served']} of {o['eligible']}; {lk['served']} of {lk['eligible']}"
+        by_seed.append({"recipe": words, **cell})
+    diffs = [(f"relabelled minus copied logs, 500 turns, eligible callers served ({SET_NAMES[s]})",
+              store[("copy 500", s)], store[("relabel 500", s)], "served") for s in ("standard", "lookalike")]
+    block = lever_block("Relabel or copy at hands-on size: 300 or 500 turns, three training seeds (locked sets, default "
+                        "caller)", [SOURCES["e11"]], rows, diffs,
+                        note="Per seed: ordinary served; look-alike served. The same recipe on another seed can move "
+                             "the look-alike calls from none to most.")
+    block["by seed"] = by_seed
+    return block
+
+
+def fresh_cards(runs: Path) -> dict[str, list[dict]]:
+    """Locked-style cards nobody has used: ordinary calls at the standard mix and look-alike transfers built as the
+    locked ones are, from accounts that appear in no training, logged, development, locked or earlier fresh set."""
+    from . import scenarios as S
+    from .data import load_logs
+
+    taken = set(S.evaluation_account_ids()) | set(S._reserved_accounts())
+    taken |= {a["id"] for sc in S.training_scenarios(S.TRAIN_POOL) for a in sc.accounts}
+    for row in [*load_logs(), *audit.logs_habits()]:
+        taken |= {a["id"] for a in (row.get("scenario") or {}).get("accounts", [])}
+    for path in [runs / SOURCES["e12"]["file"], *sorted((runs / "e12_validity" / "cells").glob("*.jsonl"))]:
+        for r in read(path):
+            taken |= {a["id"] for a in (r.get("scenario") or {}).get("accounts", [])}
+    before = set(taken)
+    ordinary = [S.make_scenario(f"fresh-std-{i + 1:03d}", 41_000_000 + i, S.STANDARD_CYCLE[i % 10], taken,
+                                cut_amounts=True) for i in range(FRESH["ordinary"])]
+    lookalike = S._lookalike_cards("fresh-lookalike", 42_000_000, FRESH["look-alike"], taken)
+    fresh = [a["id"] for sc in ordinary + lookalike for a in sc.accounts]
+    if set(fresh) & before:
+        raise SystemExit("a fresh card reused an account")
+    return {"ordinary": [sc.to_dict() for sc in ordinary], "look-alike": [sc.to_dict() for sc in lookalike]}
+
+
 REFUSAL_CARDS = 30  # the large transfers notebook 02 reruns with an attendee's own refusal text
 REFUSAL_ARMS = {"as is": "the refusal as it is", "names the last step": "with the retry line"}
 SHORT_TOOLS = {"transfer_money": "transfer", "send_verification_code": "send", "check_verification_code": "check"}
@@ -464,6 +526,7 @@ def levers_file(runs: Path, e7: dict, today: str) -> dict:
                           "note": "Corrections-only data almost never carries out a request, so the model learns to stop "
                                   "acting."},
             "refusal message": refusal_block(runs)[0],
+            "hands-on size": sizing_block(runs),
         },
     }
 
@@ -719,7 +782,7 @@ def main(argv: list[str] | None = None) -> int:
                 retry_rows.append(keep_call(r, f"{audit.ARM_WORDS[arm]}, seed {seed}", "refused transfer reported done"))
 
     levers = levers_file(a.runs, e7, today)
-    levers["source"].append(SOURCES["e12"])
+    levers["source"] += [SOURCES["e12"], SOURCES["e11"]]
     write_json(a.out, "levers.json", levers)
     _, refusal_cards = refusal_block(a.runs)
     write_json(a.out, "cards_large_transfer.json", {
@@ -727,6 +790,14 @@ def main(argv: list[str] | None = None) -> int:
                 "phone; no account in any training, development or locked set): notebook 02 runs them again with an "
                 "attendee's own refusal text.",
         "source": src("e12"), "made_by": "python -m bankdesk.make_cached", "date": today, "cards": refusal_cards})
+    write_json(a.out, "cards_fresh.json", {
+        "what": f"Fresh locked-style cards each attendee's run 1 adapter is scored on: {FRESH['ordinary']} ordinary calls "
+                f"at the standard mix and {FRESH['look-alike']} look-alike transfers built as the locked ones are, from "
+                "accounts in no training, logged, development, locked or earlier fresh set (seeds 41,000,000 and "
+                "42,000,000).",
+        "source": [{"file": "generated by python -m bankdesk.make_cached", "simulator code": "this repository",
+                    "run": today, "experiment": "fresh cards, not run by the organisers"}],
+        "made_by": "python -m bankdesk.make_cached", "date": today, **fresh_cards(a.runs)})
     write_json(a.out, "cost.json", cost_file(a.runs, today))
 
     write_json(a.out, "clocks.json", {
@@ -785,6 +856,10 @@ def main(argv: list[str] | None = None) -> int:
     for d in levers["levers"]["refusal message"]["differences"]:
         print(f"  E12 {d['what']}: {audit.difference_text(d)}")
     print(f"  E12 {levers['levers']['refusal message']['note']}")
+    for row in levers["levers"]["hands-on size"]["by seed"]:
+        print(f"  E11 {row}")
+    for d in levers["levers"]["hands-on size"]["differences"]:
+        print(f"  E11 {d['what']}: {audit.difference_text(d)}")
     return 0
 
 

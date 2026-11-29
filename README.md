@@ -104,15 +104,15 @@ Callers' waits are timed on each model's own speed, not on how crowded its GPU i
 The workshop task is a simulated bank phone line: a scripted caller with speech-recognition noise,
 the bank's tools, and a score checked against each call's hidden truth. The notebooks use three numbers:
 eligible callers served, wrong changes and hang-ups. The hour is the biggest needle moves for improving a small
-conversational model, each pulled by the attendee with its measured effect. Everyone works alone on their own
-GPU and trains their own adapters twice; the room's runs, pooled, give each lever an error bar.
+conversational model, each pulled by the attendee with its measured effect. Everyone trains two runs (or each
+table does, when GPUs are fewer); the room's runs, pooled, give each lever an error bar.
 
 | Notebook | What |
 |---|---|
 | `00_start_here` | One call scored by the ledger, the three numbers, cost and reply time per call (3 min) |
-| `01_levers_without_training` | Starts training run 1 (copy the logs, then relabel them) in the background; scores the right thing, code checks for anything irreversible, one prompt line, a perfect transcript, all on the live model (about 12 min) |
-| `02_levers_that_need_data` | Evaluates run 1 (copy against relabel), what you select, a caller nobody trained on and the two breaks it finds; starts run 2 (relabel plus out-of-order callers), tries the cheap fixes, evaluates run 2 (about 20 min) |
-| `03_the_room_and_production` | The room's runs per lever with error bars, cost and speed, the organisers' locked results, what changes at production scale (about 8 min) |
+| `01_levers_without_training` | Starts training run 1 in the background (copy or relabel the logs, half the room each way); scores the right thing, code checks for anything irreversible, one prompt line, a perfect transcript, all on the live model (about 12 min) |
+| `02_levers_that_need_data` | Evaluates run 1 on fresh calls, what you select, a caller nobody trained on and the two breaks it finds (with the attendee's own refusal text); starts run 2, tries the cheap fixes, evaluates run 2 (about 20 min) |
+| `03_the_room_and_production` | Run 1's two halves side by side (one dot per person), the other levers with error bars across people, cost and speed, the organisers' locked results, what changes at production scale (about 8 min) |
 
 Results the organisers stored before the event are in `content/data/cached/` (each file names its source and
 date; `python -m bankdesk.make_cached` writes them). `content/data/cached/models.json` names the organisers'

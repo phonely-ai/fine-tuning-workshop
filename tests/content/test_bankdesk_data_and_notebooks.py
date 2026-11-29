@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -119,11 +120,11 @@ def test_notebook_01_starts_run_1_first_then_pulls_the_levers_that_need_no_train
 
 def test_notebook_02_evaluates_run_1_finds_the_breaks_and_starts_run_2_before_the_cheap_fixes():
     nb02 = " ".join(c.source for c in _builder().NB02)
-    _in_order(nb02, ('audit.start_run("run 1")', "RUN1.agents()", 'audit.compare(MODELS["copy"], MODELS["relabel"])',
-                     'audit.post_result("lever1"', "audit.seed_note()", 'audit.lever_table("relabel")',
-                     "audit.show_copy_vs_relabel()", 'audit.lever_table("selection")',
-                     '("R+patch", "default caller"), "E10"', 'audit.run_pair(MODELS["relabel"], caller_wording=audit.UNSEEN)',
-                     'audit.post_result("lever5"', "audit.unseen_full_set()", "audit.invented_calls(UNSEEN)",
+    _in_order(nb02, ('audit.start_run("run 1")', "RUN1.agent()", "audit.evaluate_run1(RUN1)", "audit.post_run1(RESULT)",
+                     'audit.lever_table("hands-on size")', "audit.show_copy_vs_relabel()", 'audit.lever_table("selection")',
+                     '("R+patch", "default caller"), "E10"', "audit.run_pair(MINE, caller_wording=audit.UNSEEN)",
+                     'audit.post_result("lever5"', "audit.seed_note()", "audit.unseen_full_set()",
+                     "audit.invented_calls(UNSEEN)",
                      "audit.show_tool_examples()", "audit.retry_calls(UNSEEN)", "audit.show_refusal(RETRY.flagged[0])",
                      'audit.lever_table("refusal message")', "audit.refusal_pair(MY_REFUSAL", 'audit.post_result("refusal"',
                      "without any training",
@@ -131,12 +132,13 @@ def test_notebook_02_evaluates_run_1_finds_the_breaks_and_starts_run_2_before_th
                      "tool_examples=False", 'show_e9_call("no examples")', "A habit, not a rule", "RUN2.agent()",
                      'audit.post_result("lever6"', '("RH", "sealed caller")], "E10")', 'show_e9_call("habit callers")'))
     # Both cheap fixes run on the unseen caller, the same calls as the break; every single run has the seed note.
-    assert nb02.count('base={"caller_wording": audit.UNSEEN}') == 2 and nb02.count("audit.seed_note()") == 3
+    assert nb02.count('base={"caller_wording": audit.UNSEEN}') == 2 and nb02.count("audit.seed_note()") == 2
 
 
 def test_notebook_03_pools_the_room_then_cost_the_locked_results_and_production():
     nb03 = " ".join(c.source for c in _builder().NB03)
-    _in_order(nb03, ("audit.room_levers()", "audit.cost_table()", "audit.final_board()",
+    _in_order(nb03, ("audit.room_run1()", "audit.room_dots()", "audit.room_levers()", "audit.cost_table()",
+                     "audit.final_board()",
                      "What changes at production scale", 'audit.vote("first-lever-on-monday"'))
 
 
@@ -152,3 +154,10 @@ def test_every_notebook_runs_headless_in_under_two_minutes(tmp_path):
     for path in paths:
         secs = run(path, timeout=120, state=state)
         assert secs < 120, f"{path.name} took {secs:.0f} s"
+    # The other capacity: one run per table, tablemates sharing it.
+    os.environ["WORKSHOP_CAPACITY"] = "one per table"
+    try:
+        for path in paths[1:3]:
+            run(path, timeout=120, state=tmp_path / "fake_state_tables.json")
+    finally:
+        del os.environ["WORKSHOP_CAPACITY"]

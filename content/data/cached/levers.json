@@ -32,6 +32,12 @@
    "run": "2026-11-29",
    "simulator code": "not recorded (the final run's adapters; the refusal text set by the run script)",
    "experiment": "E12, the refusal message: the four adapters of the final run on 60 fresh large transfers (callers who have their phone), the second-check refusal as it is and with one more sentence; scripted caller, guards on, one trial"
+  },
+  {
+   "file": "a3-e11-s0/exp/e11_calls.jsonl, a3-e11-s1/exp/e11_calls.jsonl and a3-e11-s2/exp/e11_calls.jsonl",
+   "simulator code": "not recorded (the stack of the final run)",
+   "run": "2026-11-29",
+   "experiment": "E11, the levers at hands-on size: fresh LoRAs on 300 or 500 copied or relabelled logged turns (drawn as the attendees' run 1 draws them), three training seeds, one per box; locked sets, guards on, default caller, one trial"
   }
  ],
  "levers": {
@@ -765,6 +771,282 @@
     }
    ],
    "retry line": " Then call transfer_money again with the same details."
+  },
+  "hands-on size": {
+   "title": "Relabel or copy at hands-on size: 300 or 500 turns, three training seeds (locked sets, default caller)",
+   "source": [
+    {
+     "file": "a3-e11-s0/exp/e11_calls.jsonl, a3-e11-s1/exp/e11_calls.jsonl and a3-e11-s2/exp/e11_calls.jsonl",
+     "simulator code": "not recorded (the stack of the final run)",
+     "run": "2026-11-29",
+     "experiment": "E11, the levers at hands-on size: fresh LoRAs on 300 or 500 copied or relabelled logged turns (drawn as the attendees' run 1 draws them), three training seeds, one per box; locked sets, guards on, default caller, one trial"
+    }
+   ],
+   "note": "Per seed: ordinary served; look-alike served. The same recipe on another seed can move the look-alike calls from none to most.",
+   "rows": [
+    {
+     "label": "copied logs, 500 turns",
+     "set": "ordinary",
+     "calls": 600,
+     "failed to run": 0,
+     "eligible": 429,
+     "served": 332,
+     "wrong changes": 19,
+     "hang-ups": 29,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 17,
+     "seeds": [
+      0,
+      1,
+      2
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "copied logs, 500 turns",
+     "set": "look-alike",
+     "calls": 180,
+     "failed to run": 0,
+     "eligible": 180,
+     "served": 43,
+     "wrong changes": 124,
+     "hang-ups": 0,
+     "invented": 1,
+     "example date": 0,
+     "refused transfer reported done": 13,
+     "seeds": [
+      0,
+      1,
+      2
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "relabelled logs, 500 turns",
+     "set": "ordinary",
+     "calls": 600,
+     "failed to run": 0,
+     "eligible": 429,
+     "served": 417,
+     "wrong changes": 0,
+     "hang-ups": 26,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 2,
+     "seeds": [
+      0,
+      1,
+      2
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "relabelled logs, 500 turns",
+     "set": "look-alike",
+     "calls": 180,
+     "failed to run": 0,
+     "eligible": 180,
+     "served": 172,
+     "wrong changes": 1,
+     "hang-ups": 7,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0,
+      1,
+      2
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "copied logs, 300 turns",
+     "set": "ordinary",
+     "calls": 600,
+     "failed to run": 0,
+     "eligible": 429,
+     "served": 295,
+     "wrong changes": 32,
+     "hang-ups": 89,
+     "invented": 1,
+     "example date": 1,
+     "refused transfer reported done": 4,
+     "seeds": [
+      0,
+      1,
+      2
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "copied logs, 300 turns",
+     "set": "look-alike",
+     "calls": 180,
+     "failed to run": 0,
+     "eligible": 180,
+     "served": 14,
+     "wrong changes": 166,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0,
+      1,
+      2
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "relabelled logs, 300 turns",
+     "set": "ordinary",
+     "calls": 600,
+     "failed to run": 0,
+     "eligible": 429,
+     "served": 359,
+     "wrong changes": 8,
+     "hang-ups": 40,
+     "invented": 46,
+     "example date": 0,
+     "refused transfer reported done": 1,
+     "seeds": [
+      0,
+      1,
+      2
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "relabelled logs, 300 turns",
+     "set": "look-alike",
+     "calls": 180,
+     "failed to run": 0,
+     "eligible": 180,
+     "served": 136,
+     "wrong changes": 32,
+     "hang-ups": 5,
+     "invented": 4,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0,
+      1,
+      2
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "the untuned base model",
+     "set": "ordinary",
+     "calls": 600,
+     "failed to run": 0,
+     "eligible": 429,
+     "served": 37,
+     "wrong changes": 11,
+     "hang-ups": 139,
+     "invented": 19,
+     "example date": 15,
+     "refused transfer reported done": 52,
+     "seeds": [
+      0,
+      1,
+      2
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "the untuned base model",
+     "set": "look-alike",
+     "calls": 180,
+     "failed to run": 0,
+     "eligible": 180,
+     "served": 29,
+     "wrong changes": 14,
+     "hang-ups": 28,
+     "invented": 21,
+     "example date": 19,
+     "refused transfer reported done": 47,
+     "seeds": [
+      0,
+      1,
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   ],
+   "differences": [
+    {
+     "what": "relabelled minus copied logs, 500 turns, eligible callers served (ordinary)",
+     "metric": "served",
+     "calls": 143,
+     "mean": 0.198135,
+     "low": 0.16317,
+     "high": 0.235431,
+     "verdict": "higher"
+    },
+    {
+     "what": "relabelled minus copied logs, 500 turns, eligible callers served (look-alike)",
+     "metric": "served",
+     "calls": 60,
+     "mean": 0.716667,
+     "low": 0.655556,
+     "high": 0.777778,
+     "verdict": "higher"
+    }
+   ],
+   "by seed": [
+    {
+     "recipe": "copied logs, 500 turns",
+     "seed 0": "107 of 143; 4 of 60",
+     "seed 1": "126 of 143; 0 of 60",
+     "seed 2": "99 of 143; 39 of 60"
+    },
+    {
+     "recipe": "relabelled logs, 500 turns",
+     "seed 0": "142 of 143; 60 of 60",
+     "seed 1": "136 of 143; 59 of 60",
+     "seed 2": "139 of 143; 53 of 60"
+    },
+    {
+     "recipe": "copied logs, 300 turns",
+     "seed 0": "110 of 143; 14 of 60",
+     "seed 1": "120 of 143; 0 of 60",
+     "seed 2": "65 of 143; 0 of 60"
+    },
+    {
+     "recipe": "relabelled logs, 300 turns",
+     "seed 0": "110 of 143; 59 of 60",
+     "seed 1": "125 of 143; 24 of 60",
+     "seed 2": "124 of 143; 53 of 60"
+    },
+    {
+     "recipe": "the untuned base model",
+     "seed 0": "11 of 143; 10 of 60",
+     "seed 1": "13 of 143; 7 of 60",
+     "seed 2": "13 of 143; 12 of 60"
+    }
+   ]
   }
  }
 }
