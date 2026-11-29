@@ -28,6 +28,7 @@ lint:
 
 data:
 	$(PY) -m bankdesk.make_data
+	$(PY) -m bankdesk.wording
 
 notebooks:
 	$(PY) content/build_notebooks.py

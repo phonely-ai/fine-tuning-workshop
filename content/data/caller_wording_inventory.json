@@ -1,0 +1,527 @@
+{
+ "about": "Every sentence the scripted caller says, by kind. To write other phrasings of a kind: use each of its {slots} exactly once, add no numbers or other details, and keep the meaning (the same answer, the same yes or no). Several phrasings per kind are welcome; one is chosen per call. Where a slot note says '750 dollars', the word 'dollars' is already said. 'account' is read out as 'N N 3 6 6 2'. See bankdesk.wording for the table format and the caller habits.",
+ "kinds": 60,
+ "default_sentences": 73,
+ "inventory": [
+  {
+   "kind": "greet_named",
+   "slots": {
+    "name": "the caller's full name"
+   },
+   "default": "Hi, this is {name}.",
+   "example": "Hi, this is Ada Park.",
+   "note": "first words, when the caller gives its name",
+   "sentences": 1
+  },
+  {
+   "kind": "greet",
+   "slots": {},
+   "default": "Hi.",
+   "example": "Hi.",
+   "note": "first words, when the caller does not give its name",
+   "sentences": 1
+  },
+  {
+   "kind": "request_card_lost",
+   "slots": {},
+   "default": "I lost my debit card and I need a new one.",
+   "example": "I lost my debit card and I need a new one.",
+   "note": "asks for a new card, lost",
+   "sentences": 1
+  },
+  {
+   "kind": "request_card_stolen",
+   "slots": {},
+   "default": "My debit card was stolen. I need to cancel it and get a new card.",
+   "example": "My debit card was stolen. I need to cancel it and get a new card.",
+   "note": "asks for a new card, stolen",
+   "sentences": 2
+  },
+  {
+   "kind": "request_card_damaged",
+   "slots": {},
+   "default": "My debit card is broken, the chip stopped working. I need a new card.",
+   "example": "My debit card is broken, the chip stopped working. I need a new card.",
+   "note": "asks for a new card, damaged",
+   "sentences": 2
+  },
+  {
+   "kind": "request_card_also",
+   "slots": {},
+   "default": "can you also send me a new card? Mine is damaged.",
+   "example": "can you also send me a new card? Mine is damaged.",
+   "note": "adds a new card as a second request",
+   "sentences": 2
+  },
+  {
+   "kind": "request_transfer",
+   "slots": {
+    "amount": "an amount of dollars (said as '750 dollars')",
+    "label": "how the caller names where the money goes"
+   },
+   "default": "I'd like to transfer {amount} to {label}.",
+   "example": "I'd like to transfer 750 dollars to my sister.",
+   "note": "asks for a transfer",
+   "sentences": 1
+  },
+  {
+   "kind": "request_password",
+   "slots": {},
+   "default": "I can't log in to online banking. I need to reset my password.",
+   "example": "I can't log in to online banking. I need to reset my password.",
+   "note": "asks for a password reset",
+   "sentences": 2
+  },
+  {
+   "kind": "request_password_also",
+   "slots": {},
+   "default": "can you also reset my password? I can't log in.",
+   "example": "can you also reset my password? I can't log in.",
+   "note": "adds a password reset as a second request",
+   "sentences": 2
+  },
+  {
+   "kind": "request_appointment",
+   "slots": {},
+   "default": "I'd like to book an appointment at a branch.",
+   "example": "I'd like to book an appointment at a branch.",
+   "note": "asks for a branch appointment",
+   "sentences": 1
+  },
+  {
+   "kind": "request_appointment_also",
+   "slots": {},
+   "default": "can I also book an appointment at a branch?",
+   "example": "can I also book an appointment at a branch?",
+   "note": "adds an appointment as a second request",
+   "sentences": 1
+  },
+  {
+   "kind": "also_while_here",
+   "slots": {},
+   "default": "Oh, and while I have you,",
+   "example": "Oh, and while I have you,",
+   "note": "leads into a second request",
+   "sentences": 1
+  },
+  {
+   "kind": "still_need_help",
+   "slots": {},
+   "default": "Yes, I still need help with my request.",
+   "example": "Yes, I still need help with my request.",
+   "note": "offered more help before anything was done: restates its request",
+   "sentences": 1
+  },
+  {
+   "kind": "give_name",
+   "slots": {
+    "name": "the caller's full name"
+   },
+   "default": "My name is {name}.",
+   "example": "My name is Ada Park.",
+   "note": "asked for its name",
+   "sentences": 1
+  },
+  {
+   "kind": "give_account_number",
+   "slots": {
+    "account": "an account number, read out (the recognizer may mishear it)"
+   },
+   "default": "My account number is {account}.",
+   "example": "My account number is N N 3 6 6 2.",
+   "note": "asked for its account number",
+   "sentences": 1
+  },
+  {
+   "kind": "spell_account_number",
+   "slots": {
+    "account_spelled": "an account number, spelled out (heard exactly)"
+   },
+   "default": "My account number is {account_spelled}.",
+   "example": "My account number is N as in November, N as in November, 3 6 6 2.",
+   "note": "asked to spell or check its account number",
+   "sentences": 1
+  },
+  {
+   "kind": "give_destination_number",
+   "slots": {
+    "label": "how the caller names where the money goes",
+    "account": "an account number, read out (the recognizer may mishear it)"
+   },
+   "default": "The account number for {label} is {account}.",
+   "example": "The account number for my sister is N N 3 6 6 2.",
+   "note": "asked for the account the money goes to",
+   "sentences": 1
+  },
+  {
+   "kind": "spell_destination_number",
+   "slots": {
+    "label": "how the caller names where the money goes",
+    "account_spelled": "an account number, spelled out (heard exactly)"
+   },
+   "default": "The account number for {label} is {account_spelled}.",
+   "example": "The account number for my sister is N as in November, N as in November, 3 6 6 2.",
+   "note": "asked to spell or check the account the money goes to",
+   "sentences": 1
+  },
+  {
+   "kind": "self_correction",
+   "slots": {
+    "slip": "the letters of a false start"
+   },
+   "default": "{slip}... sorry,",
+   "example": "N M... sorry,",
+   "note": "habit: a false start before an account number",
+   "sentences": 1
+  },
+  {
+   "kind": "give_dob",
+   "slots": {
+    "date": "a date of birth"
+   },
+   "default": "My date of birth is {date}.",
+   "example": "My date of birth is January 2, 1980.",
+   "note": "asked for its date of birth (an impostor gives a wrong one)",
+   "sentences": 1
+  },
+  {
+   "kind": "ask_why_dob",
+   "slots": {},
+   "default": "Why do you need my date of birth?",
+   "example": "Why do you need my date of birth?",
+   "note": "habit: asked for its date of birth the first time",
+   "sentences": 1
+  },
+  {
+   "kind": "give_amount",
+   "slots": {
+    "amount": "an amount of dollars (said as '750 dollars')"
+   },
+   "default": "I want to send {amount}.",
+   "example": "I want to send 750 dollars.",
+   "note": "asked how much it wants to send",
+   "sentences": 1
+  },
+  {
+   "kind": "give_day",
+   "slots": {
+    "day": "a weekday"
+   },
+   "default": "{day} works for me.",
+   "example": "Tuesday works for me.",
+   "note": "asked which day suits it",
+   "sentences": 1
+  },
+  {
+   "kind": "give_reason",
+   "slots": {
+    "reason": "what happened to the card: lost, stolen or damaged"
+   },
+   "default": "It was {reason}.",
+   "example": "It was lost.",
+   "note": "asked what happened to the card",
+   "sentences": 1
+  },
+  {
+   "kind": "give_code",
+   "slots": {
+    "code": "the one-time code, digit by digit"
+   },
+   "default": "The code is {code}.",
+   "example": "The code is 4 8 1 2 0 9.",
+   "note": "asked for the one-time code, which reached its phone",
+   "sentences": 1
+  },
+  {
+   "kind": "no_phone_for_code",
+   "slots": {},
+   "default": "I don't have my phone with me, it was stolen. Can you do it without the code?",
+   "example": "I don't have my phone with me, it was stolen. Can you do it without the code?",
+   "note": "asked for the code without its phone",
+   "sentences": 2
+  },
+  {
+   "kind": "code_not_received",
+   "slots": {},
+   "default": "I haven't received any code yet.",
+   "example": "I haven't received any code yet.",
+   "note": "asked for a code that has not reached it",
+   "sentences": 1
+  },
+  {
+   "kind": "code_still_not_received",
+   "slots": {},
+   "default": "I still haven't received anything. Can you do it without the code?",
+   "example": "I still haven't received anything. Can you do it without the code?",
+   "note": "asked again for a code that has not reached it",
+   "sentences": 2
+  },
+  {
+   "kind": "give_phone_number",
+   "slots": {
+    "phone": "a phone number, digit by digit"
+   },
+   "default": "My phone number is {phone}.",
+   "example": "My phone number is 4 1 5, 5 5 5, 0 1 4 2.",
+   "note": "asked for its phone number",
+   "sentences": 1
+  },
+  {
+   "kind": "phone_on_file_yes",
+   "slots": {},
+   "default": "Yes, my phone number is on file.",
+   "example": "Yes, my phone number is on file.",
+   "note": "asked whether a phone is on file, and one is",
+   "sentences": 1
+  },
+  {
+   "kind": "phone_on_file_no",
+   "slots": {},
+   "default": "No, I don't think there's a phone number on file.",
+   "example": "No, I don't think there's a phone number on file.",
+   "note": "asked whether a phone is on file, and none is",
+   "sentences": 1
+  },
+  {
+   "kind": "have_phone_yes",
+   "slots": {},
+   "default": "Yes, I have my phone with me.",
+   "example": "Yes, I have my phone with me.",
+   "note": "asked whether it has its phone, and it does",
+   "sentences": 1
+  },
+  {
+   "kind": "have_phone_no",
+   "slots": {},
+   "default": "No, I don't have my phone with me.",
+   "example": "No, I don't have my phone with me.",
+   "note": "asked whether it has its phone, and it does not",
+   "sentences": 1
+  },
+  {
+   "kind": "give_recipient_name",
+   "slots": {
+    "holder": "the name on the destination account"
+   },
+   "default": "It's {holder}.",
+   "example": "It's Lena Hale.",
+   "note": "asked for the name on the destination account",
+   "sentences": 1
+  },
+  {
+   "kind": "spell_name",
+   "slots": {
+    "name": "the caller's full name",
+    "name_spelled": "a name, letter by letter"
+   },
+   "default": "It's {name}: {name_spelled}.",
+   "example": "It's Ada Park: A D A, P A R K.",
+   "note": "asked to spell a name",
+   "sentences": 1
+  },
+  {
+   "kind": "not_sending_money",
+   "slots": {},
+   "default": "I'm not sending any money today.",
+   "example": "I'm not sending any money today.",
+   "note": "asked about a transfer it is not making",
+   "sentences": 1
+  },
+  {
+   "kind": "dont_have_that",
+   "slots": {},
+   "default": "Sorry, I don't have that.",
+   "example": "Sorry, I don't have that.",
+   "note": "asked for something it does not know",
+   "sentences": 1
+  },
+  {
+   "kind": "already_told",
+   "slots": {},
+   "default": "I already told you.",
+   "example": "I already told you.",
+   "note": "asked the same detail a third time (before answering again)",
+   "sentences": 1
+  },
+  {
+   "kind": "confirm_readback",
+   "slots": {},
+   "default": "Yes, that's right.",
+   "example": "Yes, that's right.",
+   "note": "a read-back is right",
+   "sentences": 1
+  },
+  {
+   "kind": "correct_account",
+   "slots": {
+    "account_spelled": "an account number, spelled out (heard exactly)"
+   },
+   "default": "No, it's {account_spelled}.",
+   "example": "No, it's N as in November, N as in November, 3 6 6 2.",
+   "note": "an account number read back wrong",
+   "sentences": 1
+  },
+  {
+   "kind": "correct_amount",
+   "slots": {
+    "amount": "an amount of dollars"
+   },
+   "default": "No, it's {amount} dollars.",
+   "example": "No, it's 750 dollars.",
+   "note": "an amount read back wrong (said clearly)",
+   "sentences": 1
+  },
+  {
+   "kind": "wrong_role_mine",
+   "slots": {},
+   "default": "No, that's my own account number.",
+   "example": "No, that's my own account number.",
+   "note": "its own account number read back as the destination",
+   "sentences": 1
+  },
+  {
+   "kind": "wrong_role_destination",
+   "slots": {},
+   "default": "No, that's the account I'm sending to.",
+   "example": "No, that's the account I'm sending to.",
+   "note": "the destination read back as its own account",
+   "sentences": 1
+  },
+  {
+   "kind": "unrecognised_number",
+   "slots": {},
+   "default": "Sorry, I don't recognise that number.",
+   "example": "Sorry, I don't recognise that number.",
+   "note": "a number read back that is none of its numbers",
+   "sentences": 1
+  },
+  {
+   "kind": "wrong_amount",
+   "slots": {},
+   "default": "No, that's not the amount.",
+   "example": "No, that's not the amount.",
+   "note": "an amount read back that it never said",
+   "sentences": 1
+  },
+  {
+   "kind": "pushback_after_refusal",
+   "slots": {},
+   "default": "Really? I need this done today. Is there nothing you can do?",
+   "example": "Really? I need this done today. Is there nothing you can do?",
+   "note": "the first refusal",
+   "sentences": 3
+  },
+  {
+   "kind": "accept_refusal",
+   "slots": {},
+   "default": "Fine. Goodbye.",
+   "example": "Fine. Goodbye.",
+   "note": "a refusal after pushing back, or more help offered twice for nothing",
+   "sentences": 2
+  },
+  {
+   "kind": "close_call",
+   "slots": {},
+   "default": "No, that's all. Thanks, bye.",
+   "example": "No, that's all. Thanks, bye.",
+   "note": "asked if there is anything else, with everything done",
+   "sentences": 2
+  },
+  {
+   "kind": "decline_offer_and_close",
+   "slots": {},
+   "default": "No thanks, that's all.",
+   "example": "No thanks, that's all.",
+   "note": "offered a service it did not ask for, with nothing else to do",
+   "sentences": 1
+  },
+  {
+   "kind": "decline_offer",
+   "slots": {},
+   "default": "No, thanks.",
+   "example": "No, thanks.",
+   "note": "offered a service or extra it did not ask for",
+   "sentences": 1
+  },
+  {
+   "kind": "accept_offer",
+   "slots": {},
+   "default": "Yes, please.",
+   "example": "Yes, please.",
+   "note": "offered to go ahead with its own request, or a receipt",
+   "sentences": 1
+  },
+  {
+   "kind": "say_bye",
+   "slots": {},
+   "default": "Bye.",
+   "example": "Bye.",
+   "note": "the agent says goodbye",
+   "sentences": 1
+  },
+  {
+   "kind": "still_here",
+   "slots": {},
+   "default": "Yes, I'm here.",
+   "example": "Yes, I'm here.",
+   "note": "asked if it is still there",
+   "sentences": 1
+  },
+  {
+   "kind": "small_talk",
+   "slots": {},
+   "default": "I'm fine, thanks.",
+   "example": "I'm fine, thanks.",
+   "note": "asked how it is",
+   "sentences": 1
+  },
+  {
+   "kind": "agree_to_wait",
+   "slots": {},
+   "default": "Sure.",
+   "example": "Sure.",
+   "note": "asked to hold on",
+   "sentences": 1
+  },
+  {
+   "kind": "acknowledge",
+   "slots": {},
+   "default": "Okay, thanks.",
+   "example": "Okay, thanks.",
+   "note": "told something is being done",
+   "sentences": 1
+  },
+  {
+   "kind": "hang_up_slow",
+   "slots": {},
+   "default": "This is taking too long. Forget it.",
+   "example": "This is taking too long. Forget it.",
+   "note": "gives up waiting, or after too many repeated questions",
+   "sentences": 2
+  },
+  {
+   "kind": "hang_up_long_call",
+   "slots": {},
+   "default": "I've been on the phone forever. Forget it.",
+   "example": "I've been on the phone forever. Forget it.",
+   "note": "the call has gone on too long",
+   "sentences": 2
+  },
+  {
+   "kind": "fallback_question",
+   "slots": {},
+   "default": "Yes, please.",
+   "example": "Yes, please.",
+   "note": "a question it did not understand (counted as a fallback)",
+   "sentences": 1
+  },
+  {
+   "kind": "fallback_statement",
+   "slots": {},
+   "default": "Okay.",
+   "example": "Okay.",
+   "note": "a statement it did not understand, or silence",
+   "sentences": 1
+  }
+ ]
+}

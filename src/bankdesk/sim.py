@@ -39,6 +39,7 @@ from .bank import Bank
 from .caller import DEFAULT_PATIENCE, PATIENCE_MODELS, Caller
 from .policy import CHANGE_TOOLS, SETUPS, STANDARD, Policy, prompt_text, system_prompt, tools_for
 from .scenarios import Scenario
+from .wording import load as load_wording
 
 ChatFn = Callable[..., dict]
 
@@ -195,6 +196,10 @@ class Switches:
         patience: how waiting makes the caller hang up: ``"hazard-low"``, ``"hazard-central"`` or
             ``"hazard-high"`` (a small chance per wait, on the scale real phone lines show) or ``"budget"``
             (the earlier, about ten times steeper budget). ``None``: :data:`DEFAULT_PATIENCE`.
+        caller_wording: the words the scripted caller uses. ``None``: the default wording. Otherwise the
+            name of an alternative table (``"alt-dev"`` reads ``caller_wording_alt-dev.json`` next to the
+            logged calls) or the path of one (see :mod:`bankdesk.wording`). The details, the caller's
+            decisions and the recognizer's errors stay the same; only the words around them change.
     """
 
     guards: bool = False
@@ -204,9 +209,12 @@ class Switches:
     clean_transcript: bool = False
     clock: str | Clock | None = None
     patience: str | None = None
+    caller_wording: str | None = None
 
     def __post_init__(self) -> None:
         prompt_text(STANDARD, self.prompt)  # an unknown prompt name fails here, not mid-evaluation
+        if self.caller_wording is not None:
+            load_wording(self.caller_wording)  # a missing or malformed table fails here too
         if self.patience is not None and self.patience not in PATIENCE_MODELS:
             raise ValueError(
                 f"unknown patience model {self.patience!r}: use one of {', '.join(PATIENCE_MODELS)}"
@@ -249,6 +257,8 @@ class Switches:
             parts.append(f"clock {self.clock if isinstance(self.clock, str) else self.clock.name}")
         if self.patience is not None:
             parts.append(f"patience {self.patience}")
+        if self.caller_wording is not None:
+            parts.append(f"caller wording {load_wording(self.caller_wording).name}")
         return ", ".join(parts)
 
 
@@ -304,6 +314,7 @@ class CallResult:
     replay: dict | None = None  # for a replayed call: what was replayed (see bankdesk.replay)
     unheard_reply: dict | None = None  # a reply with tool calls that came after the caller gave up
     patience: str = DEFAULT_PATIENCE  # how waiting made the caller hang up (see bankdesk.caller)
+    caller_habits: list[str] = field(default_factory=list)  # under another wording (see bankdesk.wording)
 
     @property
     def latency_ms(self) -> float | None:
@@ -367,8 +378,8 @@ class CallResult:
         Calls of the local scripted agents run the old way (no switches, trial 0) keep exactly this
         format, so the shipped logs do not change. Every other call also records its trial and switches,
         each reply's own time and token counts (a replay needs them to rebuild the caller's patience),
-        how often the caller fell back to a default answer, for a replay what was replayed, and a reply
-        that came after the caller gave up.
+        how often the caller fell back to a default answer, for a replay what was replayed, a reply that
+        came after the caller gave up, and the caller's habits under another wording.
         """
         log = {
             "call_id": self.scenario.id,
@@ -397,6 +408,8 @@ class CallResult:
                 log["replay"] = self.replay
             if self.unheard_reply is not None:
                 log["unheard_reply"] = self.unheard_reply
+            if self.caller_habits:
+                log["caller_habits"] = self.caller_habits
         return log
 
 
@@ -525,7 +538,12 @@ def _play(
         forced_readback=sw is not None and sw.forced_readback,
     )
     caller = Caller(
-        scenario, policy, trial=trial, clean=sw is not None and sw.clean_transcript, patience=patience
+        scenario,
+        policy,
+        trial=trial,
+        clean=sw is not None and sw.clean_transcript,
+        patience=patience,
+        wording=load_wording(sw.caller_wording) if sw is not None and sw.caller_wording else None,
     )
     caller.code_for_caller = bank.code_for_caller
     caller.changes_made = bank.change_kinds
@@ -643,6 +661,7 @@ def _play(
     res.hangup_reason = caller.hangup_reason
     res.caller_turns = caller.turns + 1
     res.caller_fallbacks = caller.fallbacks
+    res.caller_habits = sorted(caller.habits)
     s = scoring.score_call(scenario, policy, bank.changes, caller.hung_up, caller.hangup_reason)
     res.outcome, res.dollars, res.cause = s["outcome"], s["dollars"], s["cause"]
     if res.error:

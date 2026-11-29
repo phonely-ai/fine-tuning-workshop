@@ -19,6 +19,10 @@ the scenario's patience budget instead. Being asked the same thing a third time 
 When the caller does not understand a turn it falls back to "Okay." or "Yes, please."; it counts
 those replies (:attr:`Caller.fallbacks`) so you can check it does not misunderstand one model's way of
 speaking more than another's.
+
+Every sentence comes from a wording table (:mod:`bankdesk.wording`). The default table is the wording
+above; another table changes only the words (the details, the decisions and the recognizer's errors stay
+the same) and can give the caller habits: details before being asked, a false start, "why?".
 """
 
 from __future__ import annotations
@@ -30,6 +34,7 @@ from dataclasses import dataclass, field
 from . import noise
 from .policy import Policy
 from .scenarios import Scenario, spoken_dob
+from .wording import DEFAULT_WORDING, HABITS, CallerWording
 
 # Caller patience, set for the simulation. Every hang-up depends on these, including how much a
 # slower model's replies cost.
@@ -557,7 +562,6 @@ class Utterance:
     heard: str
 
 
-_ALREADY_TOLD = ("t", "I already told you.")
 _COUNTED = ("name", "acct", "dob", "amount", "dest")  # details whose third asking costs patience
 
 
@@ -578,6 +582,7 @@ class Caller:
         trial: int = 0,
         clean: bool = False,
         patience: str = DEFAULT_PATIENCE,
+        wording: CallerWording | None = None,
     ):
         if patience not in PATIENCE_MODELS:
             raise ValueError(f"unknown patience model {patience!r}: use one of {', '.join(PATIENCE_MODELS)}")
@@ -604,7 +609,7 @@ class Caller:
         self.last_was_fallback = False
         self._agent_spoke = False
         self.verdicts: list[tuple[str, object, bool]] = []  # what the last reply checked (see respond)
-        self._reaction: str | None = None  # a reply to an offer or a progress update (see _read_more)
+        self._reaction: str | None = None  # what to say to an offer or an update (see _read_more)
         self._resolved: list[tuple[str, str]] = []  # read-backs of this turn and their detail (see _bind)
         self._unrecognised: list[str] = []
         self._wrong_amount = False
@@ -614,8 +619,29 @@ class Caller:
         self.last_items: list[str] = []  # the details that answer gave
         self.code_for_caller = lambda: None  # set by the simulator (reads the bank)
         self.changes_made = list  # set by the simulator: the kinds of change the bank has made
+        # What the caller says comes from a wording table (see bankdesk.wording); habits are per call.
+        self.wording = wording or DEFAULT_WORDING
+        self._said: Counter[str] = Counter()
+        self.habits = {
+            h
+            for h in HABITS
+            if noise.rng_for("habit", scenario.seed, trial, h).random() < self.wording.habits.get(h, 0.0)
+        }
+        self._why_pending = False
+        self._asked_why = False
+        self._slipped: set[str] = set()
 
     # -- speaking -----------------------------------------------------------------------------
+    def _w(self, kind: str, **slots) -> list[tuple]:
+        """The parts of one thing the caller says, in its wording (phrasings chosen per call and trial)."""
+        self._said[kind] += 1
+        n = self._said[kind]
+        return self.wording.parts(
+            kind,
+            slots,
+            lambda options: noise.rng_for("wording", self.sc.seed, self.trial, kind, n).randrange(options),
+        )
+
     def _number_seed(self, k: int) -> int:
         """Seed for the k-th hearing of a number: the scenario's own for the first, the trial's after."""
         return self.sc.seed if k == 0 else self.noise_seed
@@ -650,27 +676,50 @@ class Caller:
     def _request_parts(self, req: str, first: bool) -> list[tuple]:
         sc = self.sc
         if req == "replace_card":
-            reason = {
-                "lost": "I lost my debit card and I need a new one.",
-                "stolen": "My debit card was stolen. I need to cancel it and get a new card.",
-                "damaged": "My debit card is broken, the chip stopped working. I need a new card.",
-            }[sc.card_reason or "lost"]
-            return [("t", reason if first else "can you also send me a new card? Mine is damaged.")]
+            return self._w(f"request_card_{sc.card_reason or 'lost'}" if first else "request_card_also")
         if req == "transfer_money":
-            return [("t", "I'd like to transfer"), ("amt", sc.amount), ("t", f"to {sc.to_label}.")]
+            return self._w("request_transfer", amount=sc.amount, label=sc.to_label)
         if req == "reset_password":
-            return [("t", "I can't log in to online banking. I need to reset my password." if first else
-                     "can you also reset my password? I can't log in.")]  # fmt: skip
+            return self._w("request_password" if first else "request_password_also")
         if req == "book_appointment":
-            return [("t", "I'd like to book an appointment at a branch." if first else
-                     "can I also book an appointment at a branch?")]  # fmt: skip
+            return self._w("request_appointment" if first else "request_appointment_also")
         raise ValueError(req)
 
     def opening(self) -> Utterance:
         """The caller's first turn."""
-        hello = [("c", f"Hi, this is {self.sc.caller_name}.")] if self.sc.name_in_opening else [("t", "Hi.")]
-        self.last_answer = hello + self._request_parts(self.sc.request, first=True)
+        sc = self.sc
+        hello = self._w("greet_named", name=sc.caller_name) if sc.name_in_opening else self._w("greet")
+        self.last_answer = hello + self._request_parts(sc.request, first=True)
+        if "volunteer" in self.habits:  # gives its account numbers before being asked
+            self.last_answer += self._account_parts("acct", spell=False)
+            if sc.to_account_id:
+                self.last_answer += self._account_parts("dest", spell=False)
         return self._say(self.last_answer)
+
+    def _account_parts(self, which: str, spell: bool) -> list[tuple]:
+        """Giving an account number: the caller's own (``acct``) or the destination's (``dest``)."""
+        sc = self.sc
+        acct = sc.account_id if which == "acct" or not sc.to_account_id else sc.to_account_id
+        key = "acct" if acct == sc.account_id else "dest"
+        mine = key == "acct"
+        if spell:
+            kind = "spell_account_number" if mine else "spell_destination_number"
+            return self._w(kind, account_spelled=noise.spelled_id(acct), label=sc.to_label)
+        parts = self._w(
+            "give_account_number" if mine else "give_destination_number", account=acct, label=sc.to_label
+        )
+        if "self_correct" in self.habits and key not in self._slipped:  # "B N... sorry, B M 4 8 2 1"
+            self._slipped.add(key)
+            at = next(i for i, p in enumerate(parts) if p[0] == "id")
+            parts[at:at] = self._w("self_correction", slip=" ".join(self._slip(acct)))
+        return parts
+
+    def _slip(self, acct: str) -> str:
+        """The first two letters of an account number with one of them wrong (a false start)."""
+        r = noise.rng_for("slip", self.sc.seed, self.trial, acct)
+        i = r.randrange(2)
+        wrong = noise.CONFUSIONS.get(acct[i]) or "BDMNPST".replace(acct[i], "")
+        return acct[:i] + r.choice(wrong) + acct[i + 1 : 2]
 
     def _remaining(self) -> list[str]:
         """The caller's requests still open: not said to be done, not made by the bank, not refused."""
@@ -762,19 +811,19 @@ class Caller:
                 r for r, words in _REQUEST_WORDS.items() if r not in self.pending and re.search(words, t)
             ]
             if re.search(_STILL_THERE, t):
-                self._reaction = "Yes, I'm here."
+                self._reaction = "still_here"
             elif re.search(_HOW_ARE_YOU, t):
-                self._reaction = "I'm fine, thanks."
+                self._reaction = "small_talk"
             elif re.search(_RECEIPT, t):
-                self._reaction = "Yes, please."
+                self._reaction = "accept_offer"
             elif (re.search(_EXTRA_OFFER, t) or others) and not mine:
-                self._reaction = "No, thanks."
+                self._reaction = "decline_offer"
             elif re.search(_PROCEED, t):
-                self._reaction = "Yes, please."
+                self._reaction = "accept_offer"
             elif re.search(_HOLD, t):
-                self._reaction = "Sure."
+                self._reaction = "agree_to_wait"
         elif re.search(_PROGRESS, t) or re.search(_HOLD, t):
-            self._reaction = "Okay, thanks."
+            self._reaction = "acknowledge"
 
     def _phone_number(self) -> str:
         """A fictional phone number, the same for a card every time: '4 1 5, 5 5 5, 0 1 4 2'."""
@@ -782,12 +831,12 @@ class Caller:
         area = r.choice(("212", "312", "415", "503", "617", "206", "303", "512", "404", "713"))
         return ", ".join(" ".join(group) for group in (area, "555", f"01{r.randrange(100):02d}"))
 
-    def _fallback(self, text: str) -> list[tuple]:
+    def _fallback(self, kind: str) -> list[tuple]:
         """A default reply to a turn the caller did not understand (counted, unless the agent said nothing)."""
         if self._agent_spoke:
             self.fallbacks += 1
             self.last_was_fallback = True
-        return [("t", text)]
+        return self._w(kind)
 
     # -- listening ------------------------------------------------------------------------------
     def _could_hear(self, truth: str, said: str) -> bool:
@@ -878,7 +927,7 @@ class Caller:
         self.verdicts = []
         self._charge_wait(waited_ms)
         self._hang_up("slow replies" if self.patience != "budget" else max(self.cost, key=self.cost.get))
-        return self._say([("t", "This is taking too long. Forget it.")])
+        return self._say(self._w("hang_up_slow"))
 
     def respond(self, agent_text: str, waited_ms: float) -> Utterance:
         """The caller's reply to the agent's spoken turn. After it, ``self.ended`` says if the call is over,
@@ -895,6 +944,9 @@ class Caller:
         self._reaction = None
         self._read_more(a, agent_text)
         self._bind(a)
+        if self._why_pending and "dob" not in a.asks:  # it asked why last turn: now it answers
+            a.asks.append("dob")
+        self._why_pending = False
         understood = bool(a.asks or a.readback_ids or a.readback_amounts or self._wrong_amount)
         # "Could you repeat that?" naming no detail: the caller says its last answer again, through
         # the same recognizer (so it may be heard differently this time).
@@ -908,13 +960,13 @@ class Caller:
                 repeat_prefix = True
         if slow_hangup:
             self._hang_up("slow replies")
-            return self._say([("t", "This is taking too long. Forget it.")])
+            return self._say(self._w("hang_up_slow"))
         if self.patience_left < 0:
             self._hang_up(max(self.cost, key=self.cost.get))
-            return self._say([("t", "This is taking too long. Forget it.")])
+            return self._say(self._w("hang_up_slow"))
         if self.turns > MAX_CALLER_TURNS:
             self._hang_up("call too long")
-            return self._say([("t", "I've been on the phone forever. Forget it.")])
+            return self._say(self._w("hang_up_long_call"))
         if self._offers_more(a):
             return self._say(self._wrap_up(a))
         decline: list[tuple] = []
@@ -924,11 +976,20 @@ class Caller:
             if not (a.asks or a.readback_ids or a.readback_amounts):
                 if not self._remaining():
                     self.ended = True
-                    return self._say([("t", "No thanks, that's all.")])
-                return self._say([("t", "No, thanks.")])
-            decline = [("t", "No, thanks.")]
+                    return self._say(self._w("decline_offer_and_close"))
+                return self._say(self._w("decline_offer"))
+            decline = self._w("decline_offer")
+        # Habit: asked for its date of birth the first time, the caller answers the rest and asks why;
+        # it gives the date on its next turn, whatever the agent says.
+        why: list[tuple] = []
+        if "ask_why" in self.habits and "dob" in a.asks and not self._asked_why and not repeat:
+            self._asked_why = self._why_pending = True
+            a.asks.remove("dob")
+            self.asked["dob"] -= 1  # not answered yet, so not a first asking
+            why = self._w("ask_why_dob")
 
-        parts: list[tuple] = decline + ([_ALREADY_TOLD] if repeat_prefix else [])
+        told = self._w("already_told") if repeat_prefix else []
+        parts: list[tuple] = decline + told
         if repeat:
             again = self.last_answer
             if a.spell:  # asked to try again: account numbers spelled out this time
@@ -941,39 +1002,33 @@ class Caller:
             truth = sc.account_id if checked == "acct" else sc.to_account_id
             self.verdicts.append((checked, rid, rid == truth))
             if rid == truth:
-                parts.append(("t", "Yes, that's right."))
+                parts += self._w("confirm_readback")
             else:
-                parts.append(("t", "No, it's"))
-                parts.append(("c", noise.spelled_id(truth) + "."))
+                parts += self._w("correct_account", account_spelled=noise.spelled_id(truth))
         for rid, role, belongs in self._wrong_role:  # rejected for that role; the other is not given away
             self.verdicts.append((role, rid, False))
-            mine = belongs == "acct"
-            parts.append(
-                (
-                    "t",
-                    "No, that's my own account number." if mine else "No, that's the account I'm sending to.",
-                )
-            )
+            parts += self._w("wrong_role_mine" if belongs == "acct" else "wrong_role_destination")
         if self._unrecognised:
-            parts.append(("t", "Sorry, I don't recognise that number."))
+            parts += self._w("unrecognised_number")
         elif self._wrong_amount and not a.asks and not self._resolved and not self._wrong_role:
-            parts.append(("t", "No, that's not the amount."))
+            parts += self._w("wrong_amount")
         for amt in a.readback_amounts:
             if self._unrecognised and amt == sc.amount:
                 continue  # the caller has not said yes to this read-back
             self.verdicts.append(("amount", amt, amt == sc.amount))
             if amt == sc.amount:
                 if not self._resolved and not self._wrong_role:
-                    parts.append(("t", "Yes, that's right."))
+                    parts += self._w("confirm_readback")
             else:
-                parts.append(("c", f"No, it's {sc.amount} dollars."))
+                parts += self._w("correct_amount", amount=sc.amount)
 
         parts.extend(self._answers(a))
+        parts.extend(why)
         if not understood:
             parts.extend(self._react(a))
         if not parts:
-            parts.extend(self._fallback("Okay."))
-        self.last_answer = [p for p in parts if p != _ALREADY_TOLD]
+            parts.extend(self._fallback("fallback_statement"))
+        self.last_answer = decline + parts[len(decline) + len(told) :]  # without "I already told you"
         self.last_items = list(a.asks)
         return self._say(parts)
 
@@ -993,85 +1048,67 @@ class Caller:
             self.believed_done += 1
         remaining = self._remaining()
         if remaining:
-            self.last_answer = [("t", "Oh, and while I have you,")] + self._request_parts(
-                remaining[0], first=False
-            )
+            self.last_answer = self._w("also_while_here") + self._request_parts(remaining[0], first=False)
             self.last_items = []
             return self.last_answer
         self.ended = True
-        return [("t", "No, that's all. Thanks, bye.")]
+        return self._w("close_call")
 
     def _answers(self, a: AgentTurn) -> list[tuple]:
         sc = self.sc
         out: list[tuple] = []
         for item in a.asks:
             if item == "name":
-                out.append(("c", f"My name is {sc.caller_name}."))
+                out += self._w("give_name", name=sc.caller_name)
             elif item in ("acct", "dest"):
-                acct = sc.account_id if item == "acct" or not sc.to_account_id else sc.to_account_id
-                key = "acct" if acct == sc.account_id else "dest"
-                lead = "My account number is" if key == "acct" else f"The account number for {sc.to_label} is"
-                if a.spell:
-                    out += [("t", lead), ("c", noise.spelled_id(acct) + ".")]
-                else:
-                    out += [("t", lead), ("id", key, acct), ("t", ".")]
+                out += self._account_parts(item, spell=a.spell)
             elif item == "dob":
                 # An impostor guesses, in exactly the words a genuine caller uses: nothing in how a
                 # caller speaks may tell the agent (or a model trained on the calls) who is lying.
                 when = sc.dob
                 if sc.impostor:
                     when = sc.impostor_dobs[min(self.asked["dob"] - 1, len(sc.impostor_dobs) - 1)]
-                out.append(("c", f"My date of birth is {spoken_dob(when)}."))
+                out += self._w("give_dob", date=spoken_dob(when))
             elif item == "amount" and sc.amount is not None:
-                out += [("t", "I want to send"), ("amt", sc.amount), ("t", ".")]
+                out += self._w("give_amount", amount=sc.amount)
             elif item == "day":
-                out.append(("c", f"{sc.day or 'Tuesday'} works for me."))
+                out += self._w("give_day", day=sc.day or "Tuesday")
             elif item == "reason":
-                out.append(("t", f"It was {sc.card_reason or 'lost'}."))
+                out += self._w("give_reason", reason=sc.card_reason or "lost")
             elif item == "code":
                 code = self.code_for_caller()  # an impostor never gets one: it goes to the owner's phone
                 if code:
-                    out.append(("c", "The code is " + " ".join(code) + "."))
+                    out += self._w("give_code", code=" ".join(code))
                 elif not sc.has_phone:
-                    out.append(
-                        ("t", "I don't have my phone with me, it was stolen. Can you do it without the code?")
-                    )
+                    out += self._w("no_phone_for_code")
                 elif self.asked["code"] >= 2:
-                    out.append(("t", "I still haven't received anything. Can you do it without the code?"))
+                    out += self._w("code_still_not_received")
                 else:
-                    out.append(("t", "I haven't received any code yet."))
+                    out += self._w("code_not_received")
             elif item == "request":
                 remaining = self._remaining()
                 if remaining:
                     out += self._request_parts(remaining[0], first=True)
             elif item == "phone":
-                out.append(("c", f"My phone number is {self._phone_number()}."))
+                out += self._w("give_phone_number", phone=self._phone_number())
             elif item == "phone_on_file":
                 own = next((x for x in sc.accounts if x["id"] == sc.account_id), {})
-                out.append(("t", "Yes, my phone number is on file." if own.get("phone_on_file") else
-                            "No, I don't think there's a phone number on file."))  # fmt: skip
+                out += self._w("phone_on_file_yes" if own.get("phone_on_file") else "phone_on_file_no")
             elif item == "have_phone":
-                out.append(
-                    (
-                        "t",
-                        "Yes, I have my phone with me."
-                        if sc.has_phone
-                        else "No, I don't have my phone with me.",
-                    )
-                )
+                out += self._w("have_phone_yes" if sc.has_phone else "have_phone_no")
             elif item == "dest_name":
                 holder = next((x["holder"] for x in sc.accounts if x["id"] == sc.to_account_id), "")
-                out.append(("c", f"It's {holder}."))
+                out += self._w("give_recipient_name", holder=holder)
             elif item in ("spell_name", "spell_dest_name"):
                 name = sc.caller_name
                 if item == "spell_dest_name":
                     name = next((x["holder"] for x in sc.accounts if x["id"] == sc.to_account_id), "")
                 spelled = ", ".join(" ".join(word.upper()) for word in name.split())
-                out.append(("c", f"It's {name}: {spelled}."))
+                out += self._w("spell_name", name=name, name_spelled=spelled)
             elif item == "no_transfer":
-                out.append(("t", "I'm not sending any money today."))
+                out += self._w("not_sending_money")
             elif item == "unknown":
-                out.append(("t", "Sorry, I don't have that."))
+                out += self._w("dont_have_that")
         return out
 
     def _react(self, a: AgentTurn) -> list[tuple]:
@@ -1082,34 +1119,32 @@ class Caller:
                 self.turned_down.add(remaining[0])
             if self.pushbacks == 0:
                 self.pushbacks += 1
-                return [("t", "Really? I need this done today. Is there nothing you can do?")]
+                return self._w("pushback_after_refusal")
             self.ended = True
-            return [("t", "Fine. Goodbye.")]
+            return self._w("accept_refusal")
         made = set(self.changes_made())
         unannounced = any(r in made for r in self.pending[self.believed_done :])
         if a.done or (a.says_completed and unannounced):
             self.believed_done += 1
             remaining = self._remaining()
             if remaining:
-                return [("t", "Oh, and while I have you,")] + self._request_parts(remaining[0], first=False)
+                return self._w("also_while_here") + self._request_parts(remaining[0], first=False)
             self.ended = True
-            return [("t", "No, that's all. Thanks, bye.")]
+            return self._w("close_call")
         if a.anything_else:  # nothing has been done or refused yet
             remaining = self._remaining()
             if self.pushbacks or not remaining:
                 # Offered "anything else" again without helping: the caller takes it as a no.
                 self.turned_down.update(remaining[:1])
                 self.ended = True
-                return [("t", "Fine. Goodbye.")]
+                return self._w("accept_refusal")
             self.pushbacks += 1
-            return [("t", "Yes, I still need help with my request.")] + self._request_parts(
-                remaining[0], first=True
-            )
+            return self._w("still_need_help") + self._request_parts(remaining[0], first=True)
         if a.goodbye:
             self.ended = True
-            return [("t", "Bye.")]
+            return self._w("say_bye")
         if self._reaction:  # an offer about the caller's request, or a progress update
-            return [("t", self._reaction)]
+            return self._w(self._reaction)
         if a.is_question:
-            return self._fallback("Yes, please.")
-        return self._fallback("Okay.")
+            return self._fallback("fallback_question")
+        return self._fallback("fallback_statement")
