@@ -132,3 +132,23 @@ def test_table_numbers() -> None:
     assert pretrain_tables.parse_tables("1-3,7, 9-10") == [1, 2, 3, 7, 9, 10]
     with pytest.raises(ValueError):
         pretrain_tables.parse_tables("0-3")
+
+
+def test_the_live_contents_data_is_used_when_bankdesk_data_is_unset(tmp_path: Path, monkeypatch) -> None:
+    # On the hub the command runs from a shell without BANKDESK_DATA; it must read the same files the
+    # attendees' notebooks read (the live content's data folder), or run 2's habit-caller logs are not found.
+    data = tmp_path / "current" / "data"
+    data.mkdir(parents=True)
+    (data / "logs.jsonl").write_text("{}\n")
+    monkeypatch.delenv("BANKDESK_DATA", raising=False)
+    monkeypatch.setenv("WORKSHOP_CONTENT_DIR", str(tmp_path / "current"))
+    assert pretrain_tables.use_content_data() == str(data.resolve())
+    monkeypatch.setenv("BANKDESK_DATA", "/somewhere/else")
+    assert pretrain_tables.use_content_data() == "/somewhere/else"  # an explicit setting wins
+
+
+def test_no_content_data_leaves_the_setting_alone(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("BANKDESK_DATA", raising=False)
+    monkeypatch.setenv("WORKSHOP_CONTENT_DIR", str(tmp_path / "missing"))
+    assert pretrain_tables.use_content_data() is None
+    assert "BANKDESK_DATA" not in __import__("os").environ

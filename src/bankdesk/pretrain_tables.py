@@ -166,6 +166,19 @@ def pretrain(api_url: str, admin_token: str, tables: list[int], run_name: str, *
     return 1 if misses else 0
 
 
+def use_content_data() -> str | None:
+    """Read the same data files the attendees' notebooks read: when BANKDESK_DATA is unset (a shell on the hub),
+    point it at the live content's data folder ($WORKSHOP_CONTENT_DIR/data), as `prepare` does. Without it the
+    habit-caller logs that run 2 draws from are not found, and the logged calls are simulated instead of read."""
+    if os.environ.get("BANKDESK_DATA"):
+        return os.environ["BANKDESK_DATA"]
+    content_data = os.path.join(os.environ.get("WORKSHOP_CONTENT_DIR", "/opt/workshop/content/current"), "data")
+    if os.path.exists(os.path.join(content_data, "logs.jsonl")):
+        os.environ["BANKDESK_DATA"] = os.path.realpath(content_data)
+        return os.environ["BANKDESK_DATA"]
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--api", default=os.environ.get("WORKSHOP_API_URL", "http://127.0.0.1:8090"))
@@ -178,6 +191,7 @@ def main(argv: list[str] | None = None) -> int:
     if not token:
         print("ADMIN_TOKEN must be set (the organisers' token).", file=sys.stderr)
         return 2
+    use_content_data()
     try:
         from . import audit  # noqa: F401
     except ImportError:
