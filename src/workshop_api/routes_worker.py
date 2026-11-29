@@ -25,10 +25,20 @@ router = APIRouter(prefix="/worker", dependencies=[Depends(require_worker)])
 
 
 class ArchiveResponse(FileResponse):
-    """A file sent in 1 MB chunks rather than 64 KB: an adapter archive is about 120 MB, and every chunk is
-    one trip to a thread and through the ASGI stack on the event loop."""
+    """A file sent in 1 MB chunks rather than 64 KB (an adapter archive is about 120 MB, and every chunk is one
+    trip to a thread and through the ASGI stack on the event loop), at most ARCHIVE_SENDS at once: with 450
+    archives going out together (three shared adapters preloaded onto 150 workers) the API grew to 9 GB.
+    The others wait their turn; a worker waits up to 300 s for its download to start."""
 
     chunk_size = 1024 * 1024
+
+    def __init__(self, *args: Any, slots: asyncio.Semaphore, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.slots = slots
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        async with self.slots:
+            await super().__call__(scope, receive, send)
 
 
 # Workers without a GPU (dev, CPU tests) report nulls for GPU fields, so those are optional.
@@ -180,4 +190,4 @@ async def get_adapter(adapter_id: str, svc: Svc) -> FileResponse:
     path = Path(row["path"]) if row["path"] else archive_path(svc.settings.adapters_dir, adapter_id)
     if not path.exists():
         raise APIError(404, "adapter_not_found", f"The archive for {adapter_id} is missing.")
-    return ArchiveResponse(path, media_type="application/gzip", filename=path.name)
+    return ArchiveResponse(path, media_type="application/gzip", filename=path.name, slots=svc.archive_slots)

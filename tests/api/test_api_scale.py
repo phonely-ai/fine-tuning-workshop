@@ -511,3 +511,16 @@ def test_admin_page_positions_match_each_jobs_own(api: ApiHarness) -> None:
     listed = {j["id"]: j["position"] for j in api.c.get("/admin/state", headers=ADMIN).json()["jobs"]["active"]}
     own = {j["id"]: api.c.get(f"/v1/training/jobs/{j['id']}", headers=h).json()["position"] for j, h in zip(jobs, people)}
     assert listed == own and sorted(own.values()) == list(range(1, 10)) and own[jobs[0]["id"]] == 9
+
+
+def test_archives_go_out_a_few_at_a_time_and_whole(api: ApiHarness) -> None:
+    from api_test_helpers import WORKER, adapter_tar
+
+    from workshop_api.services import ARCHIVE_SENDS
+
+    archive = adapter_tar({"adapter_model.safetensors": b"x" * 3_000_000})  # a few 1 MB chunks
+    assert api.c.post("/admin/adapters", headers=ADMIN, data={"name": "live"},
+                      files={"adapter": ("a.tar.gz", archive, "application/gzip")}).status_code == 200
+    got = api.c.get("/worker/adapters/shared/live", headers=WORKER)
+    assert got.status_code == 200 and got.content == archive
+    assert api.svc.archive_slots._value == ARCHIVE_SENDS  # the slot was given back

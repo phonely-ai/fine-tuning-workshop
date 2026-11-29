@@ -23,6 +23,8 @@ from .predictions import Predictions
 from .router import Router
 from .workers import WorkerRegistry
 
+ARCHIVE_SENDS = 32  # adapter archives (about 120 MB each) the API sends at once
+
 
 class LoopLag:
     """How late the event loop wakes up (shown on the admin page). Everything runs on one loop, so lag here
@@ -69,6 +71,8 @@ class Services:
     loop_lag: LoopLag = field(default_factory=LoopLag)
     room_cache: dict[str, tuple[float, str]] = field(default_factory=dict)  # room view: grouping -> (rendered at, html)
     _preload: tuple[float, list[str]] = (-1e9, [])  # (checked at, PRELOAD_ADAPTERS that exist)
+    # Adapter archives sent at once (routes_worker.ArchiveResponse); made inside the running event loop.
+    archive_slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(ARCHIVE_SENDS))
 
     def preload_ready(self) -> list[str]:
         """The PRELOAD_ADAPTERS that are published (with an archive), checked at most every 5 s: each worker's
