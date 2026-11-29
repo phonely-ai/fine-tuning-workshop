@@ -485,3 +485,16 @@ def test_admin_state_shows_event_loop_lag_and_database_times(api: ApiHarness) ->
     assert set(state["db"]) >= {"statements", "mean_ms", "max_ms", "over_10ms", "over_100ms"}
     assert state["db"]["statements"] > 0
     assert set(state["loop"]) == {"lag_ms_p50", "lag_ms_p95", "lag_ms_max_recent", "lag_ms_max"}
+    assert "Database max" in api.c.get("/admin", headers=ADMIN).text  # and on the organisers' page
+
+
+def test_file_transfers_get_enough_threads(api: ApiHarness) -> None:
+    """Uploads and downloads share anyio's thread pool: a small file must not wait behind a hundred archives."""
+    import anyio.to_thread
+
+    from workshop_api.app import FILE_THREADS
+
+    async def tokens() -> float:
+        return anyio.to_thread.current_default_thread_limiter().total_tokens
+
+    assert api.c.portal.call(tokens) == FILE_THREADS >= 200

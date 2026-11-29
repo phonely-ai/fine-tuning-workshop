@@ -602,6 +602,12 @@ def admin_html(state: dict[str, Any]) -> str:
         ("Claude cache hits", f"{totals.get('cache_hits', 0):,}"),
         ("Claude in flight", str(claude.get("in_flight", 0))),
     ]
+    loop, db = state.get("loop") or {}, state.get("db") or {}
+    if loop.get("lag_ms_p95") is not None:  # above about 100 ms the API (one process) is at its limit
+        lag = loop["lag_ms_p95"]
+        tiles.append(("Event-loop lag p95", f"<span class='{'bad' if lag > 100 else 'ok'}'>{lag:.0f} ms</span>"))
+    if db:
+        tiles.append(("Database max", f"{db.get('max_ms', 0):.0f} ms"))
     tiles_html = "".join(f"<div class='tile'><span class='muted'>{escape(k)}</span><b>{v}</b></div>" for k, v in tiles)
 
     worker_rows = [

@@ -12,6 +12,7 @@ import time
 from collections.abc import AsyncIterator
 from typing import Any
 
+import anyio.to_thread
 from fastapi import FastAPI
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -231,6 +232,7 @@ async def _send_json(send: Any, status: int, body: dict[str, Any]) -> None:
     await send({"type": "http.response.body", "body": data})
 
 
+FILE_THREADS = 256  # anyio threads for file reads and writes (Starlette uses them for uploads and downloads)
 CHECKPOINT_EVERY_S = 10.0  # the database's WAL is copied back in a thread this often (Database.checkpoint)
 
 
@@ -275,6 +277,10 @@ def create_app(settings: Settings) -> FastAPI:
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # Starlette reads and writes upload and download files in anyio's threads, 40 at a time by default:
+        # with a hundred adapter archives (about 120 MB each) moving at once, a 1 MB training file waited
+        # tens of seconds for a thread.
+        anyio.to_thread.current_default_thread_limiter().total_tokens = FILE_THREADS
         svc = Services.build(settings)
         app.state.services = svc
         app.state.recent_errors = svc.recent_errors

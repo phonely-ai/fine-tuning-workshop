@@ -61,7 +61,7 @@ screenshots.
 |---|---|---|
 | Account and region | One region with G7 (or your GPU type) and Claude Haiku 5.5 on Bedrock, e.g. `us-west-2`. The region must be in the CloudFront prefix-list mapping in `infra/workshop.yaml`. | `preflight` |
 | Network | The default VPC is enough (public subnets, DNS hostnames on). Or set `VPC_ID`, `HUB_SUBNET_ID` (public) and `WORKER_SUBNET_IDS`. | `preflight` |
-| GPU quota | *Running On-Demand G and VT instances* (`L-DB2E81BA`) ≥ workers × vCPUs, e.g. 40 × g7.4xlarge × 16 = 640 vCPUs. | `preflight` |
+| GPU quota | *Running On-Demand G and VT instances* (`L-DB2E81BA`) ≥ workers × vCPUs, e.g. 40 × g7.4xlarge × 16 = 640 vCPUs; one GPU per person (150 workers) needs 150 × the type's vCPUs (`aws ec2 describe-instance-types --instance-types <type>`). | `preflight` |
 | Hub quota | *Running On-Demand Standard instances* (`L-1216C47A`) ≥ 32 vCPUs (m7i.8xlarge). | `preflight` |
 | GPU capacity | Optional: an On-Demand Capacity Reservation for the workers' type and AZ (`CAPACITY_RESERVATION_ID`). Without one, workers launch only if the AZs have free capacity. | `preflight` |
 | Bedrock | Model access to Claude Haiku 5.5 in the region, and enough tokens per minute for the room. | `preflight` makes one real call |
@@ -249,13 +249,31 @@ Edit `workshop.env` and run `./workshop deploy`:
 | `WORKER_COUNT` | Same as `./workshop scale N`. |
 | `WORKER_INSTANCE_TYPE`, `WORKER_AMI_ID`, `WORKER_VOLUME_GB`, `VLLM_GPU_FRACTION` | New launch template. Workers already running keep the old one; to replace them, `scale 0`, wait until `status` lists no workers, then `scale N`. |
 | `WORKER_SUBNET_IDS`, `AZS`, `CAPACITY_RESERVATION_ID` | Where new workers launch. |
-| `HUB_INSTANCE_TYPE`, `HUB_VOLUME_GB` | CloudFormation stops and starts the hub (type), or replaces it (volume), which loses everything on it, including `prepare`'s results. Do it only before `prepare`. For more than about 100 people, m7i.16xlarge gives more headroom. |
+| `HUB_INSTANCE_TYPE`, `HUB_VOLUME_GB` | CloudFormation stops and starts the hub (type), or replaces it (volume), which loses everything on it, including `prepare`'s results. Do it only before `prepare`. See "Hub size" below. |
 | `EVENT_CALLS` | Calls per test set in every notebook (50 on the hub). Edit `/etc/workshop/hub.env` and run `sudo systemctl restart workshop-api`; notebooks read it when their first cell runs. |
 | `PRELOAD_ADAPTERS` | The shared adapters every attendee evaluates, kept loaded on every GPU (default `shared/live,shared/e10-r-s2,shared/e10-rh-s2`; names not published are ignored). Each worker loads them as soon as they are published by `prepare`. Each is about 120 MB: 150 workers fetch about 18 GB per adapter from the hub, in a few minutes. Other shared adapters spread to more GPUs by themselves when they get busy. To change the list, edit `/etc/workshop/hub.env` and restart the API, before `prepare`. |
 | `BEDROCK_MODEL_ID`, `BASE_MODEL`, `CLAUDE_THINKING` | Used by new workers and at the hub's first boot only. On a running hub, edit `/etc/workshop/hub.env` (`./workshop shell`) and run `sudo systemctl restart workshop-api jupyterhub`. |
 | `AWS_REGION`, `EVENT` | A separate deployment; the old one keeps running until you destroy it. |
 
 The hub keeps the release it booted with; `deploy` never reinstalls it. `update-hub` does.
+
+### Hub size
+
+Keep **m7i.8xlarge** (32 vCPU, 128 GB) for up to about 200 people; for 250 to 300, m7i.12xlarge (192 GB)
+for the memory. Measured on 29 November:
+
+- **Memory.** A person's JupyterLab takes about 90 MB and each open notebook's kernel about 170 MB with
+  the workshop loaded (the 3 GB limit is a ceiling, not a reservation): 0.3 to 0.6 GB a person, 45 to
+  90 GB for 150. The API stayed under 0.8 GB with 150 people and 150 workers.
+- **CPU.** A kernel running an evaluation uses about 1 ms of CPU per model turn, so 150 people evaluating
+  at once use 2 to 4 cores; JupyterLab and the proxy about 1 more. The API is one process: its event loop
+  uses one core whatever the instance size, plus up to about one more core of file threads while adapter
+  archives move. A bigger instance gives more memory, not a faster API.
+- **Disk.** Every finished run uploads its adapter archive (about 120 MB): about 37 GB over a session of
+  300 runs, up to 18 GB within a few minutes when 150 GPUs finish together. gp3's default is 125 MB/s.
+  Raise the hub volume to 500 MB/s and 6,000 IOPS before the event, live and without a restart (the
+  template's volume settings replace the hub):
+  `aws ec2 modify-volume --volume-id <hub root volume> --throughput 500 --iops 6000`.
 
 ## Base model
 
@@ -311,7 +329,7 @@ sudo bash -c 'set -a; . /etc/workshop/hub.env; set +a; /opt/workshop/hub-venv/bi
 | "Your server is starting" never finishes, or a spawn error | The API is down, or the hub is overloaded | `./workshop logs hub`. The spawn error names the cause ("The workshop service ... is not answering"). |
 | The hub URL returns 502 or 504 | JupyterHub is down | `./workshop logs hub`; `./workshop shell`, then `sudo systemctl restart jupyterhub`. |
 | Notebooks get 503 "no GPU is available right now" | No healthy worker | `./workshop status`; `./workshop scale N`. |
-| Everything slows down; the admin page shows event-loop lag above about 100 ms | The API (one process, so one CPU core) is at its limit: requests wait their turn but nothing fails | Fewer evaluations at once helps (fewer people, or `concurrency=8`, the default, rather than 16). The API's log has one `"event": "requests"` line a minute with counts and latencies per kind of request. |
+| Everything slows down; the admin page's "Event-loop lag p95" tile is red (above 100 ms) | The API (one process, so one CPU core) is at its limit: requests wait their turn but nothing fails | Fewer evaluations at once helps (fewer people, or `concurrency=8`, the default, rather than 16). The API's log has one `"event": "requests"` line a minute with counts and latencies per kind of request. |
 | `./workshop scale 150` fails: "above max value 60" | The stack was deployed before the 200-worker ceiling | `./workshop deploy` once (keeps the hub), then scale. |
 | Claude calls fail with 429 | Bedrock throughput, or the API's concurrency limit | Lower load, or raise the Bedrock quota (AWS) or `CLAUDE_MAX_CONCURRENCY` in `/etc/workshop/hub.env`. |
 | The page loads but cells never run | The browser cannot open a WebSocket | Try another network or browser; some corporate proxies block WebSockets. |
