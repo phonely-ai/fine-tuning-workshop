@@ -190,22 +190,50 @@ def test_content_smoke_export_reset(cli):
 def test_prepare_and_release_notebooks_run_on_the_hub(cli):
     cli("init")
     assert cli("deploy").returncode == 0
-    r = cli("prepare", "--sizes", "150,300", "--seeds", "0,1")
+    r = cli("prepare", "--adapters", "/opt/workshop/adapters")
     assert r.returncode == 0, r.all
     r = cli("prepare")
     assert r.returncode == 0, r.all
-    assert cli("prepare", "--sizes", "150;rm").returncode != 0
-    assert cli("prepare", "--seeds", "1 2").returncode != 0
-    assert cli("prepare", "--examples", "300").returncode != 0
+    assert cli("prepare", "--adapters", "s3://b/x;rm").returncode != 0
+    assert cli("prepare", "--sizes", "300").returncode != 0
     r = cli("release-notebooks")
     assert r.returncode == 0, r.all
     assert "ws.update_notebooks()" in r.all
     assert cli("release-notebooks", "now").returncode != 0
     joined = ["\n".join(c["commands"]) for c in ssm_commands(cli)]
-    assert "workshop_hub.ops prepare --sizes 150,300 --seeds 0,1" in joined[-3]
-    assert joined[-2].rstrip().endswith("workshop_hub.ops prepare")
+    assert joined[-3].rstrip().endswith("workshop_hub.ops prepare --adapters /opt/workshop/adapters")
+    assert "workshop_hub.ops prepare --adapters s3://" in joined[-2] and joined[-2].rstrip().endswith("/adapters/")
     assert "workshop_hub.ops release" in joined[-1]
-    assert "release-notebooks" in cli("help").stdout
+    assert "release-notebooks" in cli("help").stdout and "upload-adapters DIR" in cli("help").stdout
+
+
+def test_upload_adapters_checks_every_archive_then_uploads_it(cli):
+    import hashlib
+
+    cli("init")
+    assert cli("deploy").returncode == 0
+    folder = cli.tmp / "archives"
+    folder.mkdir()
+    (folder / "e10-r-s2.tar.gz").write_bytes(b"weights of r")
+    (folder / "e10-rh-s2.tar.gz").write_bytes(b"weights of rh")
+    sums = cli.tmp / "sums"
+    sums.write_text("".join(f"{hashlib.sha256((folder / n).read_bytes()).hexdigest()}  {n}\n"
+                            for n in ("e10-r-s2.tar.gz", "e10-rh-s2.tar.gz")) + f"{'0' * 64}  e10-r-s1.tar.gz\n")
+    r = cli("upload-adapters", str(folder), extra_env={"WORKSHOP_ADAPTER_SUMS": str(sums)})
+    assert r.returncode == 0, r.all
+    assert "e10-r-s1.tar.gz: not in" in r.all and "e10-rh-s2.tar.gz: checked and uploaded" in r.all
+    copies = [c for c in cli.calls() if c[:2] == ["s3", "cp"]]
+    assert [c[-1].split("/adapters/")[-1] for c in copies if "/adapters/" in c[-1]] == ["e10-r-s2.tar.gz",
+                                                                                         "e10-rh-s2.tar.gz"]
+    # A file whose sha256 does not match is refused, and nothing is uploaded.
+    (folder / "e10-rh-s2.tar.gz").write_bytes(b"other weights")
+    before = len(cli.calls())
+    r = cli("upload-adapters", str(folder), extra_env={"WORKSHOP_ADAPTER_SUMS": str(sums)})
+    assert r.returncode != 0 and "refused, nothing uploaded" in r.all
+    assert not [c for c in cli.calls()[before:] if c[:2] == ["s3", "cp"]]
+    # The repository's own checksums are the default.
+    r = cli("upload-adapters", str(folder))
+    assert r.returncode != 0 and "event_adapters.sha256" in r.all
 
 
 def test_deploy_failure_reports_reason(cli):

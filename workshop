@@ -36,12 +36,13 @@ During the event
                           exits 1 if fewer healthy workers than WORKER_COUNT (names the missing ones)
   scale N                 set the number of GPU workers (0-60); takes effect in minutes
   smoke [--quick]         end-to-end check on the hub: user, tiny training run, base, adapter, Claude
-  prepare [--sizes 300] [--seeds 0,1,2]
-                          before doors: train the live model (shared/live) and score it on every
-                          failure type's test calls, train and score the obvious fixes (shared/obvious-*),
-                          then pre-train the eight curation designs at the standard size and each training
-                          seed (24 runs) as shared/<design>-<size>-s<seed>, write the baselines, warm the
-                          Claude cache (--seeds splits the work across runs)
+  upload-adapters DIR     check the organisers' adapter archives in DIR against
+                          src/workshop_hub/event_adapters.sha256 and upload them to s3://<bucket>/releases/adapters/
+                          (never into git)
+  prepare [--adapters SRC]
+                          before doors: publish the organisers' adapters from their archives (default
+                          s3://<bucket>/releases/adapters/), each checked against its sha256, train the live model
+                          (shared/live), and check that every model the notebooks run answers
   release-notebooks       publish the held-back notebooks (notebook 03) when the speaker announces them;
                           attendees then run ws.update_notebooks()
   content                 push the current content/ folder to the hub (new release, switch "current")
@@ -974,24 +975,62 @@ cmd_smoke() {
 }
 
 cmd_prepare() {
-  local sizes="" seeds=""
+  local adapters=""
   while [ $# -gt 0 ]; do
     case $1 in
-      --sizes) sizes=${2:?--sizes needs a list such as 300} ; shift ;;
-      --seeds) seeds=${2:?--seeds needs a list such as 0,1} ; shift ;;
-      *) die "Usage: ./workshop prepare [--sizes 300] [--seeds 0,1,2]" ;;
+      --adapters) adapters=${2:?--adapters needs an s3:// prefix or a folder on the hub} ; shift ;;
+      *) die "Usage: ./workshop prepare [--adapters s3://BUCKET/releases/adapters/ | /folder/on/the/hub]" ;;
     esac
     shift
   done
-  case $sizes in *[!0-9,]*) die "--sizes must be whole numbers separated by commas, e.g. 300" ;; esac
-  case $seeds in *[!0-9,]*) die "--seeds must be whole numbers separated by commas, e.g. 0,1,2" ;; esac
+  case $adapters in *[!A-Za-z0-9_./:@+=-]*) die "--adapters must be an s3:// prefix or a folder path" ;; esac
   load_config
   hub_instance
-  say "Preparing the event on the hub ($HUB_ID) for ${seeds:-every standard seed}. The hub prints each step."
-  say "All seeds take about 45 minutes on 7 GPUs. Run it before attendees log in."
+  event_bucket
+  [ -n "$adapters" ] || adapters="s3://$BUCKET/releases/adapters/"
+  say "Preparing the event on the hub ($HUB_ID): publish the organisers' adapters from $adapters (each"
+  say "checked against its sha256), train the live model, check every model the notebooks run. Before doors."
   { hub_script
-    echo "$HUB_PY -m workshop_hub.ops prepare${sizes:+ --sizes $sizes}${seeds:+ --seeds $seeds}"
-  } | run_on "$HUB_ID" 10800 prepare
+    echo "$HUB_PY -m workshop_hub.ops prepare --adapters $adapters"
+  } | run_on "$HUB_ID" 3600 prepare
+}
+
+# sha256_of FILE: the file's sha256 (sha256sum on Linux, shasum on macOS).
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  else
+    shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
+
+# The organisers' adapter archives and their sha256, as sha256sum writes them (WORKSHOP_ADAPTER_SUMS overrides).
+ADAPTER_SUMS=${WORKSHOP_ADAPTER_SUMS:-$HERE/src/workshop_hub/event_adapters.sha256}
+
+cmd_upload_adapters() {
+  [ $# -eq 1 ] && [ -d "$1" ] || die "Usage: ./workshop upload-adapters DIR (the folder holding the adapter archives)"
+  local dir=$1 want file got found=""
+  [ -f "$ADAPTER_SUMS" ] || die "$ADAPTER_SUMS is missing."
+  # Check every archive before uploading any: a wrong file is refused, never half-published.
+  while read -r want file; do
+    file=${file#\*}
+    [ -n "$file" ] || continue
+    if [ ! -f "$dir/$file" ]; then
+      say "  $file: not in $dir, skipped"
+      continue
+    fi
+    got=$(sha256_of "$dir/$file")
+    [ "$got" = "$want" ] || die "$file has sha256 $got, not $want ($ADAPTER_SUMS): refused, nothing uploaded."
+    found="$found $file"
+  done <"$ADAPTER_SUMS"
+  [ -n "$found" ] || die "None of the archives listed in $ADAPTER_SUMS is in $dir."
+  load_config
+  event_bucket
+  for file in $found; do
+    awsd s3 cp --only-show-errors "$dir/$file" "s3://$BUCKET/releases/adapters/$file"
+    say "  $file: checked and uploaded to s3://$BUCKET/releases/adapters/"
+  done
+  say "Done. ./workshop prepare publishes them on the hub (checking each sha256 again)."
 }
 
 cmd_release_notebooks() {
@@ -1187,6 +1226,7 @@ main() {
     status) cmd_status ${1+"$@"} ;;
     smoke) cmd_smoke ${1+"$@"} ;;
     prepare) cmd_prepare ${1+"$@"} ;;
+    upload-adapters) cmd_upload_adapters ${1+"$@"} ;;
     release-notebooks) cmd_release_notebooks ${1+"$@"} ;;
     content) cmd_content ${1+"$@"} ;;
     update-hub) cmd_update_hub ${1+"$@"} ;;

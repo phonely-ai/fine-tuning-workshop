@@ -69,6 +69,8 @@ class HubSettings:
     # The event's own results (prepare writes baselines.json here once every evaluation completed);
     # a content refresh or hub reinstall copies them into the new content in place of the shipped file.
     results_dir: str = "/opt/workshop/results"
+    # Where ./workshop prepare finds the organisers' adapter archives: s3://<bucket>/releases/adapters/ or a folder.
+    adapters_source: str = ""
     event_id: str = ""  # names this event in its results files (bootstrap/hub/install.sh makes one)
     user_venv: str = "/opt/workshop/user-venv"
     proxy_cmd: str = "/opt/workshop/chp/node_modules/.bin/configurable-http-proxy"
@@ -103,6 +105,7 @@ class HubSettings:
             admin_password=env.get("HUB_ADMIN_PASSWORD", "") or admin_token,
             content_dir=env.get("WORKSHOP_CONTENT_DIR", "/opt/workshop/content/current"),
             results_dir=env.get("WORKSHOP_RESULTS_DIR", "/opt/workshop/results"),
+            adapters_source=env.get("EVENT_ADAPTERS", ""),
             event_id=env.get("WORKSHOP_EVENT_ID", ""),
             user_venv=env.get("USER_VENV", "/opt/workshop/user-venv"),
             proxy_cmd=env.get(

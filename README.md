@@ -57,8 +57,9 @@ Needs AWS CLI v2 and credentials for the account.
 ./workshop init --region us-west-2   # writes workshop.env with fresh random tokens; set WORKER_COUNT there
 ./workshop preflight                 # read-only checks; fix anything marked FAIL
 ./workshop deploy --wait-workers     # about 25 minutes, then waits for the GPU workers; prints the URLs
+./workshop upload-adapters DIR       # the organisers' adapter archives, checked against their sha256, to the bucket
+./workshop prepare                   # before doors: publishes them, trains the live model, checks the notebooks' models
 ./workshop smoke                     # end-to-end check: a test user trains a tiny model and uses it
-./workshop prepare                   # before doors: trains the live model and the design space
 ./workshop scale 12                  # change the number of GPU workers, at any time
 ./workshop export && ./workshop destroy --all   # after the event
 ```
@@ -83,7 +84,7 @@ On the event GPU (one NVIDIA RTX PRO 4500 Blackwell, as in g7.4xlarge):
 |---|---|
 | A 100-example run continued from a fine-tuned adapter | about 80 s, one run per GPU at a time |
 | An attendee's run (run 1: two adapters; run 2: one) | set in `content/data/cached/training.json` from the sizing run |
-| `./workshop prepare` (the live model, 5 obvious fixes and 24 design runs, then scoring) | about 45 minutes on 7 GPUs |
+| `./workshop prepare` (publish the organisers' adapters, train the live model, check the notebooks' models) | about 10 minutes |
 | Evaluation | 40 people at once on one GPU: 7.7 simulated calls per second, no errors |
 | A new model ready to use | under a second after training, on the GPU that trained it |
 

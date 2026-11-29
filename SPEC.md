@@ -310,7 +310,8 @@ about the workshop task: `bankdesk` turns logged calls into this format.
     `baselines.json`, keeping every call's outcome so notebooks can pair calls. The file names where its
     numbers come from (`backend`: real models, or scripted models for laptop mode and the tests, as in
     the sample file in the repo), the event and the base model. `--merge`, `--verify`, `--post-room` and
-    `--warm-claude` are the steps `./workshop prepare` runs.
+    `--warm-claude` are the steps the earlier `./workshop prepare` ran (it no longer does: the notebooks read none
+    of it).
   - `bankdesk.audit`: the helpers of notebooks 00 to 03. Live runs use the first 30 calls of the locked
     ordinary set on the fixed board (guards on, measured-scale patience), or a lever's development set. `run_pair` runs one agent twice on
     the same calls (settings before and after) and `compare` two agents; both report the three numbers
@@ -339,13 +340,12 @@ about the workshop task: `bankdesk` turns logged calls into this format.
     posts to the room view and carries on, saying so, when the room view is not reachable.
   - `bankdesk.make_cached`: writes `content/data/cached/` from the organisers' simulation runs (`--runs`),
     naming every file's source and date.
-  - `bankdesk.fixes`: fix one failure (the earlier notebook 02; `prepare` and the scenario checks still use
-    it). The live model `shared/live`; five failure types (`impostor`,
+  - `bankdesk.fixes`: fix one failure (the earlier notebook 02; the scenario checks still use it). The live model `shared/live`; five failure types (`impostor`,
     `misheard`, `second-check`, `phone-limit`, `repeats-itself`), each with the score causes it covers,
     30 test calls of its own and the logged calls that belong to it. `mystery_calls` plays some of the
     live model's failed test calls again without saying what went wrong, and `reveal` puts each guess
     next to the cause. Round 1, `obvious_fix` and `obvious_fix_data`: the logged calls of a failure
-    corrected with hindsight, the same examples for everyone, trained and scored by `prepare`. Building
+    corrected with hindsight, the same examples for everyone, trained and scored by the earlier `prepare`. Building
     blocks that return plain example lists: `relabeled`, `generated`, `ordinary` and `from_logs`; `mix`
     puts blocks together (a fix has 50 to 150 examples) and `describe` shows what a set teaches.
     `train_fix` continues `shared/live` (or another start) with `init_adapter`; `check` runs a fix on its

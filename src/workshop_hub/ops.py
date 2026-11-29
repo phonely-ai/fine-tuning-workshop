@@ -4,7 +4,7 @@
     python -m workshop_hub.ops smoke [--quick]   end-to-end check; PASS/FAIL per step
     python -m workshop_hub.ops export --out DIR [--s3 s3://bucket/exports/<ts>/]
     python -m workshop_hub.ops reset-password NN-name
-    python -m workshop_hub.ops prepare [--sizes 300] [--seeds 0,1,2]   the live model, the obvious fixes, the design space, baselines, Claude cache
+    python -m workshop_hub.ops prepare [--adapters s3://bucket/adapters/ | DIR]   the organisers' adapters from their archives, the live model, a check of the notebooks' models
     python -m workshop_hub.ops release   publish the held-back notebooks (notebook 03) to the live content
 
 They read ADMIN_TOKEN, WORKSHOP_API_URL and DATA_DIR from the environment (/etc/workshop/hub.env).
@@ -13,6 +13,7 @@ They read ADMIN_TOKEN, WORKSHOP_API_URL and DATA_DIR from the environment (/etc/
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -23,6 +24,7 @@ import tarfile
 import tempfile
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx
 
@@ -233,6 +235,15 @@ def cmd_smoke(
         report(False, "chat-adapter", "skipped: no adapter from the training step")
     ok, detail = chat(token, "claude")
     report(ok, "chat-claude", detail)
+    wanted = ["shared/live", *[f"shared/{e['name']}" for e in event_adapters() if e.get("required", True)]]
+    try:
+        listed = {m.get("id") for m in api.get("/v1/models", token).json().get("data", [])}
+    except (httpx.HTTPError, ValueError) as exc:
+        listed = set()
+        report(False, "notebook-models", f"GET /v1/models failed: {exc}")
+    missing = [m for m in wanted if m not in listed]
+    report(not missing, "notebook-models", f"missing {', '.join(missing)} (run ./workshop prepare)" if missing
+           else f"{', '.join(wanted)} published")
     print(f"smoke: {'all PASS' if fails == 0 else f'{fails} FAIL'}")
     return fails
 
@@ -342,137 +353,140 @@ def cmd_export(settings: HubSettings, out: str, s3: str = "", db_name: str = "wo
 
 
 ORGANISER_USER = "00-organiser"
+EVENT_ADAPTERS = Path(__file__).with_name("event_adapters.json")  # names, files and what each adapter is
+EVENT_SUMS = Path(__file__).with_name("event_adapters.sha256")  # the sha256 of each archive, as sha256sum writes it
+DEFAULT_ADAPTERS_DIR = "/opt/workshop/adapters"  # single-machine mode: the archives copied here
 
 
-def _list_args(flag: str, values: list[int] | None) -> list[str]:
-    return [flag, *[str(n) for n in values]] if values else []
+def event_adapters(manifest: str | os.PathLike = EVENT_ADAPTERS, sums: str | os.PathLike = EVENT_SUMS) -> list[dict]:
+    """The organisers' adapters the notebooks run, each with the sha256 its archive must have. They come from
+    files, never from a new training run: the breaks the notebooks show belong to these exact weights."""
+    with open(sums, encoding="utf-8") as f:
+        digest = {parts[1].lstrip("*"): parts[0] for parts in (line.split() for line in f) if len(parts) == 2}
+    with open(manifest, encoding="utf-8") as f:
+        entries = json.load(f)["adapters"]
+    missing = [e["file"] for e in entries if e["file"] not in digest]
+    if missing:
+        raise ValueError(f"{sums} has no sha256 for {', '.join(missing)}")
+    return [{**e, "sha256": digest[e["file"]]} for e in entries]
 
 
-RESULTS_FILE = "baselines.json"
+def file_sha256(path: str | os.PathLike) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
-def _publish(src: str, dest: str) -> None:
-    """Copy ``src`` to ``dest`` under a temporary name, then rename it: readers see old or new, never half."""
-    os.makedirs(os.path.dirname(dest), mode=0o755, exist_ok=True)
-    tmp = f"{dest}.publish-{os.getpid()}"
-    shutil.copyfile(src, tmp)
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, dest)
+def _fetch(source: str, name: str, work: str, run=subprocess.call) -> str | None:
+    """A local path to one archive: copied from s3://<bucket>/<prefix>/ into ``work``, or found in a local folder."""
+    if source.startswith("s3://"):
+        dest = os.path.join(work, name)
+        rc = run(["aws", "s3", "cp", "--only-show-errors", f"{source.rstrip('/')}/{name}", dest], env=dict(os.environ))
+        return dest if rc == 0 and os.path.isfile(dest) else None
+    path = os.path.join(source, name)
+    return path if os.path.isfile(path) else None
 
 
-def cmd_prepare(settings: HubSettings, sizes: list[int] | None = None, concurrency: int = 16,
-                run=subprocess.call, transport=None, seeds: list[int] | None = None) -> int:
-    """Before attendees log in, in six steps (the live model first: notebook 02 needs it most):
+def publish_adapters(settings: HubSettings, source: str, run=subprocess.call, transport=None,
+                     entries: list[dict] | None = None) -> int:
+    """Publish the organisers' adapters from their archives as shared/<name> (POST /admin/adapters; an adapter of
+    that name is replaced). Every archive is fetched and checked against its sha256 first: a missing required one
+    or any mismatch publishes nothing and returns 1; a missing optional one is skipped and said."""
+    entries = event_adapters() if entries is None else entries
+    api = _api(settings, transport)
+    with tempfile.TemporaryDirectory(prefix="adapters-") as work:
+        ready = []
+        for e in entries:
+            path = _fetch(source, e["file"], work, run)
+            if path is None:
+                if e.get("required", True):
+                    print(f"FAIL: {e['file']} is not in {source}. Upload it first (./workshop upload-adapters DIR); "
+                          "nothing was published.")
+                    return 1
+                print(f"skipped shared/{e['name']}: {e['file']} is not in {source} (optional)")
+                continue
+            digest = file_sha256(path)
+            if digest != e["sha256"]:
+                print(f"FAIL: {e['file']} has sha256 {digest}, not the {e['sha256']} this repository expects: "
+                      "refused, and nothing was published.")
+                return 1
+            ready.append((e, path))
+        for e, path in ready:
+            with open(path, "rb") as fh:
+                r = api.client.post("/admin/adapters", headers={"Authorization": f"Bearer {settings.admin_token}"},
+                                    data={"name": e["name"]}, files={"adapter": (e["file"], fh, "application/gzip")},
+                                    timeout=900.0)
+            if r.status_code != 200:
+                print(f"FAIL: publishing shared/{e['name']}: HTTP {r.status_code} {r.text[:200]}")
+                return 1
+            print(f"published shared/{e['name']} from {e['file']} (sha256 {e['sha256'][:12]}, checked)", flush=True)
+    return 0
 
-    1. train the live model (copy every logged call, the base model's standard size, seed 0) and
-       publish it as shared/live: every fix in notebook 02 continues from it;
-    2. score it on every failure type's test calls and on both test sets;
-    3. train round 1 of notebook 02, the obvious fix of every failure type (from shared/live, published
-       as shared/obvious-<failure>), and score each on its failure's test calls and the standard set;
-    4. pre-train every design at the standard size and every seed (8 x seeds runs, 24 by default) and
-       publish each as shared/<design>-<size>-s<seed>;
-    5. evaluate the comparison models (Claude, base, approve-everything, every shared run) on both
-       test sets; check that every evaluation the event needs completed; only then publish the results
-       (the event's results folder and the live content's data/baselines.json) and send the
-       design-space summary to the room view;
-    6. run Claude in each setup notebook 03 runs, on both test sets, so its answers are cached.
 
-    The results are built in a work file in ``settings.results_dir``, never on top of the shipped
-    content's file. `sizes` default to the base model's standard size and `seeds` to
-    bankdesk.recipes.SEEDS; giving either one prepares only those runs (to split the work) and merges
-    their baselines with the event's published results, if those come from real runs of this event and
-    base model (make_baselines --merge refuses anything else). Steps 1 to 3 run when seed 0 is among
-    the seeds (the live model is a seed-0 run). If an evaluation is missing or has more calls that
-    failed to run than allowed, no results are published and the exit status is 1.
-    `run` is subprocess.call; `transport` is for the API client.
+def cmd_prepare(settings: HubSettings, adapters: str = "", run=subprocess.call, transport=None) -> int:
+    """Before attendees log in, in three steps:
+
+    1. publish the organisers' adapters the notebooks run (event_adapters.json) from their archives, each checked
+       against its sha256 (event_adapters.sha256): from s3://<bucket>/releases/adapters/ (``./workshop upload-adapters``
+       puts them there) or a local folder (single-machine mode, default /opt/workshop/adapters);
+    2. train the live model (copy every logged call, the standard size, seed 0) and publish it as shared/live;
+    3. check that every model the notebooks run is listed and answers.
+
+    The notebooks make no live Claude calls, so there is no Claude cache to warm. ``run`` is subprocess.call;
+    ``transport`` is for the API client.
     """
+    source = adapters or settings.adapters_source or DEFAULT_ADAPTERS_DIR
     content_data = os.path.join(os.path.realpath(settings.content_dir), "data")
-    results = settings.results_dir
-    os.makedirs(results, mode=0o755, exist_ok=True)
-    final = os.path.join(results, RESULTS_FILE)
-    work = os.path.join(results, "baselines.partial.json")
     env = {**os.environ, "BANKDESK_DATA": content_data, "ADMIN_TOKEN": settings.admin_token,
            "WORKSHOP_API_URL": settings.api_url}
     if settings.event_id:
         env["WORKSHOP_EVENT_ID"] = settings.event_id
-    what = (f"size(s) {', '.join(map(str, sizes))}" if sizes else "the standard size") + " and " + (
-        f"seed(s) {', '.join(map(str, seeds))}" if seeds else "every standard seed")
-    subset = [*_list_args("--sizes", sizes), *_list_args("--seeds", seeds)]
-    live = seeds is None or 0 in seeds
-    total, step = (6 if live else 3), 0
-    if os.path.exists(work):
-        os.remove(work)
-    if subset and os.path.exists(final):
-        shutil.copyfile(final, work)  # the starting point to merge into (make_baselines checks it may)
+    total, step = 3, 0
 
     def say(text: str) -> None:
         nonlocal step
         step += 1
         print(f"Step {step} of {total}: {text}", flush=True)
 
-    if live:
-        say("train the live model (copy every logged call, the standard size, seed 0) and publish it as "
-            "shared/live ...")
-        rc = run([sys.executable, "-m", "bankdesk.make_shared_adapters", "--api", settings.api_url, "--live"], env=env)
-        if rc:
-            print("FAIL: training the live model did not finish; nothing else was changed.")
-            return rc
-        env["WORKSHOP_TOKEN"] = _api(settings, transport).user_token(ORGANISER_USER)
-        say("score the live model on every failure type's test calls and both test sets ...")
-        rc = run([sys.executable, "-m", "bankdesk.make_baselines", "--out", work, "--concurrency", str(concurrency),
-                  "--models", "shared/live", *(["--merge"] if subset else [])], env=env)
-        if rc:
-            print("FAIL: scoring the live model did not finish; no results were published.")
-            return rc
-        say("train the obvious fix of every failure type (round 1 of notebook 02) from shared/live and score "
-            "each ...")
-        rc = run([sys.executable, "-m", "bankdesk.make_shared_adapters", "--api", settings.api_url, "--obvious"],
-                 env=env)
-        if rc:
-            print("FAIL: training the obvious fixes did not finish; no results were published.")
-            return rc
-        from bankdesk.make_baselines import obvious_models
-
-        rc = run([sys.executable, "-m", "bankdesk.make_baselines", "--out", work, "--concurrency", str(concurrency),
-                  "--models", *obvious_models(), "--merge"], env=env)
-        if rc:
-            print("FAIL: scoring the obvious fixes did not finish; no results were published.")
-            return rc
-    say(f"pre-train the eight designs at {what} and publish them as shared/<design>-<size>-s<seed> ...")
-    rc = run([sys.executable, "-m", "bankdesk.make_shared_adapters", "--api", settings.api_url, *subset], env=env)
+    entries = event_adapters()
+    say(f"publish the organisers' adapters from {source}, each checked against its sha256 ...")
+    rc = publish_adapters(settings, source, run, transport, entries)
     if rc:
-        print("FAIL: training the design space did not finish; no results were published.")
         return rc
-    env["WORKSHOP_TOKEN"] = _api(settings, transport).user_token(ORGANISER_USER)
-    say(f"evaluate the comparison models on both test sets, check that every evaluation completed, then "
-        f"publish the results to {final} and the live content, and send the design space to the room view ...")
-    rc = run([sys.executable, "-m", "bankdesk.make_baselines", "--out", work, "--concurrency", str(concurrency),
-              *subset, "--no-live", *(["--merge"] if subset or live else [])], env=env)
+    say("train the live model (copy every logged call, the standard size, seed 0) and publish it as shared/live ...")
+    rc = run([sys.executable, "-m", "bankdesk.make_shared_adapters", "--api", settings.api_url, "--live"], env=env)
     if rc:
-        print("FAIL: the baselines did not finish; no results were published.")
+        print("FAIL: training the live model did not finish.")
         return rc
-    rc = run([sys.executable, "-m", "bankdesk.make_baselines", "--verify", "--out", work, *subset, "--post-room"],
-             env=env)
-    if rc or not os.path.exists(work):
-        print(f"FAIL: some evaluations are missing or incomplete (listed above); no results were published. "
-              f"Fix the cause and run prepare again (it reuses what is already trained). Work file: {work}")
-        return rc or 1
-    _publish(work, final)
-    _publish(final, os.path.join(content_data, RESULTS_FILE))
-    os.remove(work)
-    with open(final, encoding="utf-8") as f:
-        source = json.load(f).get("backend") or "unknown models"
-    print(f"Published the results ({source}): {final} and {os.path.join(content_data, RESULTS_FILE)}.")
-    say("warm the Claude cache with notebook 03's setups (long prompt, workflow, code checks) on both test "
-        "sets ...")
-    rc = run([sys.executable, "-m", "bankdesk.make_baselines", "--warm-claude", "--concurrency", str(concurrency)],
-             env=env)
-    if rc:
-        print("FAIL: warming the Claude cache did not finish (the notebooks still work; Claude runs live).")
-        return rc
-    print(f"Done. The results come from {source}. People who log in for the first time from now on get "
-          "them; anyone already working runs `import workshop; workshop.update_notebooks()`.")
+    say("check that every model the notebooks run is listed and answers ...")
+    api = _api(settings, transport)
+    token = api.user_token(ORGANISER_USER)
+    wanted = ["shared/live", *[f"shared/{e['name']}" for e in entries if e.get("required", True)]]
+    fails = notebook_models_check(api, token, wanted)
+    if fails:
+        return 1
+    print("Done. Every model the notebooks run is published and answers.")
     return 0
+
+
+def notebook_models_check(api: Api, token: str, wanted: list[str]) -> int:
+    """PASS or FAIL for each model the notebooks run: listed by the API, and one short answer from it."""
+    listed = {m.get("id") for m in api.get("/v1/models", token).json().get("data", [])}
+    fails = 0
+    for model in wanted:
+        if model not in listed:
+            print(f"FAIL {model}: not listed by the API (run ./workshop prepare)")
+            fails += 1
+            continue
+        body = {"model": model, "messages": [{"role": "user", "content": "Reply with the single word OK."}],
+                "max_tokens": 16}
+        r = api.post("/v1/chat/completions", token, json=body)
+        ok = r.status_code == 200
+        print(f"{'PASS' if ok else 'FAIL'} {model}: {'answers' if ok else f'HTTP {r.status_code} {r.text[:120]}'}")
+        fails += 0 if ok else 1
+    return fails
 
 
 # ---------------------------------------------------------------- release
@@ -546,18 +560,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--s3", default="")
     p = sub.add_parser("reset-password", help="the next login for this name sets a new password")
     p.add_argument("username")
-    p = sub.add_parser("prepare", help="the live model, the design space, the baselines, the Claude cache")
-    p.add_argument("--sizes", nargs="+", default=None,
-                   help="training-set sizes, e.g. 300 (default: the base model's standard size)")
-    p.add_argument("--seeds", nargs="+", default=None,
-                   help="training seeds, e.g. 0,1 (default: bankdesk.recipes.SEEDS)")
+    p = sub.add_parser("prepare", help="the organisers' adapters from their archives, the live model, a check")
+    p.add_argument("--adapters", default="",
+                   help="where the adapter archives are: s3://<bucket>/releases/adapters/ or a folder (default: EVENT_ADAPTERS, "
+                        f"else {DEFAULT_ADAPTERS_DIR})")
     sub.add_parser("release", help="publish the held-back notebooks (notebook 03)")
     args = parser.parse_args(argv)
     settings = HubSettings.from_env()
     if args.cmd == "prepare":
-        sizes = [int(x) for v in (args.sizes or []) for x in v.split(",") if x.strip()] or None
-        seeds = [int(x) for v in (args.seeds or []) for x in v.split(",") if x.strip()] or None
-        return cmd_prepare(settings, sizes, seeds=seeds)
+        return cmd_prepare(settings, args.adapters)
     if args.cmd == "release":
         return cmd_release(settings)
     if args.cmd == "status":

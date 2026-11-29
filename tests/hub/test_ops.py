@@ -1,26 +1,37 @@
 """The on-hub operator commands (status, smoke, export, prepare, release) against a fake API."""
 
+import io
 import json
 import os
 import sqlite3
-import sys
 import tarfile
 from pathlib import Path
 
 import httpx
 
-from bankdesk import make_baselines
 from workshop_hub import ops
 from workshop_hub.settings import HubSettings
 
+NOTEBOOK_MODELS = ["shared/live", "shared/e10-r-s2", "shared/e10-rh-s2"]
 
-def fake_api(train_status="succeeded", healthy=True):
+
+def fake_api(train_status="succeeded", healthy=True, models=tuple(NOTEBOOK_MODELS), uploads=None):
     jobs = {}
+    uploads = {} if uploads is None else uploads
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path == "/healthz":
             return httpx.Response(200, json={"ok": True})
+        if path == "/admin/adapters":
+            assert request.headers["authorization"] == "Bearer admin"
+            body = request.read()
+            name = body.split(b'name="name"\r\n\r\n', 1)[1].split(b"\r\n", 1)[0].decode()
+            uploads[name] = body  # a second upload of the same name replaces the first, as the API does
+            return httpx.Response(200, json={"id": f"shared/{name}"})
+        if path == "/v1/models":
+            ids = ["base", "claude", *models, *[f"shared/{n}" for n in uploads]]
+            return httpx.Response(200, json={"data": [{"id": m} for m in dict.fromkeys(ids)]})
         if path == "/admin/users":
             assert request.headers["authorization"] == "Bearer admin"
             return httpx.Response(200, json={"user": "x", "table": 0, "token": "usertok"})
@@ -58,7 +69,8 @@ def test_smoke_all_pass(capsys):
     fails = ops.cmd_smoke(HubSettings(admin_token="admin"), poll_s=0, transport=transport)
     out = capsys.readouterr().out
     assert fails == 0, out
-    for step in ("api", "user", "workers", "upload", "train-submit", "train", "chat-base", "chat-adapter", "chat-claude"):
+    for step in ("api", "user", "workers", "upload", "train-submit", "train", "chat-base", "chat-adapter", "chat-claude",
+                 "notebook-models"):
         assert f"PASS {step}:" in out
     assert jobs["job-1"]["recipe"]["max_steps"] == 5
 
@@ -69,6 +81,10 @@ def test_smoke_reports_failures(capsys):
     out = capsys.readouterr().out
     assert fails == 3  # workers, train, chat-adapter
     assert "FAIL workers" in out and "FAIL train:" in out and "FAIL chat-adapter" in out
+    # Before prepare the notebooks' organiser adapters are missing, and smoke says so.
+    transport, _ = fake_api(models=())
+    assert ops.cmd_smoke(HubSettings(admin_token="admin"), quick=True, poll_s=0, transport=transport) == 1
+    assert "FAIL notebook-models: missing shared/live, shared/e10-r-s2, shared/e10-rh-s2" in capsys.readouterr().out
 
 
 def test_status_prints_pool(capsys):
@@ -148,118 +164,99 @@ def test_reset_password(tmp_path, monkeypatch, capsys):
     assert ops.main(["reset-password", "07-maria"]) == 1
 
 
-def _fake_results(models=("shared/live",), backend="real models", event="ev1", base="Qwen"):
-    return {"backend": backend, "event": event, "base_model": base,
-            "models": {m: {"standard": {"calls": []}} for m in models}}
+def _archives(tmp_path, names=("e10-r-s2", "e10-rh-s2")):
+    """Small adapter archives and the manifest entries that name them, with their true sha256."""
+    folder = tmp_path / "archives"
+    folder.mkdir()
+    entries = []
+    for i, name in enumerate(names):
+        path = folder / f"{name}.tar.gz"
+        with tarfile.open(path, "w:gz") as tar:
+            data = json.dumps({"r": 16, "marker": name}).encode()
+            info = tarfile.TarInfo("adapter_config.json")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        entries.append({"name": name, "file": path.name, "required": i < 2, "sha256": ops.file_sha256(path)})
+    return folder, entries
 
 
-def _prepare_run(calls, verify_rc=0, write=True):
-    """A fake subprocess runner: make_baselines writes its --out file (as the real one does), and
-    --verify answers `verify_rc`."""
-    counter = iter(range(1000))
+def test_the_shipped_manifest_names_the_notebooks_adapters_with_a_sha256_each():
+    entries = ops.event_adapters()
+    required = [e["name"] for e in entries if e["required"]]
+    assert required == ["e10-r-s2", "e10-rh-s2"] and all(len(e["sha256"]) == 64 for e in entries)
+    models = json.loads((Path(__file__).resolve().parents[2] / "content/data/cached/models.json").read_text())
+    assert {models["baseline"]["adapter"], models["fix"]["adapter"]} == {f"shared/{n}" for n in required}
+
+
+def test_prepare_publishes_the_adapters_from_checked_archives_trains_live_and_checks_the_models(tmp_path, capsys,
+                                                                                                monkeypatch):
+    folder, entries = _archives(tmp_path)
+    monkeypatch.setattr(ops, "event_adapters", lambda *a, **k: entries)
+    uploads, calls = {}, []
+    transport, _ = fake_api(models=("shared/live",), uploads=uploads)
+    content = tmp_path / "content" / "v1"
+    (content / "data").mkdir(parents=True)
+    settings = HubSettings(admin_token="admin", content_dir=str(content), api_url="http://api", event_id="ev1")
 
     def run(cmd, env):
         calls.append((cmd, env))
-        if "bankdesk.make_baselines" in cmd and "--out" in cmd:
-            out = cmd[cmd.index("--out") + 1]
-            if "--verify" in cmd:
-                return verify_rc
-            if write:
-                merge = "--merge" in cmd and os.path.exists(out)
-                old = json.loads(Path(out).read_text()) if merge else {"models": {}}
-                new = _fake_results()
-                new["models"] = {**old.get("models", {}), **new["models"], f"m{next(counter)}": {}}
-                with open(out, "w") as f:
-                    json.dump(new, f)
         return 0
-    return run
+
+    assert ops.cmd_prepare(settings, str(folder), run=run, transport=transport) == 0
+    assert sorted(uploads) == ["e10-r-s2", "e10-rh-s2"]
+    assert [c[c.index("-m") + 1] for c, _ in calls] == ["bankdesk.make_shared_adapters"] and calls[0][0][-1] == "--live"
+    assert calls[0][1]["BANKDESK_DATA"] == str(content / "data") and calls[0][1]["WORKSHOP_EVENT_ID"] == "ev1"
+    out = capsys.readouterr().out
+    assert "Step 1 of 3: publish the organisers' adapters" in out and "Step 3 of 3" in out
+    assert "PASS shared/e10-r-s2: answers" in out and "Done." in out
+    # Run again: each shared adapter is replaced by its archive (the API replaces one of the same name).
+    before = dict(uploads)
+    assert ops.cmd_prepare(settings, str(folder), run=run, transport=transport) == 0
+    assert set(uploads) == set(before)
 
 
-def test_prepare_trains_the_live_model_first_then_the_design_space_baselines_and_claude(tmp_path, capsys):
-    content = tmp_path / "content" / "v1"
-    (content / "data").mkdir(parents=True)
-    shipped = content / "data" / "baselines.json"
-    shipped.write_text(json.dumps(_fake_results(backend="scripted models (laptop mode and tests)")))
-    results = tmp_path / "results"
-    calls = []
-    run = _prepare_run(calls)
+def test_prepare_refuses_an_archive_whose_sha256_does_not_match_and_publishes_nothing(tmp_path, capsys, monkeypatch):
+    folder, entries = _archives(tmp_path)
+    entries[1] = {**entries[1], "sha256": "0" * 64}
+    monkeypatch.setattr(ops, "event_adapters", lambda *a, **k: entries)
+    uploads, calls = {}, []
+    transport, _ = fake_api(uploads=uploads)
+    settings = HubSettings(admin_token="admin", api_url="http://api")
+    rc = ops.cmd_prepare(settings, str(folder), run=lambda cmd, env: calls.append(cmd) or 0, transport=transport)
+    assert rc == 1 and uploads == {} and calls == []  # checked before anything is published or trained
+    assert "refused, and nothing was published" in capsys.readouterr().out
+    # A missing required archive stops too; a missing optional one is skipped and said.
+    (folder / "e10-rh-s2.tar.gz").unlink()
+    entries[1] = {**entries[1], "required": False}
+    assert ops.cmd_prepare(settings, str(folder), run=lambda cmd, env: 0, transport=transport) == 0
+    assert "skipped shared/e10-rh-s2" in capsys.readouterr().out and list(uploads) == ["e10-r-s2"]
+    entries[0] = {**entries[0], "file": "nowhere.tar.gz"}
+    assert ops.cmd_prepare(settings, str(folder), run=lambda cmd, env: 0, transport=transport) == 1
+
+
+def test_prepare_copies_the_archives_from_the_bucket(tmp_path, monkeypatch):
+    folder, entries = _archives(tmp_path)
+    monkeypatch.setattr(ops, "event_adapters", lambda *a, **k: entries)
+    copied = []
+
+    def run(cmd, env):
+        if cmd[:3] == ["aws", "s3", "cp"]:
+            copied.append(cmd[-2])
+            Path(cmd[-1]).write_bytes((folder / Path(cmd[-2]).name).read_bytes())
+        return 0
+
     transport, _ = fake_api()
-    settings = HubSettings(admin_token="admin", content_dir=str(content), api_url="http://api",
-                           results_dir=str(results), event_id="ev1")
-    work = str(results / "baselines.partial.json")
-    # The whole event: the live model (trained, then scored on its failures' test calls), the obvious
-    # fixes (trained from it, then scored), the design space, its baselines merged in, checked, published
-    # and sent to the room view, then Claude.
-    assert ops.cmd_prepare(settings, None, run=run, transport=transport) == 0
-    modules = [c[c.index("-m") + 1] for c, _ in calls]
-    assert modules == ["bankdesk.make_shared_adapters", "bankdesk.make_baselines", "bankdesk.make_shared_adapters",
-                       "bankdesk.make_baselines", "bankdesk.make_shared_adapters", "bankdesk.make_baselines",
-                       "bankdesk.make_baselines", "bankdesk.make_baselines"]
-    live, live_scores, obvious, obvious_scores, train, baselines, check, warm = (c for c, _ in calls)
-    assert live[-1] == "--live" and "--sizes" not in train and "--seeds" not in train
-    assert live_scores[-2:] == ["--models", "shared/live"] and work in live_scores  # a fresh work file
-    assert obvious[-1] == "--obvious" and work in obvious_scores and obvious_scores[-1] == "--merge"
-    assert [m for m in obvious_scores if m.startswith("shared/")] == make_baselines.obvious_models()
-    assert work in baselines and baselines[-2:] == ["--no-live", "--merge"]
-    assert "--verify" in check and work in check and check[-1] == "--post-room"
-    assert "--warm-claude" in warm
-    env = calls[1][1]
-    assert env["BANKDESK_DATA"] == str(content / "data") and env["WORKSHOP_TOKEN"] == "usertok"
-    assert env["WORKSHOP_EVENT_ID"] == "ev1"
-    printed = capsys.readouterr().out
-    assert "Step 1 of 6: train the live model" in printed and "Step 6 of 6" in printed
-    # Published to the event's results folder and the live content; the shipped sample is gone.
-    published = json.loads((results / "baselines.json").read_text())
-    assert published["backend"] == "real models" and json.loads(shipped.read_text()) == published
-    assert not os.path.exists(work)
-
-    # A subset of the seeds without 0 skips the live model and merges into the event's published
-    # results (never into the content's file).
-    calls.clear()
-    assert ops.cmd_prepare(settings, [150, 300], run=run, transport=transport, seeds=[1]) == 0
-    modules = [c[c.index("-m") + 1] for c, _ in calls]
-    assert modules == ["bankdesk.make_shared_adapters", "bankdesk.make_baselines", "bankdesk.make_baselines",
-                       "bankdesk.make_baselines"]
-    train, baselines, check, warm = (c for c, _ in calls)
-    assert train[0] == sys.executable and train[-5:] == ["--sizes", "150", "300", "--seeds", "1"]
-    assert baselines[-7:] == ["--sizes", "150", "300", "--seeds", "1", "--no-live", "--merge"]
-    assert set(published["models"]) < set(json.loads((results / "baselines.json").read_text())["models"])
-    assert "Step 3 of 3" in capsys.readouterr().out
-    # Seed 0 includes the live model; its scores merge too.
-    calls.clear()
-    assert ops.cmd_prepare(settings, None, run=run, transport=transport, seeds=[0]) == 0
-    assert calls[0][0][-1] == "--live" and calls[1][0][-3:] == ["--models", "shared/live", "--merge"]
-
-    # A failed step stops the rest.
-    calls.clear()
-    assert ops.cmd_prepare(settings, None, run=lambda cmd, env: calls.append(cmd) or 3, transport=transport) == 3
-    assert len(calls) == 1 and calls[0][-1] == "--live"
+    settings = HubSettings(admin_token="admin", api_url="http://api", adapters_source="s3://ev-bucket/adapters/")
+    assert ops.cmd_prepare(settings, run=run, transport=transport) == 0
+    assert copied == ["s3://ev-bucket/adapters/e10-r-s2.tar.gz", "s3://ev-bucket/adapters/e10-rh-s2.tar.gz"]
 
 
-def test_prepare_publishes_nothing_when_an_evaluation_is_incomplete(tmp_path, capsys):
-    content = tmp_path / "content" / "v1"
-    (content / "data").mkdir(parents=True)
-    shipped = content / "data" / "baselines.json"
-    shipped.write_text("shipped")
-    results = tmp_path / "results"
-    results.mkdir()
-    (results / "baselines.json").write_text("earlier real results")
-    calls = []
-    transport, _ = fake_api()
-    settings = HubSettings(admin_token="admin", content_dir=str(content), api_url="http://api",
-                           results_dir=str(results))
-    assert ops.cmd_prepare(settings, None, run=_prepare_run(calls, verify_rc=1), transport=transport) == 1
-    assert "no results were published" in capsys.readouterr().out
-    assert shipped.read_text() == "shipped" and (results / "baselines.json").read_text() == "earlier real results"
-    assert not any("--warm-claude" in c for c, _ in calls)  # stops before the Claude warm-up
-
-
-def test_prepare_command_line_accepts_commas(monkeypatch):
+def test_prepare_command_line_takes_the_adapters_source(monkeypatch):
     seen = {}
-    monkeypatch.setattr(ops, "cmd_prepare", lambda settings, sizes, seeds: seen.update(sizes=sizes, seeds=seeds))
+    monkeypatch.setattr(ops, "cmd_prepare", lambda settings, adapters: seen.update(adapters=adapters))
     monkeypatch.setenv("ADMIN_TOKEN", "admin")
-    ops.main(["prepare", "--sizes", "150,300", "--seeds", "0,2"])
-    assert seen == {"sizes": [150, 300], "seeds": [0, 2]}
+    ops.main(["prepare", "--adapters", "s3://b/adapters/"])
+    assert seen == {"adapters": "s3://b/adapters/"}
 
 
 def _content_version(root, name="20261205T180000Z"):
