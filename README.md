@@ -58,7 +58,7 @@ Needs AWS CLI v2 and credentials for the account.
 ./workshop preflight                 # read-only checks; fix anything marked FAIL
 ./workshop deploy --wait-workers     # about 25 minutes, then waits for the GPU workers; prints the URLs
 ./workshop upload-adapters DIR       # the organisers' adapter archives, checked against their sha256, to the bucket
-./workshop prepare                   # before doors: publishes them, trains the live model, checks the notebooks' models
+./workshop prepare                   # before doors: publishes them, trains the live model, checks them, waits until every GPU has them
 ./workshop smoke                     # end-to-end check: a test user trains a tiny model and uses it
 ./workshop scale 12                  # change the number of GPU workers, at any time
 ./workshop export && ./workshop destroy --all   # after the event

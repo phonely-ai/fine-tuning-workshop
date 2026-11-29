@@ -4,7 +4,7 @@
     python -m workshop_hub.ops smoke [--quick]   end-to-end check; PASS/FAIL per step
     python -m workshop_hub.ops export --out DIR [--s3 s3://bucket/exports/<ts>/]
     python -m workshop_hub.ops reset-password NN-name
-    python -m workshop_hub.ops prepare [--adapters s3://bucket/adapters/ | DIR]   the organisers' adapters from their archives, the live model, a check of the notebooks' models
+    python -m workshop_hub.ops prepare [--adapters s3://bucket/adapters/ | DIR] [--preload-timeout S]   the organisers' adapters from their archives, the live model, a check of the notebooks' models, every GPU holding the preloaded ones
     python -m workshop_hub.ops release   publish the held-back notebooks (notebook 03) to the live content
 
 They read ADMIN_TOKEN, WORKSHOP_API_URL and DATA_DIR from the environment (/etc/workshop/hub.env).
@@ -359,6 +359,8 @@ ORGANISER_USER = "00-organiser"
 EVENT_ADAPTERS = Path(__file__).with_name("event_adapters.json")  # names, files and what each adapter is
 EVENT_SUMS = Path(__file__).with_name("event_adapters.sha256")  # the sha256 of each archive, as sha256sum writes it
 DEFAULT_ADAPTERS_DIR = "/opt/workshop/adapters"  # single-machine mode: the archives copied here
+PRELOAD_TIMEOUT_S = 600  # prepare waits this long for every healthy GPU to hold the preloaded shared adapters
+PRELOAD_POLL_S = 5.0
 
 
 def event_adapters(manifest: str | os.PathLike = EVENT_ADAPTERS, sums: str | os.PathLike = EVENT_SUMS) -> list[dict]:
@@ -431,18 +433,26 @@ def publish_adapters(settings: HubSettings, source: str, run=subprocess.call, tr
                       f"{', '.join(done) or 'none'}. Fix the cause and run prepare again: it republishes all of them.")
                 return 1
             done.append(f"shared/{e['name']}")
-            print(f"published shared/{e['name']} from {e['file']} (sha256 {e['sha256'][:12]}, checked)", flush=True)
+            try:
+                same = bool(r.json().get("unchanged"))
+            except (ValueError, AttributeError):
+                same = False
+            note = "; the archive already published, so the GPUs keep their copy" if same else ""
+            print(f"published shared/{e['name']} from {e['file']} (sha256 {e['sha256'][:12]}, checked{note})",
+                  flush=True)
     return 0
 
 
-def cmd_prepare(settings: HubSettings, adapters: str = "", run=subprocess.call, transport=None) -> int:
-    """Before attendees log in, in three steps:
+def cmd_prepare(settings: HubSettings, adapters: str = "", run=subprocess.call, transport=None,
+                preload_timeout_s: float = PRELOAD_TIMEOUT_S, poll_s: float = PRELOAD_POLL_S) -> int:
+    """Before attendees log in, in four steps:
 
     1. publish the organisers' adapters the notebooks run (event_adapters.json) from their archives, each checked
        against its sha256 (event_adapters.sha256): from s3://<bucket>/releases/adapters/ (``./workshop upload-adapters``
        puts them there) or a local folder (single-machine mode, default /opt/workshop/adapters);
     2. train the live model (copy every logged call, the standard size, seed 0) and publish it as shared/live;
-    3. check that every model the notebooks run is listed and answers.
+    3. check that every model the notebooks run is listed and answers;
+    4. wait until every healthy worker holds the preloaded shared adapters (FAIL after ``preload_timeout_s``).
 
     The notebooks make no live Claude calls, so there is no Claude cache to warm. ``run`` is subprocess.call;
     ``transport`` is for the API client.
@@ -453,7 +463,7 @@ def cmd_prepare(settings: HubSettings, adapters: str = "", run=subprocess.call, 
            "WORKSHOP_API_URL": settings.api_url}
     if settings.event_id:
         env["WORKSHOP_EVENT_ID"] = settings.event_id
-    total, step = 3, 0
+    total, step = 4, 0
 
     def say(text: str) -> None:
         nonlocal step
@@ -477,8 +487,77 @@ def cmd_prepare(settings: HubSettings, adapters: str = "", run=subprocess.call, 
     fails = notebook_models_check(api, token, wanted)
     if fails:
         return 1
-    print("Done. Every model the notebooks run is published and answers.")
+    say(f"wait until every healthy GPU holds the preloaded shared adapters (up to {preload_timeout_s:.0f} s) ...")
+    if wait_for_preloads(api, token, preload_timeout_s, poll_s):
+        return 1
+    print("Done. Every model the notebooks run is published and answers, and every GPU holds the preloaded ones.")
     return 0
+
+
+def _missing_preloads(status: dict) -> tuple[list[str], int, dict[str, list[str]]]:
+    """From GET /v1/status: (the preloaded adapters, how many workers are healthy, {healthy worker id: the
+    preloaded adapters it does not report yet})."""
+    wanted = [str(a) for a in status.get("preload_adapters") or []]
+    healthy = [w for w in status.get("workers") or [] if w.get("healthy")]
+    missing = {}
+    for worker in healthy:
+        held = set(worker.get("loaded_adapters") or [])
+        lacks = [a for a in wanted if a not in held]
+        if lacks:
+            missing[str(worker.get("id"))] = lacks
+    return wanted, len(healthy), missing
+
+
+def _workers_missing(missing: dict[str, list[str]], limit: int = 10) -> str:
+    """'w1 (shared/live), w2 (shared/live, shared/e10-r-s2) and 3 more'."""
+    items = sorted(missing.items())
+    text = ", ".join(f"{wid} ({', '.join(lacks)})" for wid, lacks in items[:limit])
+    return text + (f" and {len(items) - limit} more" if len(items) > limit else "")
+
+
+def wait_for_preloads(api: Api, token: str, timeout_s: float = PRELOAD_TIMEOUT_S,
+                      poll_s: float = PRELOAD_POLL_S) -> int:
+    """0 once every healthy worker reports every preloaded shared adapter (GET /v1/status: ``preload_adapters``
+    against each worker's ``loaded_adapters``). Until then the first evaluations crowd onto the few GPUs that
+    already hold them. Prints the workers still missing one about every 30 s; after ``timeout_s``, FAIL with
+    each of them, and 1."""
+    start = time.monotonic()
+    said_at = -1e9
+    while True:
+        waited = time.monotonic() - start
+        missing: dict[str, list[str]] = {}
+        try:
+            r = api.get("/v1/status", token)
+            status = r.json() if r.status_code == 200 else None
+            problem = "" if r.status_code == 200 else f"GET /v1/status answered HTTP {r.status_code}"
+        except (httpx.HTTPError, ValueError) as exc:
+            status, problem = None, f"GET /v1/status failed: {type(exc).__name__}: {exc}"
+        if isinstance(status, dict):
+            if "preload_adapters" not in status:
+                print("FAIL preloads: the API does not report preload_adapters in /v1/status (an older API?).")
+                return 1
+            wanted, healthy, missing = _missing_preloads(status)
+            if healthy and not missing:
+                print(f"PASS preloads: all {healthy} healthy workers hold {', '.join(wanted)}" if wanted else
+                      "PASS preloads: nothing to preload (PRELOAD_ADAPTERS names no published adapter)")
+                return 0
+            problem = (f"{len(missing)} of {healthy} healthy workers still miss a preloaded adapter"
+                       if healthy else "no healthy worker yet")
+        elif not problem:
+            problem = "GET /v1/status did not answer with a JSON object"
+        if waited >= timeout_s:
+            print(f"FAIL preloads: after {waited:.0f} s, {problem}.")
+            for wid, lacks in sorted(missing.items()):
+                print(f"  {wid} lacks {', '.join(lacks)}")
+            print("Look at each with ./workshop logs worker <id>. Once it is fixed or replaced, run prepare again "
+                  "(the same archives change nothing on the GPUs that already hold them)." if missing else
+                  "See ./workshop status.", flush=True)
+            return 1
+        if time.monotonic() - said_at >= 30:
+            print(f"waiting ({waited:.0f} s): {problem}" + (f": {_workers_missing(missing)}" if missing else ""),
+                  flush=True)
+            said_at = time.monotonic()
+        time.sleep(poll_s)
 
 
 def notebook_models_check(api: Api, token: str, wanted: list[str]) -> int:
@@ -587,11 +666,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--adapters", default="",
                    help="where the adapter archives are: s3://<bucket>/releases/adapters/ or a folder (default: EVENT_ADAPTERS, "
                         f"else {DEFAULT_ADAPTERS_DIR})")
+    p.add_argument("--preload-timeout", type=int, default=PRELOAD_TIMEOUT_S,
+                   help=f"seconds to wait for every healthy GPU to hold the preloaded shared adapters "
+                        f"(default {PRELOAD_TIMEOUT_S})")
     sub.add_parser("release", help="publish the held-back notebooks (notebook 03)")
     args = parser.parse_args(argv)
     settings = HubSettings.from_env()
     if args.cmd == "prepare":
-        return cmd_prepare(settings, args.adapters)
+        return cmd_prepare(settings, args.adapters, preload_timeout_s=args.preload_timeout)
     if args.cmd == "release":
         return cmd_release(settings)
     if args.cmd == "status":

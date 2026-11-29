@@ -208,6 +208,13 @@ def test_prepare_and_release_notebooks_run_on_the_hub(cli):
     assert "workshop_hub.ops prepare --adapters s3://" in joined[-2] and joined[-2].rstrip().endswith("/adapters/")
     assert "workshop_hub.ops release" in joined[-1]
     assert "release-notebooks" in cli("help").stdout and "upload-adapters DIR" in cli("help").stdout
+    # How long prepare waits for every GPU to hold the preloaded adapters: passed on, and the SSM time grows with it.
+    assert cli("prepare", "--preload-timeout", "10m").returncode != 0
+    r = cli("prepare", "--preload-timeout", "1200")
+    assert r.returncode == 0, r.all
+    last = ssm_commands(cli)[-1]
+    assert "\n".join(last["commands"]).rstrip().endswith("/adapters/ --preload-timeout 1200")
+    assert last["executionTimeout"] == ["4800"]
 
 
 def test_upload_adapters_checks_every_archive_then_uploads_it(cli):

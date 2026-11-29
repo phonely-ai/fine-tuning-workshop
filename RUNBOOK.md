@@ -78,7 +78,7 @@ screenshots.
 | `./workshop scale N` | Sets the number of GPU workers (0-200) and writes `WORKER_COUNT=N` to `workshop.env`. It changes the Auto Scaling group directly, within the ceiling the stack was deployed with: a stack deployed before the ceiling went from 60 to 200 needs one `./workshop deploy` before it can scale past 60. |
 | `./workshop smoke [--quick]` | On the hub: mints test user `99-smoke`, trains a tiny adapter, chats with base, the adapter and Claude, and checks that every model the notebooks run is published (`shared/live`, `shared/e10-r-s2`, `shared/e10-rh-s2`: FAIL until `prepare` has run). PASS/FAIL per step. `--quick` skips training. |
 | `./workshop upload-adapters DIR` | Checks the organisers' adapter archives in DIR against `src/workshop_hub/event_adapters.sha256` and uploads them to `s3://<bucket>/releases/adapters/`; a wrong sum is refused and nothing is uploaded. The archives never go into git. |
-| `./workshop prepare [--adapters SRC]` | Before doors: publishes the organisers' adapters from their archives (each sha256 checked), trains the live model and checks every model the notebooks run (see "The day before"). A rerun replaces the published adapters and reuses the trained live model. |
+| `./workshop prepare [--adapters SRC] [--preload-timeout S]` | Before doors: publishes the organisers' adapters from their archives (each sha256 checked), trains the live model, checks every model the notebooks run, and waits until every healthy GPU holds the preloaded shared adapters (FAIL after S seconds, default 600, naming each GPU still missing one; see "The day before"). A rerun republishes the same archives, which changes nothing on the GPUs, and reuses the trained live model. |
 | `./workshop release-notebooks` | Publishes held-back notebooks into the live content; attendees then run `ws.update_notebooks()`. None are held back at present (it says so and exits 1). Safe to run twice. |
 | `./workshop content` | Uploads the current `content/` folder as a new release and switches the hub's content to it. Held-back notebooks (none at present) stay held back unless already released. The event's results from `prepare` carry over. |
 | `./workshop update-hub` | Installs a new release of the code on the running hub. The API and JupyterHub restart (about a minute); running JupyterLabs keep running. |
@@ -134,14 +134,24 @@ any that does not match, and uploads the rest to `s3://<bucket>/releases/adapter
 2. trains the **live model** (copy the logged calls: 300 turns, mistakes included, seed 0) and publishes it as
    `shared/live`.
 3. checks that `shared/live`, `shared/e10-r-s2` and `shared/e10-rh-s2` are listed and answer.
+4. waits until every healthy GPU holds the preloaded shared adapters (`PRELOAD_ADAPTERS`, below), printing the
+   GPUs still missing one every 30 seconds. Until then the first evaluations would crowd onto the few GPUs that
+   have them. After 10 minutes (`--preload-timeout S` to change it) it prints FAIL with each GPU and what it
+   lacks, and exits 1: look at that GPU with `./workshop logs worker <id>`, then run `prepare` again.
 
 It should take about 10 minutes, an estimate: the live model is one 300-example run, which took 236 s on an
-RTX PRO 4500 (28 November). The
+RTX PRO 4500 (28 November). Step 4 has 150 GPUs fetch three adapters (about 55 GB from the hub): 40 s with 150
+simulated workers (28 November), plus the time each real GPU takes to load them. The
 notebooks make no live call to Claude, so there is no Claude cache to warm. Run it again after any change to the
 archives or the logs.
 
-Do not republish `shared/live` or the `shared/e10-*` adapters once attendees use them: a run whose starting model
-changed while it waited fails with "the starting adapter ... changed after this run was queued".
+Publishing the same archive again (running `prepare` twice) changes nothing: the GPUs keep the copy they hold and
+download nothing. **Do not publish a changed archive under a name in use during the event** (`shared/live`, the
+`shared/e10-*` adapters, or any other `shared/` name attendees run): every GPU drops the old copy and loads the new
+one, and a GPU that is downloading the old copy at that moment keeps serving it, so two GPUs can answer for the
+same name with different weights. A run whose starting model changed while it waited also fails with "the starting
+adapter ... changed after this run was queued". If one must change, publish it under a new name and point
+`content/data/cached/models.json` at it (`./workshop content`).
 
 **A timed rehearsal.** `.venv/bin/python dev/rehearse_room.py --users 40 --api <API URL> --admin-token-env
 ADMIN_TOKEN` mints 40 attendees (tables of four, from table 81), runs the four notebooks for each in parallel with a
@@ -269,7 +279,7 @@ Edit `workshop.env` and run `./workshop deploy`:
 | `WORKER_SUBNET_IDS`, `AZS`, `CAPACITY_RESERVATION_ID` | Where new workers launch. |
 | `HUB_INSTANCE_TYPE`, `HUB_VOLUME_GB` | CloudFormation stops and starts the hub (type), or replaces it (volume), which loses everything on it, including `prepare`'s results. Do it only before `prepare`. See "Hub size" below. |
 | `EVENT_CALLS` | Calls per test set the API reports in `ws.status()` (50 on the hub). Notebooks 01 and 02 do not use it: they run a fixed 30 calls. |
-| `PRELOAD_ADAPTERS` | The shared adapters every attendee evaluates, kept loaded on every GPU (default `shared/live,shared/e10-r-s2,shared/e10-rh-s2`; names not published are ignored). Each worker loads them as soon as they are published by `prepare`. Each is about 120 MB: 150 workers fetch about 18 GB per adapter from the hub, in a few minutes. Other shared adapters spread to more GPUs by themselves when they get busy. To change the list, edit `/etc/workshop/hub.env` and restart the API, before `prepare`. |
+| `PRELOAD_ADAPTERS` | The shared adapters every attendee evaluates, kept loaded on every GPU (default `shared/live,shared/e10-r-s2,shared/e10-rh-s2`; names not published are ignored). Each worker loads them as soon as they are published by `prepare`, which waits until every healthy GPU has them. Each is about 120 MB: 150 workers fetch about 18 GB per adapter from the hub (all three took 40 s with 150 simulated workers). Other shared adapters spread to more GPUs by themselves when they get busy. To change the list, edit `/etc/workshop/hub.env` and restart the API, before `prepare`. |
 | `BEDROCK_MODEL_ID`, `BASE_MODEL`, `CLAUDE_THINKING` | Used by new workers and at the hub's first boot only. On a running hub, edit `/etc/workshop/hub.env` (`./workshop shell`) and run `sudo systemctl restart workshop-api jupyterhub`. |
 | `AWS_REGION`, `EVENT` | A separate deployment; the old one keeps running until you destroy it. |
 
@@ -353,3 +363,4 @@ sudo bash -c 'set -a; . /etc/workshop/hub.env; set +a; /opt/workshop/hub-venv/bi
 | The page loads but cells never run | The browser cannot open a WebSocket | Try another network or browser; some corporate proxies block WebSockets. |
 | `smoke` FAIL at `train` | A worker cannot train | `./workshop logs worker <id>`; the job's error is in the smoke output. |
 | `smoke` FAIL at `notebook-models` | `prepare` has not run, or an archive was missing | `./workshop upload-adapters DIR`, then `./workshop prepare`. |
+| `prepare` FAIL at `preloads` | Some GPUs have not loaded a preloaded adapter after 10 minutes (it names each one and what it lacks) | `./workshop logs worker <id>` for each. Once fixed or replaced, `./workshop prepare` again: the same archives change nothing on the GPUs that hold them. Many GPUs still downloading: wait, or `--preload-timeout 1200`. |

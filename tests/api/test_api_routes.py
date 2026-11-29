@@ -303,14 +303,28 @@ def test_models_lists_what_the_user_may_use(api: ApiHarness) -> None:
 
 def test_shared_adapter_upload_and_replace(api: ApiHarness) -> None:
     h = api.user("07-maria")
+    first = adapter_tar()
     up = api.c.post("/admin/adapters", headers=ADMIN, data={"name": "baseline"},
-                    files={"adapter": ("a.tar.gz", adapter_tar(), "application/gzip")})
-    assert up.json() == {"id": "shared/baseline"}
+                    files={"adapter": ("a.tar.gz", first, "application/gzip")})
+    assert up.json() == {"id": "shared/baseline", "unchanged": False}
     assert [a["id"] for a in api.c.get("/v1/adapters", headers=h).json()["data"]] == ["shared/baseline"]
     api.register("w1")
+    api.register("w2")
     api.heartbeat("w1", loaded_adapters=["shared/baseline"])
-    api.c.post("/admin/adapters", headers=ADMIN, data={"name": "baseline"},
-               files={"adapter": ("a.tar.gz", adapter_tar(), "application/gzip")})
+    api.heartbeat("w2")
+    api.svc.workers.request_load(api.svc.workers.get("w2"), "shared/baseline")
+    assert api.heartbeat("w2") == [{"op": "load_adapter", "adapter": "shared/baseline"}]  # downloading it now
+    # The same archive again (prepare run twice): nothing changes on the workers, nothing is fetched again.
+    again = api.c.post("/admin/adapters", headers=ADMIN, data={"name": "baseline"},
+                       files={"adapter": ("a.tar.gz", first, "application/gzip")})
+    assert again.json() == {"id": "shared/baseline", "unchanged": True}
+    assert api.heartbeat("w1", loaded_adapters=["shared/baseline"]) == []
+    assert "shared/baseline" in api.svc.workers.get("w1").loaded_adapters
+    assert "shared/baseline" in api.svc.workers.get("w2").pending_loads  # its download goes on
+    # A changed archive: every worker holding the old copy drops it (the next request loads the new one).
+    changed = api.c.post("/admin/adapters", headers=ADMIN, data={"name": "baseline"},
+                         files={"adapter": ("a.tar.gz", adapter_tar({"README": b"v2"}), "application/gzip")})
+    assert changed.json() == {"id": "shared/baseline", "unchanged": False}
     assert {"op": "unload_adapter", "adapter": "shared/baseline"} in api.heartbeat(
         "w1", loaded_adapters=["shared/baseline"])
     bad = api.c.post("/admin/adapters", headers=ADMIN, data={"name": "x"},
@@ -431,7 +445,13 @@ def test_admin_promotes_a_trained_adapter_to_shared(api: ApiHarness) -> None:
     owner = api.user("00-hindsight")
     source = make_adapter(api, owner, "hindsight-1")
     resp = api.c.post("/admin/adapters/promote", headers=ADMIN, json={"source": source, "name": "hindsight"})
-    assert resp.status_code == 200 and resp.json() == {"id": "shared/hindsight", "source": source}
+    assert resp.status_code == 200 and resp.json() == {"id": "shared/hindsight", "source": source, "unchanged": False}
+    # Promoting the same weights again (prepare reruns and the live model comes from the training cache): the
+    # workers keep their copy.
+    api.register("w1")
+    api.heartbeat("w1", loaded_adapters=["shared/hindsight"])
+    again = api.c.post("/admin/adapters/promote", headers=ADMIN, json={"source": source, "name": "hindsight"})
+    assert again.json()["unchanged"] is True and api.heartbeat("w1", loaded_adapters=["shared/hindsight"]) == []
     # Anyone, at any table, can now use it.
     other = api.user("12-ana")
     ids = [m["id"] for m in api.c.get("/v1/models", headers=other).json()["data"]]
