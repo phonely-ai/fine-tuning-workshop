@@ -226,10 +226,71 @@ def test_every_kind_can_be_rephrased_and_each_detail_keeps_how_it_is_heard():
         new = alt.parts(kind, EXAMPLE_SLOTS, lambda n: 0)
         old = DEFAULT_WORDING.parts(kind, EXAMPLE_SLOTS, never)
         assert segments(new) == segments(old), kind
+        assert {p[0] for p in new} <= {"w", "c", "id", "amt"} and "t" not in {p[0] for p in new}, kind
+        plain = {"t": "plain", "w": "plain", "c": "exact"}
         for slot in row["slots"]:
             value = str(EXAMPLE_SLOTS[slot])
-            heard_as = [{p[0] for p in parts if p[0] in "tc" and value in p[1]} for parts in (new, old)]
-            assert heard_as[0] == heard_as[1], (kind, slot)  # a spelled number stays clean, and so on
+            heard_as = [
+                {plain[p[0]] for p in parts if p[0] in plain and value in p[1]} for parts in (new, old)
+            ]
+            assert heard_as[0] == heard_as[1], (kind, slot)  # a spelled number stays exact, and so on
+
+
+# -- the recognizer spares the key words of any wording ------------------------------------------------------
+
+KEY_WORDS = "Yep, correct, that's it. Nope, wrong, actually wait, sorry, I haven't. Mike four oh two."
+
+
+def test_key_words_of_any_wording_are_never_dropped():
+    words = KEY_WORDS.split(" ")
+    spared_text, plain_text = [], []
+    for k in range(400):
+        spared_text.append(noise.hear_text(KEY_WORDS + " really maybe perhaps", 1.0, 7, k, spare=True))
+        plain_text.append(noise.hear_text(KEY_WORDS, 1.0, 7, k))
+    assert all(heard.startswith(KEY_WORDS) for heard in spared_text)  # every key word, every time
+    assert any("really" not in heard for heard in spared_text)  # other words still drop
+    assert any(heard.split(" ") != words for heard in plain_text)  # the default's rule can drop them
+
+
+def test_sparing_draws_the_same_errors_for_every_other_word():
+    text = "Well, I think the branch on Main Street is fine for me."  # no key word
+    for k in range(200):
+        assert noise.hear_text(text, 1.0, 3, k, spare=True) == noise.hear_text(text, 1.0, 3, k)
+
+
+def test_an_alternative_phrasing_never_loses_its_key_words(tmp_path):
+    alt = wording.load(table(tmp_path))
+    kinds = set()
+    for seed in range(60):
+        c = Caller(card(seed=seed, asr_noise=1.0), STANDARD, wording=alt)
+        parts = recorded(c)
+        c.opening()
+        u = c.respond("Is that N N 3 6 6 2?", 500)
+        kinds |= {p[0] for p in parts[-1]}
+        assert u.heard == u.said, u  # "Yep, correct.", "That's it, yes." and "Correct." are all key words
+    assert kinds == {"w"}  # another wording's plain words; the default's stay "t", under the old rule
+    assert DEFAULT_WORDING.parts("confirm_readback", {}, never) == [("t", "Yes, that's right.")]
+
+
+def test_sparing_key_words_leaves_the_2000_logged_calls_unchanged(monkeypatch):
+    from bankdesk import make_data
+
+    now = [json.dumps(x) for x in make_data.simulate_logs(2000)]
+    keep = re.compile(  # the words the default wording never drops, as they were before
+        r"\d|\$|^[A-Z]$|card|transfer|password|appointment|account|code|phone|yes|no|not|don't|can't",
+        re.IGNORECASE,
+    )
+
+    def before(text, level, seed, k, spare=False):  # word dropping before key words were spared
+        _, _, p_word = noise.levels(level)
+        if p_word <= 0:
+            return text
+        r = noise.rng_for(seed, "words", k)
+        kept = [w for w in text.split(" ") if keep.search(w) or r.random() >= p_word]
+        return " ".join(kept) if kept else text
+
+    monkeypatch.setattr(noise, "hear_text", before)
+    assert now == [json.dumps(x) for x in make_data.simulate_logs(2000)]
 
 
 def test_phrasings_are_chosen_per_call_and_trial(tmp_path):

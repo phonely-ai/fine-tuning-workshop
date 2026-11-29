@@ -652,9 +652,10 @@ class Caller:
         said, heard = [], []
         for part in parts:
             kind = part[0]
-            if kind == "t":  # plain text, filler words may drop
+            if kind in ("t", "w"):  # plain text, filler words may drop ("w": another wording's words)
                 said.append(part[1])
-                heard.append(noise.hear_text(part[1], lvl, seed, self.n_utt * 10 + len(heard)))
+                pos = self.n_utt * 10 + len(heard)
+                heard.append(noise.hear_text(part[1], lvl, seed, pos, spare=kind == "w"))
             elif kind == "c":  # clean text (names, dates, spelled letters)
                 said.append(part[1])
                 heard.append(part[1])

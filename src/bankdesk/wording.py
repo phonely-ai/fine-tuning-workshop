@@ -8,12 +8,13 @@ trained on: the details, the decisions and the recognizer's errors stay the same
 them change.
 
 An utterance is a list of parts that the recognizer treats differently (see :mod:`bankdesk.caller`):
-``t`` plain words (filler words may drop), ``c`` heard exactly (names, dates, spelled letters), ``id``
-an account number (letters may be confused, a digit dropped) and ``amt`` an amount (it may lose its last
-digit; spoken as "750 dollars"). Default kinds keep their exact parts, so the default wording and its
-noise do not change. An alternative phrasing is split into parts at its slots: a slot keeps the part it
-has in the default (an account number stays an ``id`` part, a spelled number stays ``c``), and the words
-around it take the kind's plain-text treatment.
+``t`` plain words (some may drop, never the few that carry the meaning), ``c`` heard exactly (names,
+dates, spelled letters), ``id`` an account number (letters may be confused, a digit dropped) and ``amt``
+an amount (it may lose its last digit; spoken as "750 dollars"). Default kinds keep their exact parts,
+so the default wording and its noise do not change. An alternative phrasing is split into parts at its
+slots: a slot keeps the part it has in the default (an account number stays an ``id`` part, a spelled
+number stays ``c``), and its plain words become ``w`` parts: plain words whose yes, no and correction
+words are never dropped, in any form (:data:`bankdesk.noise.SPARED_WORDS`), as the default's own are.
 
 Alternative table format (JSON)::
 
@@ -77,7 +78,7 @@ def _k(note: str, *parts: tuple[str, str]) -> Kind:
     return Kind(tuple(parts), note)
 
 
-T, C = "t", "c"
+T, C, W = "t", "c", "w"  # plain words, heard exactly, plain words of another wording (see above)
 
 # The default wording: exactly what the scripted caller has always said, part for part.
 DEFAULT: dict[str, Kind] = {
@@ -255,8 +256,9 @@ def _default_parts(kind: str, slots: dict) -> list[tuple]:
 
 
 def _phrasing_parts(kind: str, text: str, slots: dict) -> list[tuple]:
-    """An alternative phrasing as parts: each slot keeps its default part type."""
-    types, plain = _slot_parts(kind), _literal_type(kind)
+    """An alternative phrasing as parts: each slot keeps its default part type (plain words become W)."""
+    types = {name: W if ptype == T else ptype for name, ptype in _slot_parts(kind).items()}
+    plain = W if _literal_type(kind) == T else C
     out: list[tuple] = []
     buf, pos = "", 0
 
@@ -270,11 +272,11 @@ def _phrasing_parts(kind: str, text: str, slots: dict) -> list[tuple]:
         buf += text[pos : m.start()]
         pos = m.end()
         ptype = types[m.group(1)]
-        if ptype in (T, C) and ptype == plain:
+        if ptype in (W, C) and ptype == plain:
             buf += str(slots[m.group(1)])
             continue
         flush()
-        out.append((ptype, str(slots[m.group(1)])) if ptype in (T, C) else _segment(ptype, slots))
+        out.append((ptype, str(slots[m.group(1)])) if ptype in (W, C) else _segment(ptype, slots))
     buf += text[pos:]
     flush()
     return out

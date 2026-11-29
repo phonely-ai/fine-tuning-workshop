@@ -2,8 +2,9 @@
 
 Caller utterances are built from segments (plain text, an account number, an amount, a spelled
 account number). Each segment type gets its own kind of error, like a phone-line recognizer:
-letters that sound alike are confused (B/P/D/T, M/N, F/S), digits are dropped, and filler words go
-missing. Spelled-out letters ("B as in Bravo") and names are heard correctly.
+letters that sound alike are confused (B/P/D/T, M/N, F/S), digits are dropped, and words go missing
+(never the few that carry the meaning: yes, no, not...). Spelled-out letters ("B as in Bravo") and
+names are heard correctly.
 
 Everything is deterministic: the same scenario seed gives the same errors.
 """
@@ -46,6 +47,33 @@ _KEEP = re.compile(
     r"\d|\$|^[A-Z]$|card|transfer|password|appointment|account|code|phone|yes|no|not|don't|can't",
     re.IGNORECASE,
 )
+
+# The key words of any wording, also never dropped from the words of a wording other than the default
+# (see bankdesk.wording): yes, no and corrections in their usual forms, negations ("haven't"), and digits
+# and letters spelled out. _KEEP covers the default wording's own key words; this gives another wording's
+# the same protection, so a caller who says "yep" or "nope" is heard as well as one who says "yes" or
+# "no". The default wording keeps _KEEP alone, so its calls (and the logged calls) do not change; its own
+# "right", "sorry" and "haven't" can still drop (sparing them too would change 36 of the 2,000 logged calls).
+SPARED_WORDS = frozenset({
+    "yes", "yeah", "yep", "yup", "ya", "uh-huh", "mm-hmm", "mhm", "correct", "right", "exactly",
+    "absolutely", "sure", "okay", "ok", "alright", "no", "nope", "nah", "not", "never", "wrong",
+    "incorrect", "actually", "sorry", "wait",
+    "zero", "oh", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    *SPELLING_WORDS,
+})  # fmt: skip
+SPARED_PHRASES = (("that's", "it"),)
+
+
+def _spared(words: list[str]) -> list[bool]:
+    """Which of these words are key words of any wording (see :data:`SPARED_WORDS`)."""
+    bare = [re.sub(r"^\W+|\W+$", "", w.lower().replace("\u2019", "'")) for w in words]
+    out = [b in SPARED_WORDS or b.endswith("n't") for b in bare]
+    for phrase in SPARED_PHRASES:
+        n = len(phrase)
+        for i in range(len(bare) - n + 1):
+            if tuple(bare[i : i + n]) == phrase:
+                out[i : i + n] = [True] * n
+    return out
 
 
 def rng_for(*parts: object) -> random.Random:
@@ -135,14 +163,16 @@ def hear_amount(amount: int, level: float, seed: int, k: int) -> int:
     return amount
 
 
-def hear_text(text: str, level: float, seed: int, k: int) -> str:
-    """Drop some filler words from plain text."""
+def hear_text(text: str, level: float, seed: int, k: int, spare: bool = False) -> str:
+    """Drop some filler words from plain text. ``spare=True`` (the words of a wording other than the
+    default) also keeps every word in :data:`SPARED_WORDS`; the random draws are the same either way."""
     _, _, p_word = levels(level)
     if p_word <= 0:
         return text
     r = rng_for(seed, "words", k)
     words = text.split(" ")
-    kept = [w for w in words if _KEEP.search(w) or r.random() >= p_word]
+    spared = _spared(words) if spare else [False] * len(words)
+    kept = [w for w, s in zip(words, spared, strict=True) if _KEEP.search(w) or r.random() >= p_word or s]
     return " ".join(kept) if kept else text
 
 
