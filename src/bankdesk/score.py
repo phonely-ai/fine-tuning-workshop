@@ -241,6 +241,7 @@ def replay_changes(log: dict) -> list[dict]:
         guard=bool(sw.get("guards")) if sw is not None else log.get("setup") == "code_checks",
         verify_hint=bool(sw and sw.get("verify_hint")),
         forced_readback=bool(sw and sw.get("forced_readback")),
+        refusals=(sw or {}).get("refusals"),
     )
     # The caller decides what each agent turn read back and whether that matched the truth; the bank
     # remembers it for the read-back check. Replaying the agent's turns through a fresh caller (waits do

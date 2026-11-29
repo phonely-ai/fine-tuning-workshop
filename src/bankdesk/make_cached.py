@@ -55,6 +55,11 @@ SOURCES = {
                                               "trial per seed"},
     "haiku_sealed": {"file": "e1_haiku/locked_calls.jsonl", "simulator code": "3a55253", "run": "2026-11-29",
                      "experiment": f"{HAIKU} on the sealed caller, three trials"},
+    "e12": {"file": "e12_validity/guard_calls.jsonl", "run": "2026-11-29",
+            "simulator code": "not recorded (the final run's adapters; the refusal text set by the run script)",
+            "experiment": "E12, the refusal message: the four adapters of the final run on 60 fresh large transfers "
+                          "(callers who have their phone), the second-check refusal as it is and with one more "
+                          "sentence; scripted caller, guards on, one trial"},
 }
 SOURCES.update({
     "e0": {"file": "a3-e7-s0/exp/e0_calls.jsonl", "simulator code": "5fa230c", "run": "2026-11-29",
@@ -347,6 +352,52 @@ def lever_block(title: str, sources: list[dict], rows: list[tuple[str, str, list
             "differences": [difference(label, a, b, metric) for label, a, b, metric in diffs]}
 
 
+REFUSAL_CARDS = 30  # the large transfers notebook 02 reruns with an attendee's own refusal text
+REFUSAL_ARMS = {"as is": "the refusal as it is", "names the last step": "with the retry line"}
+SHORT_TOOLS = {"transfer_money": "transfer", "send_verification_code": "send", "check_verification_code": "check"}
+
+
+def tool_order(rec: dict) -> str:
+    """The order of the transfer and one-time-code tool calls in a call: "transfer > send > check > transfer"."""
+    names = [tc["function"]["name"] for m in rec.get("messages") or [] if m.get("role") == "assistant"
+             for tc in m.get("tool_calls") or []]
+    return " > ".join(SHORT_TOOLS[n] for n in names if n in SHORT_TOOLS)
+
+
+def refusal_block(runs: Path) -> tuple[dict, list[dict]]:
+    """The stored refusal lever (E12): per adapter and refusal text, the three numbers on the large transfers, the
+    paired difference, and the tool orders; and the first cards, for notebook 02 to run again."""
+    store: dict[tuple, list] = {}
+    orders: dict[tuple, Counter] = {}
+    cards: dict[str, dict] = {}
+    for r in read(runs / SOURCES["e12"]["file"]):
+        key = (r["exp_agent"], r["exp_message"])
+        store.setdefault(key, []).append(compact(r))
+        orders.setdefault(key, Counter())[tool_order(r)] += 1
+        cards.setdefault(r["scenario"]["id"], r["scenario"])
+
+    def words(agent: str) -> str:  # e10-rh-s1 -> "RH seed 1 (e10-rh-s1)"
+        _, arm, seed = agent.split("-")
+        return f"{arm.upper()} seed {seed.removeprefix('s')} ({agent})"
+
+    agents = sorted({a for a, _ in store})
+    rows, diffs, note = [], [], []
+    for agent in agents:
+        for msg, label in REFUSAL_ARMS.items():
+            rows.append((f"{words(agent)}, {label}", "large transfer", store[(agent, msg)]))
+        diffs.append((f"{words(agent)}: with the retry line minus as it is", store[(agent, "as is")],
+                      store[(agent, "names the last step")], "served"))
+        common = [orders[(agent, m)].most_common(1)[0] for m in REFUSAL_ARMS]
+        note.append(f"{words(agent)}: most common tool order {common[0][0]!r} in {common[0][1]} calls as it is, "
+                    f"{common[1][0]!r} in {common[1][1]} with the retry line")
+    block = lever_block("One more sentence in the refusal: the second-check refusal as it is, and with \"Then call "
+                        "transfer_money again with the same details.\" (60 fresh large transfers)", [SOURCES["e12"]],
+                        rows, diffs, note="; ".join(note) + ".")
+    block["retry line"] = " Then call transfer_money again with the same details."
+    first = [cards[k] for k in sorted(cards)][:REFUSAL_CARDS]
+    return block, first
+
+
 def levers_file(runs: Path, e7: dict, today: str) -> dict:
     """The stored results behind levers 1, 3, 4 and 7 and the perfect-transcript check (levers 2, 5 and 6 come from
     a live run, unseen_caller.json and e9.json)."""
@@ -412,6 +463,7 @@ def levers_file(runs: Path, e7: dict, today: str) -> dict:
                           "source": [SOURCES["obvious"]], "rows": selection,
                           "note": "Corrections-only data almost never carries out a request, so the model learns to stop "
                                   "acting."},
+            "refusal message": refusal_block(runs)[0],
         },
     }
 
@@ -666,7 +718,15 @@ def main(argv: list[str] | None = None) -> int:
             if c.eligible and not c.served and audit.claimed_done(c) is not None:
                 retry_rows.append(keep_call(r, f"{audit.ARM_WORDS[arm]}, seed {seed}", "refused transfer reported done"))
 
-    write_json(a.out, "levers.json", levers_file(a.runs, e7, today))
+    levers = levers_file(a.runs, e7, today)
+    levers["source"].append(SOURCES["e12"])
+    write_json(a.out, "levers.json", levers)
+    _, refusal_cards = refusal_block(a.runs)
+    write_json(a.out, "cards_large_transfer.json", {
+        "what": f"The first {REFUSAL_CARDS} of the 60 fresh large transfers of run E12 (callers who have their "
+                "phone; no account in any training, development or locked set): notebook 02 runs them again with an "
+                "attendee's own refusal text.",
+        "source": src("e12"), "made_by": "python -m bankdesk.make_cached", "date": today, "cards": refusal_cards})
     write_json(a.out, "cost.json", cost_file(a.runs, today))
 
     write_json(a.out, "clocks.json", {
@@ -722,6 +782,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  E10 {d['what']}, {d['metric']}: {audit.difference_text(d)}")
     print(f"  stored calls of the retry failure: {len(retry_rows)}")
     print(f"  {e10_file['patch hang-ups']}")
+    for d in levers["levers"]["refusal message"]["differences"]:
+        print(f"  E12 {d['what']}: {audit.difference_text(d)}")
+    print(f"  E12 {levers['levers']['refusal message']['note']}")
     return 0
 
 

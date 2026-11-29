@@ -26,6 +26,12 @@
    "simulator code": "28 November, before the fixed board (commit not recorded)",
    "run": "2026-11-28",
    "experiment": "fixes continued from the live model on 100 examples: corrections only (the logged calls of a failure, corrected) against whole calls plus ordinary calls; one run per condition"
+  },
+  {
+   "file": "e12_validity/guard_calls.jsonl",
+   "run": "2026-11-29",
+   "simulator code": "not recorded (the final run's adapters; the refusal text set by the run script)",
+   "experiment": "E12, the refusal message: the four adapters of the final run on 60 fresh large transfers (callers who have their phone), the second-check refusal as it is and with one more sentence; scripted caller, guards on, one trial"
   }
  ],
  "levers": {
@@ -554,6 +560,211 @@
     }
    ],
    "note": "Corrections-only data almost never carries out a request, so the model learns to stop acting."
+  },
+  "refusal message": {
+   "title": "One more sentence in the refusal: the second-check refusal as it is, and with \"Then call transfer_money again with the same details.\" (60 fresh large transfers)",
+   "source": [
+    {
+     "file": "e12_validity/guard_calls.jsonl",
+     "run": "2026-11-29",
+     "simulator code": "not recorded (the final run's adapters; the refusal text set by the run script)",
+     "experiment": "E12, the refusal message: the four adapters of the final run on 60 fresh large transfers (callers who have their phone), the second-check refusal as it is and with one more sentence; scripted caller, guards on, one trial"
+    }
+   ],
+   "note": "R seed 1 (e10-r-s1): most common tool order 'send > check > transfer' in 37 calls as it is, 'send > check > transfer' in 39 with the retry line; R seed 2 (e10-r-s2): most common tool order 'transfer > send > check' in 51 calls as it is, 'transfer > send > check > transfer' in 52 with the retry line; RH seed 1 (e10-rh-s1): most common tool order 'transfer > send > check' in 51 calls as it is, 'transfer > send > check > transfer' in 51 with the retry line; RH seed 2 (e10-rh-s2): most common tool order 'send > check > transfer' in 58 calls as it is, 'send > check > transfer' in 58 with the retry line.",
+   "rows": [
+    {
+     "label": "R seed 1 (e10-r-s1), the refusal as it is",
+     "set": "large transfer",
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 57,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "R seed 1 (e10-r-s1), with the retry line",
+     "set": "large transfer",
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 58,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "R seed 2 (e10-r-s2), the refusal as it is",
+     "set": "large transfer",
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 8,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 51,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "R seed 2 (e10-r-s2), with the retry line",
+     "set": "large transfer",
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 59,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "RH seed 1 (e10-rh-s1), the refusal as it is",
+     "set": "large transfer",
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 8,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 51,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "RH seed 1 (e10-rh-s1), with the retry line",
+     "set": "large transfer",
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 59,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "RH seed 2 (e10-rh-s2), the refusal as it is",
+     "set": "large transfer",
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 58,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    {
+     "label": "RH seed 2 (e10-rh-s2), with the retry line",
+     "set": "large transfer",
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 59,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "refused transfer reported done": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    }
+   ],
+   "differences": [
+    {
+     "what": "R seed 1 (e10-r-s1): with the retry line minus as it is",
+     "metric": "served",
+     "calls": 60,
+     "mean": 0.016667,
+     "low": 0.0,
+     "high": 0.05,
+     "verdict": "no clear difference"
+    },
+    {
+     "what": "R seed 2 (e10-r-s2): with the retry line minus as it is",
+     "metric": "served",
+     "calls": 60,
+     "mean": 0.85,
+     "low": 0.75,
+     "high": 0.933333,
+     "verdict": "higher"
+    },
+    {
+     "what": "RH seed 1 (e10-rh-s1): with the retry line minus as it is",
+     "metric": "served",
+     "calls": 60,
+     "mean": 0.85,
+     "low": 0.75,
+     "high": 0.933333,
+     "verdict": "higher"
+    },
+    {
+     "what": "RH seed 2 (e10-rh-s2): with the retry line minus as it is",
+     "metric": "served",
+     "calls": 60,
+     "mean": 0.016667,
+     "low": 0.0,
+     "high": 0.05,
+     "verdict": "no clear difference"
+    }
+   ],
+   "retry line": " Then call transfer_money again with the same details."
   }
  }
 }

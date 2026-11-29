@@ -124,7 +124,9 @@ def test_notebook_02_evaluates_run_1_finds_the_breaks_and_starts_run_2_before_th
                      "audit.show_copy_vs_relabel()", 'audit.lever_table("selection")',
                      '("R+patch", "default caller"), "E10"', 'audit.run_pair(MODELS["relabel"], caller_wording=audit.UNSEEN)',
                      'audit.post_result("lever5"', "audit.unseen_full_set()", "audit.invented_calls(UNSEEN)",
-                     "audit.show_tool_examples()", "audit.retry_calls(UNSEEN)", 'audit.lever_table("refusal message")',
+                     "audit.show_tool_examples()", "audit.retry_calls(UNSEEN)", "audit.show_refusal(RETRY.flagged[0])",
+                     'audit.lever_table("refusal message")', "audit.refusal_pair(MY_REFUSAL", 'audit.post_result("refusal"',
+                     "without any training",
                      'RUN2 = audit.start_run("run 2")', "arg_check=True", 'show_e9_call("code check")',
                      "tool_examples=False", 'show_e9_call("no examples")', "A habit, not a rule", "RUN2.agent()",
                      'audit.post_result("lever6"', '("RH", "sealed caller")], "E10")', 'show_e9_call("habit callers")'))

@@ -295,11 +295,31 @@ RETRY.table()"""),
     code("audit.show_call(RETRY.flagged[0])"),
     md("""
 The logged calls were recorded without change checks, so not one training call shows the bank refusing a tool. After
-a refusal the model is off its data, and each training seed improvises its own way out. Two places could fix it: the
-refusal message (code: tell the agent to call `transfer_money` again), or training calls that include refusals
-(data). The organisers are measuring the first; its result appears here when it is stored:
+a refusal the model is off its data, and each training seed improvises its own way out. Two places could fix it:
+training calls that include refusals (data), or the refusal itself (code). Here is the refusal the model received,
+word for word:
+"""),
+    code("audit.show_refusal(RETRY.flagged[0])"),
+    md("""
+The organisers added one sentence to that refusal and ran the four fine-tuned models of their final run on fresh
+large transfers, with the refusal as it is and with the sentence (stored):
 """),
     code('audit.lever_table("refusal message")'),
+    md("""
+### Your turn: write the refusal
+Edit the text the bank sends back when a transfer needs the one-time code. The cell runs thirty of the same large
+transfers with the refusal as it is and with yours, paired, and posts the result to the room view. The model is the
+organisers' R, a seed that shows this break; put `MODELS["relabel"]` in its place to try your own.
+"""),
+    code("""
+MY_REFUSAL = audit.SECOND_CHECK_REFUSAL + audit.RETRY_LINE  # Your turn: rewrite the text the bank sends back
+REFUSAL = audit.refusal_pair(MY_REFUSAL, agent="baseline")
+audit.post_result("refusal", REFUSAL)
+REFUSAL.table()"""),
+    md("""
+The training logs never contained a refusal, so the model never saw the step after one; an instruction placed in the
+tool's reply, at the moment it matters, finishes the job without any training.
+"""),
     md("""
 ## Lever 6: vary what must generalise
 Start your second run now: the same relabelled logs, with half of the examples replaced by relabelled calls of

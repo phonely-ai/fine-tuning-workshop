@@ -16,7 +16,7 @@ CACHED = Path(__file__).resolve().parents[2] / "content" / "data" / "cached"
 CALL_FILES = ("calls_ledger.jsonl", "calls_haiku_old_board.jsonl", "calls_haiku_fixed_board.jsonl", "calls_tuned.jsonl",
               "calls_e9.jsonl", "calls_e10.jsonl")
 TABLE_FILES = ("old_board.json", "fixed_board.json", "unseen_caller.json", "clocks.json", "e9.json", "e10.json",
-               "levers.json", "cost.json")
+               "levers.json", "cost.json", "cards_large_transfer.json")
 
 
 def card(**kw) -> Scenario:
@@ -377,6 +377,42 @@ def test_the_second_break_falls_back_to_the_stored_calls_of_r(capsys):
     assert "SAYS THE TRANSFER IS DONE" in capsys.readouterr().out
 
 
+def test_the_refusal_lever_matches_the_published_run_and_reruns_its_cards(monkeypatch, capsys):
+    lever = json.loads((CACHED / "levers.json").read_text())["levers"]["refusal message"]
+    texts = {d["what"].split(":")[0]: audit.difference_text(d) for d in lever["differences"]}
+    assert texts["R seed 2 (e10-r-s2)"].startswith("+85.0 points (95% interval +75.0 to +93.3")
+    assert texts["R seed 1 (e10-r-s1)"].startswith("+1.7 points")
+    assert "'transfer > send > check' in 51 calls" in lever["note"] and lever["retry line"] == audit.RETRY_LINE
+    cards = audit.large_transfer_calls()
+    assert len(cards) == 30 and all(c.tags[0] == "transfer_large" and c.has_phone for c in cards)
+    # A failed call shows its refusal word for word.
+    _, stored = audit._load_calls("calls_e10.jsonl")
+    audit.show_refusal(stored[0])
+    out = capsys.readouterr().out
+    assert audit.SECOND_CHECK_REFUSAL in out.replace("\n  ", " ") and "transfer > send > check" in out
+    # The attendee's text runs on the same cards, paired against the refusal as it is.
+    monkeypatch.setattr(audit, "_RUNS", {})
+    pair = audit.refusal_pair(audit.SECOND_CHECK_REFUSAL + audit.RETRY_LINE, agent="oracle", calls=cards[:4])
+    assert (pair.first_label, pair.second_label) == ("the refusal as it is", "the refusal plus the retry line")
+    assert [c.id for c in pair.first] == [c.id for c in pair.second] and "went on to the transfer" in \
+        capsys.readouterr().out
+    assert audit.describe({"refusals": {"second_check": "Try again."}}) == "default caller, your refusal text"
+
+
+def test_the_refusal_lever_posts_the_organisers_model_but_never_a_stand_in(monkeypatch, capsys):
+    posted: list[str] = []
+    fake = SimpleNamespace(me=lambda: {"user": "03-ana"}, submit=lambda model, metrics, recipe, notes="":
+                           posted.append(recipe))
+    monkeypatch.setattr(audit, "_ws", lambda: fake)
+    pair = audit.Pair(calls([False] * 10), calls([True] * 10), "as it is", "yours", False, "shared/e10-r-s2",
+                      "shared/e10-r-s2")
+    audit.post_result("refusal", pair)
+    audit.post_result("lever1", pair)  # not the person's own adapters: not posted
+    pair.stand_in = True
+    audit.post_result("refusal", pair)
+    assert posted == ["refusal"] and capsys.readouterr().out.count("not posted") == 2
+
+
 # -- your own training runs ----------------------------------------------------------------------------------
 
 RUNS = {"settings": {"epochs": 1, "learning_rate": 0.0002, "batch_size": 8, "lora_rank": 16},
@@ -547,14 +583,14 @@ def test_the_read_back_line_changes_rule_2_only():
 
 
 def test_the_stored_levers_and_costs_print_their_sources(capsys):
-    for name in ("code checks", "prompt", "perfect transcript", "relabel", "selection"):
+    for name in ("code checks", "prompt", "perfect transcript", "relabel", "selection", "refusal message"):
         assert audit.lever_table(name) is not None
-    assert audit.lever_table("refusal message") is None  # a placeholder until the organisers store it
+    assert audit.lever_table("no such lever") is None
     costs = audit.cost_table()
     assert costs.loc["Claude Haiku 5.5", "price per call"] == "$0.0022"
     assert audit.starting_point().shape[0] == 4
     out = capsys.readouterr().out
-    assert out.count("Source:") >= 7 and "pending" in out and "13 to 17 times less" in out
+    assert out.count("Source:") >= 8 and "pending" in out and "13 to 17 times less" in out
 
 
 # -- the room: each person's run is one repeat ---------------------------------------------------------------

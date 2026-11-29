@@ -35,7 +35,7 @@ from dataclasses import asdict, dataclass, field, fields
 from typing import Any
 
 from . import score as scoring
-from .bank import Bank
+from .bank import Bank, check_refusals
 from .caller import DEFAULT_PATIENCE, PATIENCE_MODELS, Caller
 from .policy import (
     CHANGE_TOOLS,
@@ -213,6 +213,8 @@ class Switches:
             name of an alternative table (``"alt-dev"`` reads ``caller_wording_alt-dev.json`` next to the
             logged calls) or the path of one (see :mod:`bankdesk.wording`). The details, the caller's
             decisions and the recognizer's errors stay the same; only the words around them change.
+        refusals: what the bank answers when a guard blocks a change, by reason (``{"second_check": "..."}``;
+            the reasons and default texts are :data:`bankdesk.bank.REFUSALS`). ``None``: the default texts.
     """
 
     guards: bool = False
@@ -225,8 +227,13 @@ class Switches:
     caller_wording: str | None = None
     arg_check: bool = False
     tool_examples: bool = True
+    refusals: tuple | None = None  # a dict when given; kept as sorted (reason, text) pairs so Switches stay hashable
 
     def __post_init__(self) -> None:
+        if self.refusals is not None:
+            given = dict(self.refusals)
+            check_refusals(given)
+            object.__setattr__(self, "refusals", tuple(sorted(given.items())) or None)
         prompt_text(STANDARD, self.prompt)  # an unknown prompt name fails here, not mid-evaluation
         if self.caller_wording is not None:
             load_wording(self.caller_wording)  # a missing or malformed table fails here too
@@ -252,8 +259,14 @@ class Switches:
         return same[setup]
 
     def to_dict(self) -> dict:
-        """Plain dict for logs and JSON (a custom prompt is kept in full)."""
-        return asdict(self)
+        """Plain dict for logs and JSON (a custom prompt is kept in full; the refusals only when changed, so a run
+        with the default texts logs exactly what it always did)."""
+        d = asdict(self)
+        if self.refusals is None:
+            del d["refusals"]
+        else:
+            d["refusals"] = dict(self.refusals)
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> Switches:
@@ -278,6 +291,8 @@ class Switches:
             parts.append("arg check")
         if not self.tool_examples:
             parts.append("no tool examples")
+        if self.refusals is not None:
+            parts.append("own refusals")
         return ", ".join(parts)
 
 
@@ -559,6 +574,7 @@ def _play(
         verify_hint=sw is not None and sw.verify_hint,
         forced_readback=sw is not None and sw.forced_readback,
         arg_check=sw is not None and sw.arg_check,
+        refusals=dict(sw.refusals) if sw is not None and sw.refusals else None,
     )
     caller = Caller(
         scenario,

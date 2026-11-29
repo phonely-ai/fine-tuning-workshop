@@ -42,9 +42,10 @@ from pathlib import Path
 from typing import Any
 
 from . import score, sim
+from .bank import REFUSALS
 from .caller import FREE_WAIT_S, PATIENCE_RATES
 from .noise import rng_for
-from .policy import CHANGE_TOOLS, TOOLS, Policy, without_examples
+from .policy import CHANGE_TOOLS, STANDARD, TOOLS, Policy, without_examples
 from .scenarios import Scenario, expected_changes, should_refuse, standard_locked_set
 
 CALLS = 30  # live runs: the first 30 calls of the locked ordinary set (the stored results hold the same calls)
@@ -448,6 +449,11 @@ def describe(switches: dict) -> str:
         parts.append("change checks on" if sw.pop("guards") else "change checks off")
     if sw.pop("clean_transcript", False):
         parts.append("perfect transcript")
+    refusals = sw.pop("refusals", None)
+    if refusals:
+        text = dict(refusals).get("second_check")
+        parts.append("the refusal plus the retry line" if text == SECOND_CHECK_REFUSAL + RETRY_LINE else
+                     ("the refusal as it is" if text == SECOND_CHECK_REFUSAL else "your refusal text"))
     prompt = sw.pop("prompt", None)
     if prompt:
         parts.append("read-back prompt line" if prompt == readback_prompt() else
@@ -709,6 +715,67 @@ def retry_calls(*runs: Pair | Iterable[Any], stored_fallback: bool = True) -> Re
         print("None here to read. The organisers' stored calls of R (run E10, seed 2, default caller):")
         print(source_text(header, "calls_e10.jsonl"))
     return found
+
+
+# The second-check refusal as every stored run had it, and the one sentence the organisers measured after it.
+SECOND_CHECK_REFUSAL = REFUSALS["second_check"].format(phone_limit=STANDARD.phone_limit,
+                                                       second_check_above=STANDARD.second_check_above)
+RETRY_LINE = " Then call transfer_money again with the same details."
+_SHORT_TOOLS = {"transfer_money": "transfer", "send_verification_code": "send", "check_verification_code": "check"}
+
+
+def tool_order(call: Any) -> str:
+    """The order of the transfer and one-time-code tool calls in a call: "transfer > send > check > transfer"."""
+    c = as_call(call)
+    names = [(tc.get("function") or {}).get("name") for m in c.messages if m.get("role") == "assistant"
+             for tc in m.get("tool_calls") or []]
+    return " > ".join(_SHORT_TOOLS[n] for n in names if n in _SHORT_TOOLS)
+
+
+def show_refusal(call: Any, width: int = 100) -> None:
+    """The refusal the bank sent in a call, word for word, then what the agent did and said after it."""
+    c = as_call(call)
+    at = next((i for i, m in enumerate(c.messages) if m.get("role") == "tool" and "BLOCKED" in str(m.get("content"))),
+              None)
+    if at is None:
+        print(f"Call {c.id}: the bank refused nothing.")
+        return
+    reply = _args(c.messages[at].get("content")).get("error") or c.messages[at].get("content")
+    print(f"Call {c.id}: the bank's reply to transfer_money:")
+    print(textwrap.fill(str(reply), width, initial_indent="  ", subsequent_indent="  "))
+    print(f"Tool calls in this call, in order: {tool_order(c)}")
+    said = [m["content"] for m in c.messages[at + 1:] if m.get("role") == "assistant" and m.get("content")]
+    if said:
+        print(textwrap.fill(f"The agent's last words to the caller: {said[-1]}", width, subsequent_indent="  "))
+
+
+def large_transfer_calls(n: int = 30) -> list[Scenario]:
+    """Fresh transfers above the second-check amount by callers who have their phone: the first cards of the
+    organisers' refusal run (cards_large_transfer.json)."""
+    meta = read_cached("cards_large_transfer.json")
+    if not isinstance(meta, dict):
+        raise FileNotFoundError("content/data/cached/cards_large_transfer.json is missing")
+    return [Scenario.from_dict(c) for c in meta["cards"][:n]]
+
+
+def refusal_pair(text: str, agent: str | Agent = "baseline", calls: list[Scenario] | None = None) -> Pair:
+    """The same large transfers twice with one model: the bank's second-check refusal as it is, then ``text`` in its
+    place. Paired, with how often each arm went on to the transfer after the code check."""
+    ag = get_agent(agent)
+    _say_stand_in(ag)
+    scs = calls if calls is not None else large_transfer_calls()
+    first = run(ag, scs)
+    second = run(ag, scs, refusals={"second_check": text})
+    label = describe({"refusals": {"second_check": text}}).removeprefix("default caller, ")
+    pair = Pair(first, second, "the refusal as it is", label, ag.stand_in, ag.model, ag.model)
+    print(pair.verdict())
+    for name, arm in (("the refusal as it is", first), (label, second)):
+        ran = [c for c in arm if c.ran]
+        retried = sum(1 for c in ran if tool_order(c).startswith("transfer > send > check > transfer"))
+        stopped = sum(1 for c in ran if tool_order(c) == "transfer > send > check")
+        print(f"- {name}: {stopped} of {len(ran)} calls stopped after the code check; {retried} went on to the "
+              "transfer.")
+    return pair
 
 
 def _say_break(brk: Break) -> None:
@@ -1760,7 +1827,8 @@ LEVER_CHOICES = ("relabel your logs", "score the right thing", "code checks", "t
                  "a caller you did not train on", "vary what must generalise", "what you select")
 LEVERS = {"lever1": "your relabel model minus your copy model (default caller)",
           "lever5": "your relabel model: unseen caller minus default caller",
-          "lever6": "your run 2 model minus your relabel model (unseen caller)"}
+          "lever6": "your run 2 model minus your relabel model (unseen caller)",
+          "refusal": "your refusal text minus the refusal as it is (large transfers)"}
 
 
 def _own(model: str, user: str) -> bool:
@@ -1778,7 +1846,8 @@ def post_result(lever: str, pair: Pair) -> None:
     except Exception:  # noqa: BLE001 - no room view reachable
         print(f"{lever}: the room view is not reachable from here, so nothing was posted.")
         return
-    if pair.stand_in or not (_own(pair.first_model, user) and _own(pair.second_model, user)):
+    own = _own(pair.first_model, user) and _own(pair.second_model, user)
+    if pair.stand_in or not (own or lever == "refusal"):
         print(f"{lever}: not posted, because a stand-in played one of these models; the room counts only "
               "people's own adapters.")
         return
@@ -1816,6 +1885,10 @@ def _stored_effect(lever: str) -> str:
         d = next((d for d in meta.get("differences") or [] if d.get("key") == "tuned" and d.get("kind") == "drop"),
                  None)
         return f"{difference_text(d)} (1,500 relabelled turns)" if d else "pending"
+    if lever == "refusal":
+        lever_ = ((read_cached("levers.json") or {}).get("levers") or {}).get("refusal message") or {}
+        d = next((d for d in lever_.get("differences") or [] if "e10-r-s2" in d["what"]), None)
+        return f"{difference_text(d)} (the retry line, R seed 2, 60 cards)" if d else "pending"
     meta = read_cached("e9.json") or {}
     d = next((d for d in meta.get("differences") or [] if d["first"] == ["R", "unseen"]
               and d["second"] == ["RH", "unseen"] and d["set"] == "ordinary" and d["metric"] == "served"), None)
@@ -1991,8 +2064,10 @@ __all__ = [
     "FIX_PLACES",
     "LEVERS",
     "LEVER_CHOICES",
+    "RETRY_LINE",
     "RULE_2",
     "RULE_2_READBACK",
+    "SECOND_CHECK_REFUSAL",
     "UNSEEN",
     "WEIGHT_CHOICES",
     "Agent",
@@ -2019,6 +2094,7 @@ __all__ = [
     "invented_calls",
     "invented_values",
     "judge_of_speed",
+    "large_transfer_calls",
     "ledger_call",
     "lever_table",
     "list_wrong_changes",
@@ -2033,6 +2109,7 @@ __all__ = [
     "read_cached",
     "read_stored_calls",
     "readback_prompt",
+    "refusal_pair",
     "rejudge_haiku",
     "retry_calls",
     "room_levers",
@@ -2046,6 +2123,7 @@ __all__ = [
     "show_copy_vs_relabel",
     "show_e9_call",
     "show_prompt_change",
+    "show_refusal",
     "show_tool_examples",
     "show_wrong_change",
     "start_run",
@@ -2053,6 +2131,7 @@ __all__ = [
     "stored_fix",
     "stored_tuned_pair",
     "three_numbers",
+    "tool_order",
     "training_config",
     "training_rows",
     "unseen_full_set",
