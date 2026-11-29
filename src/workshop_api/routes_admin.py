@@ -38,23 +38,29 @@ async def create_user(req: UserRequest, svc: Svc) -> dict[str, Any]:
 
 
 def _register_shared(svc: Any, adapter_id: str, dest: Any, recipe: str, metrics: str = "{}",
-                     archive_sha256: str | None = None, parent: str | None = None) -> None:
-    """Record a shared adapter and make workers drop any older copy of it.
+                     archive_sha256: str | None = None, parent: str | None = None) -> bool:
+    """Record a shared adapter. Returns True when its archive is the one already published (same sha256):
+    then the workers keep the copy they hold, and nothing is unloaded or downloaded again. A changed archive
+    makes every worker holding the old copy drop it, and the next request loads the new one (a worker still
+    downloading the old copy at that moment keeps it, so the RUNBOOK says not to do this during the event).
 
     ``archive_sha256`` names its weights in the training-cache key of runs that continue from it."""
-    replaced = svc.db.one("SELECT id FROM adapters WHERE id = ?", (adapter_id,)) is not None
+    old = svc.db.one("SELECT archive_sha256 FROM adapters WHERE id = ?", (adapter_id,))
+    unchanged = old is not None and archive_sha256 is not None and old["archive_sha256"] == archive_sha256
     svc.db.run(
         """INSERT OR REPLACE INTO adapters(id, owner, table_no, job_id, recipe, metrics, path, created_at,
                                            archive_sha256, parent)
            VALUES (?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)""",
         (adapter_id, SHARED_OWNER, recipe, metrics, str(dest), now_iso(), archive_sha256, parent),
     )
-    if replaced:
+    svc.preload_changed()
+    if old is not None and not unchanged:
         # Workers holding the old version must drop it; the next request loads the new one.
         for worker in svc.workers.workers.values():
             if adapter_id in worker.loaded_adapters:
                 worker.pending_unloads.add(adapter_id)
                 worker.loaded_adapters.discard(adapter_id)
+    return unchanged
 
 
 @admin.post("/adapters")
@@ -67,8 +73,8 @@ async def upload_shared_adapter(
     staged = await asyncio.to_thread(stage_upload, adapter.file, dest)
     digest = await asyncio.to_thread(file_sha256, staged)
     os.replace(staged, dest)
-    _register_shared(svc, adapter_id, dest, dumps({"name": name}), archive_sha256=digest)
-    return {"id": adapter_id}
+    unchanged = _register_shared(svc, adapter_id, dest, dumps({"name": name}), archive_sha256=digest)
+    return {"id": adapter_id, "unchanged": unchanged}
 
 
 class PromoteRequest(BaseModel):
@@ -90,9 +96,9 @@ async def promote_adapter(req: PromoteRequest, svc: Svc) -> dict[str, Any]:
     await asyncio.to_thread(shutil.copyfile, row["path"], tmp)
     digest = await asyncio.to_thread(file_sha256, tmp)
     os.replace(tmp, dest)
-    _register_shared(svc, adapter_id, dest, row["recipe"] or dumps({"name": name}), row["metrics"] or "{}",
-                     archive_sha256=digest, parent=row.get("parent"))
-    return {"id": adapter_id, "source": req.source}
+    unchanged = _register_shared(svc, adapter_id, dest, row["recipe"] or dumps({"name": name}),
+                                 row["metrics"] or "{}", archive_sha256=digest, parent=row.get("parent"))
+    return {"id": adapter_id, "source": req.source, "unchanged": unchanged}
 
 
 @admin.get("/state")

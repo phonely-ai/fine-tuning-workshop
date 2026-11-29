@@ -39,10 +39,11 @@ During the event
   upload-adapters DIR     check the organisers' adapter archives in DIR against
                           src/workshop_hub/event_adapters.sha256 and upload them to s3://<bucket>/releases/adapters/
                           (never into git)
-  prepare [--adapters SRC]
+  prepare [--adapters SRC] [--preload-timeout S]
                           before doors: publish the organisers' adapters from their archives (default
                           s3://<bucket>/releases/adapters/), each checked against its sha256, train the live model
-                          (shared/live), and check that every model the notebooks run answers
+                          (shared/live), check that every model the notebooks run answers, and wait until every
+                          healthy GPU holds the preloaded shared adapters (FAIL after S seconds, default 600)
   release-notebooks       publish the held-back notebooks (notebook 03) when the speaker announces them;
                           attendees then run ws.update_notebooks()
   content                 push the current content/ folder to the hub (new release, switch "current")
@@ -975,24 +976,27 @@ cmd_smoke() {
 }
 
 cmd_prepare() {
-  local adapters=""
+  local adapters="" preload=""
   while [ $# -gt 0 ]; do
     case $1 in
       --adapters) adapters=${2:?--adapters needs an s3:// prefix or a folder on the hub} ; shift ;;
-      *) die "Usage: ./workshop prepare [--adapters s3://BUCKET/releases/adapters/ | /folder/on/the/hub]" ;;
+      --preload-timeout) preload=${2:?--preload-timeout needs a number of seconds} ; shift ;;
+      *) die "Usage: ./workshop prepare [--adapters s3://BUCKET/releases/adapters/ | /folder/on/the/hub] [--preload-timeout SECONDS]" ;;
     esac
     shift
   done
   case $adapters in *[!A-Za-z0-9_./:@+=-]*) die "--adapters must be an s3:// prefix or a folder path" ;; esac
+  case $preload in *[!0-9]*) die "--preload-timeout must be a whole number of seconds" ;; esac
   load_config
   hub_instance
   event_bucket
   [ -n "$adapters" ] || adapters="s3://$BUCKET/releases/adapters/"
   say "Preparing the event on the hub ($HUB_ID): publish the organisers' adapters from $adapters (each"
-  say "checked against its sha256), train the live model, check every model the notebooks run. Before doors."
+  say "checked against its sha256), train the live model, check every model the notebooks run, wait until every"
+  say "GPU holds the preloaded shared adapters. Before doors."
   { hub_script
-    echo "$HUB_PY -m workshop_hub.ops prepare --adapters $adapters"
-  } | run_on "$HUB_ID" 3600 prepare
+    echo "$HUB_PY -m workshop_hub.ops prepare --adapters $adapters${preload:+ --preload-timeout $preload}"
+  } | run_on "$HUB_ID" $((3600 + 10#${preload:-0})) prepare
 }
 
 # sha256_of FILE: the file's sha256 (sha256sum on Linux, shasum on macOS).

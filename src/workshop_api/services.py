@@ -85,6 +85,10 @@ class Services:
             self._preload = (time.monotonic(), ready)
         return ready
 
+    def preload_changed(self) -> None:
+        """A shared adapter was published: the next preload_ready() looks again (prepare waits on its list)."""
+        self._preload = (-1e9, [])
+
     @classmethod
     def build(cls, settings: Settings) -> Services:
         settings.data_dir.mkdir(parents=True, exist_ok=True)
@@ -118,6 +122,7 @@ class Services:
         position = self.jobs.position_if_queued_now(username or "")
         return {
             "workers": self.workers.public(),
+            "preload_adapters": self.preload_ready(),
             "queue_length": counts["queued"],
             "running_jobs": counts["running"],
             "queue_wait_s": self.jobs.eta_s(position),

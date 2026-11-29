@@ -71,7 +71,7 @@ from the hub URL).
 | Method, path | Body | Returns |
 |---|---|---|
 | `GET /v1/me` | | `{user, table, name}` |
-| `GET /v1/status` | | `{workers: [{id, gpu, healthy, state, loaded_adapters, inflight, max_jobs, running_jobs}], queue_length, running_jobs, queue_wait_s, base_model, event_calls, claude: {available, backend, cache_entries}}` (`event_calls`: calls per test set, as the organisers set it; the notebooks' live comparisons run a fixed 30; `queue_wait_s`: about how many seconds a run this person queued now would wait for a GPU, null when no GPU is ready) |
+| `GET /v1/status` | | `{workers: [{id, gpu, healthy, state, loaded_adapters, inflight, max_jobs, running_jobs}], preload_adapters, queue_length, running_jobs, queue_wait_s, base_model, event_calls, claude: {available, backend, cache_entries}}` (`preload_adapters`: the shared adapters every healthy worker is asked to keep loaded, the `PRELOAD_ADAPTERS` that are published; `event_calls`: calls per test set, as the organisers set it; the notebooks' live comparisons run a fixed 30; `queue_wait_s`: about how many seconds a run this person queued now would wait for a GPU, null when no GPU is ready) |
 | `GET /v1/models` | | OpenAI list of the models this user may use |
 | `POST /v1/chat/completions` | OpenAI chat completion request (non-streaming; `stream: true` returns 400) | OpenAI chat completion response, plus header `x-workshop-latency-ms` and, for Claude, `x-workshop-cache: hit\|miss` |
 | `POST /v1/files` | multipart, field `file` (JSONL, at most 20 MB and 20,000 lines, each a JSON object; 200 MB per person in all) | `{id, filename, bytes, lines, created_at}` |
@@ -197,8 +197,8 @@ login form posts the token (form field `token`) to `POST /admin/login`.
 | Method, path | Body | Returns |
 |---|---|---|
 | `POST /admin/users` | `{username}` | `{user, table, token}` (the same token on repeat) |
-| `POST /admin/adapters` | multipart `adapter` tar.gz + `name` | `{id: "shared/<name>"}` |
-| `POST /admin/adapters/promote` | `{source, name}` | `{id: "shared/<name>", source}` (publishes a trained adapter as shared) |
+| `POST /admin/adapters` | multipart `adapter` tar.gz + `name` | `{id: "shared/<name>", unchanged}` (`unchanged`: true when the archive has the sha256 of the one already published under that name; then workers keep their copy and nothing is downloaded again. A changed archive makes workers drop the old copy) |
+| `POST /admin/adapters/promote` | `{source, name}` | `{id: "shared/<name>", source, unchanged}` (publishes a trained adapter as shared; `unchanged` as above) |
 | `GET /admin/state` | | everything in `/v1/status` plus users, jobs by status, Claude usage, recent errors, `loop` (how late the event loop wakes up: p50, p95, max) and `db` (SQLite statements: count, mean and max ms) |
 | `POST /admin/room/design-space` | `{designs: [...], references: [...]}` (`make_baselines --post-room` sends it) | `{ok, designs, references}`; the room view shows it |
 | `GET /admin` | `?token=`, the login cookie or the bearer header | HTML dashboard, refreshes every 5 s |

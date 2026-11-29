@@ -15,7 +15,8 @@ from workshop_hub.settings import HubSettings
 NOTEBOOK_MODELS = ["shared/live", "shared/e10-r-s2", "shared/e10-rh-s2"]
 
 
-def fake_api(train_status="succeeded", healthy=True, models=tuple(NOTEBOOK_MODELS), uploads=None):
+def fake_api(train_status="succeeded", healthy=True, models=tuple(NOTEBOOK_MODELS), uploads=None, status=None):
+    """``status``: a function returning the body of each GET /v1/status in turn (one healthy worker otherwise)."""
     jobs = {}
     uploads = {} if uploads is None else uploads
 
@@ -27,8 +28,9 @@ def fake_api(train_status="succeeded", healthy=True, models=tuple(NOTEBOOK_MODEL
             assert request.headers["authorization"] == "Bearer admin"
             body = request.read()
             name = body.split(b'name="name"\r\n\r\n', 1)[1].split(b"\r\n", 1)[0].decode()
+            unchanged = name in uploads  # the same checked archive again
             uploads[name] = body  # a second upload of the same name replaces the first, as the API does
-            return httpx.Response(200, json={"id": f"shared/{name}"})
+            return httpx.Response(200, json={"id": f"shared/{name}", "unchanged": unchanged})
         if path == "/v1/models":
             ids = ["base", "claude", *models, *[f"shared/{n}" for n in uploads]]
             return httpx.Response(200, json={"data": [{"id": m} for m in dict.fromkeys(ids)]})
@@ -36,12 +38,16 @@ def fake_api(train_status="succeeded", healthy=True, models=tuple(NOTEBOOK_MODEL
             assert request.headers["authorization"] == "Bearer admin"
             return httpx.Response(200, json={"user": "x", "table": 0, "token": "usertok"})
         assert request.headers.get("authorization") in ("Bearer usertok", None) or path == "/leaderboard"
+        if path == "/v1/status" and status is not None:
+            body = status()
+            return body if isinstance(body, httpx.Response) else httpx.Response(200, json=body)
         if path == "/v1/status":
             return httpx.Response(
                 200,
                 json={
                     "workers": [{"id": "w1", "gpu": "L40S", "healthy": healthy, "state": "idle",
-                                 "loaded_adapters": [], "inflight": 0}],
+                                 "loaded_adapters": ["shared/live"], "inflight": 0}],
+                    "preload_adapters": ["shared/live"],
                     "queue_length": 0, "running_jobs": 0, "base_model": "Qwen", "claude": {"available": True},
                 },
             )
@@ -207,12 +213,15 @@ def test_prepare_publishes_the_adapters_from_checked_archives_trains_live_and_ch
     assert [c[c.index("-m") + 1] for c, _ in calls] == ["bankdesk.make_shared_adapters"] and calls[0][0][-1] == "--live"
     assert calls[0][1]["BANKDESK_DATA"] == str(content / "data") and calls[0][1]["WORKSHOP_EVENT_ID"] == "ev1"
     out = capsys.readouterr().out
-    assert "Step 1 of 3: publish the organisers' adapters" in out and "Step 3 of 3" in out
-    assert "PASS shared/e10-r-s2: answers" in out and "Done." in out
-    # Run again: each shared adapter is replaced by its archive (the API replaces one of the same name).
+    assert "Step 1 of 4: publish the organisers' adapters" in out and "Step 3 of 4" in out
+    assert "PASS shared/e10-r-s2: answers" in out and "Step 4 of 4: wait until every healthy GPU" in out
+    assert "PASS preloads: all 1 healthy workers hold shared/live" in out and "Done." in out
+    assert "keep their copy" not in out
+    # Run again: each shared adapter is republished from the same archive, which the GPUs already hold.
     before = dict(uploads)
     assert ops.cmd_prepare(settings, str(folder), run=run, transport=transport) == 0
     assert set(uploads) == set(before)
+    assert "checked; the archive already published, so the GPUs keep their copy" in capsys.readouterr().out
 
 
 def test_prepare_refuses_an_archive_whose_sha256_does_not_match_and_publishes_nothing(tmp_path, capsys, monkeypatch):
@@ -251,12 +260,77 @@ def test_prepare_copies_the_archives_from_the_bucket(tmp_path, monkeypatch):
     assert copied == ["s3://ev-bucket/adapters/e10-r-s2.tar.gz", "s3://ev-bucket/adapters/e10-rh-s2.tar.gz"]
 
 
-def test_prepare_command_line_takes_the_adapters_source(monkeypatch):
+def test_prepare_command_line_takes_the_adapters_source_and_the_preload_timeout(monkeypatch):
     seen = {}
-    monkeypatch.setattr(ops, "cmd_prepare", lambda settings, adapters: seen.update(adapters=adapters))
+    monkeypatch.setattr(ops, "cmd_prepare", lambda settings, adapters, **kw: seen.update(adapters=adapters, **kw) or 0)
     monkeypatch.setenv("ADMIN_TOKEN", "admin")
     ops.main(["prepare", "--adapters", "s3://b/adapters/"])
-    assert seen == {"adapters": "s3://b/adapters/"}
+    assert seen == {"adapters": "s3://b/adapters/", "preload_timeout_s": 600}  # ten minutes unless said
+    ops.main(["prepare", "--preload-timeout", "900"])
+    assert seen == {"adapters": "", "preload_timeout_s": 900}
+
+
+PRELOADS = ["shared/live", "shared/e10-r-s2", "shared/e10-rh-s2"]
+
+
+def _pool(*workers, preload=tuple(PRELOADS)):
+    """A /v1/status body: each worker is (id, healthy, the adapters it reports loaded)."""
+    return {"workers": [{"id": wid, "healthy": ok, "loaded_adapters": list(held)} for wid, ok, held in workers],
+            "preload_adapters": list(preload)}
+
+
+def _statuses(*bodies):
+    """GET /v1/status answers each body in turn, then the last one again; counts the polls."""
+    polls = []
+
+    def status():
+        polls.append(1)
+        return bodies[min(len(polls), len(bodies)) - 1]
+
+    return status, polls
+
+
+def test_prepare_waits_until_every_healthy_worker_holds_the_preloaded_adapters(capsys):
+    status, polls = _statuses(
+        _pool(("w1", True, PRELOADS), ("w2", True, []), ("w3", False, [])),
+        httpx.Response(503),  # a hiccup on the way is waited out
+        _pool(("w1", True, PRELOADS), ("w2", True, ["shared/live"]), ("w3", False, [])),
+        _pool(("w1", True, PRELOADS), ("w2", True, PRELOADS), ("w3", False, [])),  # w3 is not healthy: not waited for
+    )
+    transport, _ = fake_api(status=status)
+    api = ops.Api("http://api", "admin", transport)
+    assert ops.wait_for_preloads(api, "usertok", timeout_s=60, poll_s=0) == 0
+    out = capsys.readouterr().out
+    assert len(polls) == 4
+    assert "1 of 2 healthy workers still miss a preloaded adapter: w2 (shared/live, shared/e10-r-s2, shared/e10-rh-s2)" \
+        in out
+    assert "PASS preloads: all 2 healthy workers hold shared/live, shared/e10-r-s2, shared/e10-rh-s2" in out
+
+
+def test_prepare_fails_after_the_preload_timeout_and_names_each_worker_still_missing_one(tmp_path, capsys,
+                                                                                        monkeypatch):
+    folder, entries = _archives(tmp_path)
+    monkeypatch.setattr(ops, "event_adapters", lambda *a, **k: entries)
+    status, _ = _statuses(_pool(("w1", True, PRELOADS), ("w2", True, ["shared/live"]), ("w4", True, [])))
+    transport, _ = fake_api(status=status)
+    settings = HubSettings(admin_token="admin", api_url="http://api")
+    rc = ops.cmd_prepare(settings, str(folder), run=lambda cmd, env: 0, transport=transport, preload_timeout_s=0,
+                         poll_s=0)
+    out = capsys.readouterr().out
+    assert rc == 1 and "Done." not in out
+    assert "FAIL preloads: after 0 s, 2 of 3 healthy workers still miss a preloaded adapter." in out
+    assert "  w2 lacks shared/e10-r-s2, shared/e10-rh-s2\n  w4 lacks shared/live, shared/e10-r-s2" in out
+    # No healthy worker at all is not ready either; an API without the list is a clear FAIL.
+    api = ops.Api("http://api", "admin", fake_api(status=lambda: _pool(("w1", False, PRELOADS)))[0])
+    assert ops.wait_for_preloads(api, "usertok", timeout_s=0, poll_s=0) == 1
+    assert "FAIL preloads: after 0 s, no healthy worker yet." in capsys.readouterr().out
+    api = ops.Api("http://api", "admin", fake_api(status=lambda: {"workers": []})[0])
+    assert ops.wait_for_preloads(api, "usertok", timeout_s=60, poll_s=0) == 1
+    assert "does not report preload_adapters" in capsys.readouterr().out
+    # Nothing to preload (PRELOAD_ADAPTERS empty): ready once a worker is healthy.
+    api = ops.Api("http://api", "admin", fake_api(status=lambda: _pool(("w1", True, []), preload=()))[0])
+    assert ops.wait_for_preloads(api, "usertok", timeout_s=0, poll_s=0) == 0
+    assert "PASS preloads: nothing to preload" in capsys.readouterr().out
 
 
 def _content_version(root, name="20261205T180000Z"):

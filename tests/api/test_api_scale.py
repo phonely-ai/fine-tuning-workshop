@@ -215,12 +215,15 @@ def test_preloaded_adapters_go_to_every_healthy_worker_and_stay(api: ApiHarness)
 
     api.svc.settings.preload_adapters = ("shared/live",)
     api.svc.workers.pinned = {"shared/live"}
+    maria = api.user("07-maria")
     for w in ("w1", "w2"):
         api.register(w)
         assert api.heartbeat(w) == []  # nothing published yet
+    assert api.c.get("/v1/status", headers=maria).json()["preload_adapters"] == []
     assert api.c.post("/admin/adapters", headers=ADMIN, data={"name": "live"},
                       files={"adapter": ("a.tar.gz", adapter_tar(), "application/gzip")}).status_code == 200
-    api.svc._preload = (-1e9, [])  # look again now (every 5 s otherwise)
+    # Publishing looks again at once (otherwise every 5 s), and /v1/status says what every worker should hold.
+    assert api.c.get("/v1/status", headers=maria).json()["preload_adapters"] == ["shared/live"]
     assert api.heartbeat("w1") == [{"op": "load_adapter", "adapter": "shared/live"}]
     assert api.heartbeat("w2", loaded_adapters=["shared/live"]) == []  # already there
     api.register("w3")
