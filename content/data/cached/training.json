@@ -1,10 +1,10 @@
 {
  "what": "The training runs attendees make: run 1 (started in notebook 00: half the room trains copy, half relabel, by parity) and run 2 (notebook 02: the table's choice of patch for R, narrow or mixed).",
  "date": "2026-11-29",
- "status": "run 1 from the sizing run E11 and the event-GPU timing E14; run 2 from the patch run E13 (eval/workshop_v2/e13_patch.py)",
+ "status": "run 1 from the sizing run E11 and the event-GPU timings E14 and E15; run 2 from the patch run E13 and E15",
  "capacity": "everyone",
  "capacity rule": "everyone: each person trains their own run (when there are at least about 0.8 GPUs per person). one per table: everyone at a table submits the same examples and settings (the table's seed and arm), so the service trains them once per table and every tablemate gets the adapter (when GPUs are fewer). The environment variable WORKSHOP_CAPACITY overrides it for one session.",
- "minutes": "Measured on the event GPU (E14): 500 turns took 426 s (7.1 minutes) through the workshop queue. The patches are about 2.5 (150 turns) and 4.3 minutes (300 turns), scaled from that timing. One training run per GPU at a time (two at once ran out of memory).",
+ "minutes": "Measured on the event GPU: run 1 (copy, 500 turns) took 433 s in the one-attendee rehearsal E15 and 426 s through the workshop queue in E14, so 7 minutes; run 2's mixed patch (300 turns, continued from R) took 344 s in E15, so 6 minutes. The narrow patch (150 turns) was not timed: 3 minutes is an estimate, half the mixed run's training plus the job's fixed overhead (about 3.1). One training run per GPU at a time (two at once ran out of memory).",
  "settings": {
   "epochs": 1,
   "learning_rate": 0.0002,
@@ -20,7 +20,7 @@
      "data": "copy",
      "examples": 500,
      "start": "base",
-     "minutes": 7.1,
+     "minutes": 7,
      "what": "the bank's logged calls, every reply as the old agent said it (mistakes included)"
     },
     {
@@ -28,7 +28,7 @@
      "data": "relabel",
      "examples": 500,
      "start": "base",
-     "minutes": 7.1,
+     "minutes": 7,
      "what": "the same logged calls, every reply relabelled by the rule book from what the agent heard"
     }
    ]
@@ -41,7 +41,7 @@
      "data": "narrow",
      "examples": 150,
      "start": "baseline",
-     "minutes": 2.5,
+     "minutes": 3,
      "what": "150 relabelled turns of habit callers"
     },
     {
@@ -49,7 +49,7 @@
      "data": "mixed",
      "examples": 300,
      "start": "baseline",
-     "minutes": 4.3,
+     "minutes": 6,
      "what": "the same 150 habit-caller turns and 150 ordinary relabelled turns R never trained on"
     }
    ]

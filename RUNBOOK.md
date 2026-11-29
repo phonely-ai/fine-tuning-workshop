@@ -198,9 +198,9 @@ The speaker sets the times; the notebooks are paced for about 4, 12, 18 and 8 mi
 `?by=rules` or `?by=size` to group attendees' design results by one choice (default: by design). A table's
 score is its best member's result.
 
-**GPUs for the attendees' runs.** Run 1 starts at the top of notebook 01 (one adapter of 500 examples, about 7
-minutes on the event GPU, an estimate from the 300-example timing) and run 2 in the middle of notebook 02, as set in
-`training.json`. One training run fits on a GPU at a time. With `capacity: everyone` each person draws their own
+**GPUs for the attendees' runs.** Run 1 starts in notebook 00 (one adapter of 500 examples: 7 minutes on the event
+GPU, measured) and run 2 at the top of notebook 02 (the table's patch for R: mixed 6 minutes, measured; narrow about
+3, an estimate), as set in `training.json`. One training run fits on a GPU at a time. With `capacity: everyone` each person draws their own
 examples and seed, so no two runs are the same; with `one per table` a table's runs are identical and the training
 cache trains each once. The service
 takes one run per person at a time; the notebooks wait for a person's other run, pick up a run already queued or
