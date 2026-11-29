@@ -4,7 +4,7 @@
  "status": "run 1 from the sizing run E11 and the event-GPU timings E14 and E15; run 2 from the patch run E13 and E15",
  "capacity": "everyone",
  "capacity rule": "everyone: each person trains their own run (when there are at least about 0.8 GPUs per person). one per table: everyone at a table submits the same examples and settings (the table's seed and arm), so the service trains them once per table and every tablemate gets the adapter (when GPUs are fewer). The environment variable WORKSHOP_CAPACITY overrides it for one session.",
- "minutes": "Measured on the event GPU: run 1 (copy, 500 turns) took 433 s in the one-attendee rehearsal E15 and 426 s through the workshop queue in E14, so 7 minutes; run 2's mixed patch (300 turns, continued from R) took 344 s in E15, so 6 minutes. The narrow patch (150 turns) was not timed: 2.5 minutes is an estimate, about half of the measured mixed time. One training run per GPU at a time (two at once ran out of memory).",
+ "minutes": "Measured on the event GPU: run 1 (copy, 500 turns) took 433 s in the one-attendee rehearsal E15 and 426 s through the workshop queue in E14, so 7 minutes; run 2's mixed patch (300 turns, continued from R) took 344 s in E15, so 6 minutes. The narrow patch (150 turns) was not timed: 3 minutes is an estimate, half the mixed run's training plus the job's fixed overhead (about 3.1). One training run per GPU at a time (two at once ran out of memory).",
  "settings": {
   "epochs": 1,
   "learning_rate": 0.0002,
@@ -41,7 +41,7 @@
      "data": "narrow",
      "examples": 150,
      "start": "baseline",
-     "minutes": 2.5,
+     "minutes": 3,
      "what": "150 relabelled turns of habit callers"
     },
     {
