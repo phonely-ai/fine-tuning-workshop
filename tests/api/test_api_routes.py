@@ -166,6 +166,9 @@ def test_vllm_client_errors_pass_through_as_400(api: ApiHarness, vllm: FakeVLLM)
     vllm.status = 400
     resp = chat(api, h, "base")
     assert resp.status_code == 400 and "context too long" in resp.json()["error"]["message"]
+    vllm.status = 429  # an overloaded GPU: the SDK must wait and try again, not give up
+    resp = chat(api, h, "base")
+    assert resp.status_code == 429 and resp.headers["retry-after"] and resp.json()["error"]["code"] == "gpus_busy"
 
 
 def test_connection_error_retries_on_another_worker(api: ApiHarness, vllm: FakeVLLM) -> None:

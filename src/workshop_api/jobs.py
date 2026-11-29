@@ -98,6 +98,7 @@ class JobService:
         self.workers = workers
         self.started = time.monotonic()
         self._starts: tuple[float, list[float] | None] = (0.0, None)  # (computed at, estimated_starts)
+        self._schedule: tuple[list[float], float] = ([], 0.0)  # (slots' free times as a heap, typical run)
 
     # ----- reading -------------------------------------------------------------------------
 
@@ -116,9 +117,10 @@ class JobService:
         return int(ahead or 0) + 1
 
     def prior_runs(self, owner: str) -> int:
-        """How many of this person's runs have trained on a GPU (cached and shared runs did not)."""
+        """How many of this person's runs a GPU has taken (a run put back in the queue counts; cached and shared
+        runs, which never reach a GPU, do not)."""
         return int(self.db.scalar(
-            "SELECT COUNT(*) FROM jobs WHERE owner = ? AND started_at IS NOT NULL AND cached = 0 AND follows IS NULL",
+            "SELECT COUNT(*) FROM jobs WHERE owner = ? AND attempt > 0 AND cached = 0 AND follows IS NULL",
             (owner,)) or 0)
 
     def position_if_queued_now(self, owner: str) -> int:
@@ -148,31 +150,42 @@ class JobService:
         computed_at, cached = self._starts
         if time.monotonic() - computed_at < ETA_CACHE_S:
             return cached
-        slots = sum(max(1, w.max_jobs) for w in self.workers.healthy())
+        healthy = self.workers.healthy()
+        slots = sum(max(1, w.max_jobs) for w in healthy)
         starts: list[float] | None = None
         if slots:
             typical = self.typical_run_s()
-            free_at = sorted(self._remaining_s(r, typical)
-                             for r in self.db.all("SELECT started_at, progress FROM jobs WHERE status = 'running'"))
-            free_at = (free_at + [0.0] * slots)[:slots]  # more runs than slots: a worker just left
+            ids = {w.id for w in healthy}  # a run on a worker that stopped answering frees no slot here
+            free_at = sorted(self._remaining_s(r, typical) for r in self.db.all(
+                "SELECT started_at, progress, worker FROM jobs WHERE status = 'running'") if r["worker"] in ids)
+            free_at = (free_at + [0.0] * slots)[:slots]
             heapq.heapify(free_at)
-            queued = int(self.db.scalar("SELECT COUNT(*) FROM jobs WHERE status = 'queued'") or 0)
+            self._schedule = (free_at, typical)
             starts = []
-            for _ in range(queued + 1):
-                start = heapq.heappop(free_at)
-                starts.append(start)
-                heapq.heappush(free_at, start + typical)
+            queued = int(self.db.scalar("SELECT COUNT(*) FROM jobs WHERE status = 'queued'") or 0)
+            self._extend(starts, queued + 1)
         self._starts = (time.monotonic(), starts)
         return starts
 
+    def _extend(self, starts: list[float], length: int) -> None:
+        """Continue the schedule: each next run takes the earliest free slot and holds it for a typical run."""
+        free_at, typical = self._schedule
+        while len(starts) < length:
+            start = heapq.heappop(free_at)
+            starts.append(start)
+            heapq.heappush(free_at, start + typical)
+
     def eta_s(self, position: int | None) -> int | None:
-        """About how many seconds until the run at this queue position starts (None: unknown)."""
+        """About how many seconds until the run at this queue position starts (None: unknown). A position past
+        the schedule computed a moment ago (many runs queued within the second) extends it."""
         if position is None:
             return None
         starts = self.estimated_starts()
         if not starts:
             return None
-        return round(starts[min(position, len(starts)) - 1])
+        if position > len(starts):
+            self._extend(starts, position)
+        return round(starts[position - 1])
 
     @staticmethod
     def _remaining_s(row: dict[str, Any], typical: float) -> float:
@@ -604,7 +617,7 @@ class JobService:
 
     def _front_seq(self) -> float:
         """A queue_seq before every queued run's (with prior_runs FRONT, the very front of the queue)."""
-        return float(self.db.scalar("SELECT COALESCE(MIN(queue_seq), 1) FROM jobs WHERE status='queued'") or 1) - 1
+        return float(self.db.scalar("SELECT COALESCE(MIN(queue_seq), 1) FROM jobs WHERE status='queued'")) - 1
 
     def sweep(self) -> None:
         """Requeue jobs whose worker vanished and fail jobs that ran past the time limit."""

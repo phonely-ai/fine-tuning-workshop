@@ -215,6 +215,8 @@ class Router:
                 # The worker no longer has it (restarted, evicted): forget it so the next call reloads.
                 worker.loaded_adapters.discard(model)
                 raise _Retryable("adapter not loaded", worker_at_fault=False)
+            if status == 429:  # the GPU is overloaded: the SDK waits and tries again
+                raise APIError(429, "gpus_busy", "The GPU is overloaded right now; retrying shortly.", retry_after=2)
             raise APIError(400, "model_error", f"The model rejected the request: {message}")
         data["model"] = model
         usage = data.get("usage") or {}
@@ -247,12 +249,19 @@ class Router:
                     raise APIError(503, "no_gpu", NO_GPU, retry_after=10)
                 candidates = healthy if model == "base" else [w for w in healthy if model in w.loaded_adapters]
                 open_ = [w for w in candidates if w.inflight < cap]
-                if open_:
+                # A request arriving while others wait for this model queues behind them (no overtaking).
+                if open_ and (arrival is not None or not self._has_waiters(model)):
                     chosen = min(open_, key=lambda w: (w.inflight, w.id))
                     if model.startswith(SHARED_PREFIX) and chosen.inflight >= SPREAD_AT:
                         self._spread(model, healthy, chosen.inflight)
                     return chosen
                 now = time.monotonic()
+                if open_:  # free room, but earlier requests for this model are about to take it
+                    arrival = self._arrival()
+                    await self._wait(self._waiting, model, arrival, capacity_deadline - now)
+                    continue
+                if model.startswith(SHARED_PREFIX):  # every holder is full: load it on more GPUs, several at once
+                    self._spread(model, healthy, cap)
                 if model != "base":
                     lacking = [w for w in healthy if model not in w.loaded_adapters]
                     spare = [w for w in lacking if w.inflight < cap]
@@ -284,7 +293,7 @@ class Router:
         """A shared adapter (everyone evaluates it) whose least busy holder has SPREAD_AT requests or more
         is loaded on the least busy worker without it, when that worker is clearly less busy: a few loads
         at a time, at most every SPREAD_EVERY_S. The request itself does not wait for the load. Without
-        this a shared adapter moved to another GPU only when its holders were full (96 requests each), so
+        this a shared adapter moved to another GPU only when its holders were full (the per-worker cap), so
         with a GPU per person the whole room's calls to it piled onto a dozen GPUs while the rest idled.
         A person's own adapter stays on the GPU that trained it."""
         now = time.monotonic()
@@ -352,14 +361,17 @@ class Router:
         if heap is not None and not heap:
             del queues[key]
 
+    def _has_waiters(self, model: str) -> bool:
+        """True while earlier requests for this model are waiting (then a new one queues behind them)."""
+        return any(not entry[2].done() for entry in self._waiting.get(model, ()))
+
     def wake_all(self) -> None:
-        """The pool changed: every waiting request looks again (each keeps its place in the order)."""
-        for queues in (self._waiting, self._user_waiting):
-            for heap in queues.values():
-                for _, _, future in heap:
-                    if not future.done():
-                        future.set_result(None)
-            queues.clear()
+        """The pool changed: every request waiting for a worker looks again, oldest first (each keeps its place).
+        People over their own in-flight cap are not woken: only their own finished requests make room."""
+        entries = sorted(e for heap in self._waiting.values() for e in heap if not e[2].done())
+        self._waiting.clear()
+        for _, _, future in entries:
+            future.set_result(None)
 
 
 class _Retryable(Exception):

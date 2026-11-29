@@ -78,6 +78,56 @@ async def test_a_finished_request_wakes_one_waiter_and_the_oldest(tmp_path: Path
     assert not router._waiting
 
 
+async def test_a_new_request_does_not_overtake_one_already_waiting(tmp_path: Path) -> None:
+    """A slot frees and its oldest waiter is woken; a request arriving before that waiter runs queues behind
+    it instead of taking the slot (otherwise, with a full room, old requests keep losing until they time out)."""
+    from workshop_api.timing import Timing
+
+    settings = make_settings(tmp_path, worker_inflight_cap=1, capacity_wait_s=20.0)
+    workers = WorkerRegistry(settings)
+    router = Router(settings, Database(settings.db_path), workers, RecentErrors())
+    w, _ = workers.register({"worker_id": "w1", "vllm_url": "http://w1"})
+    workers.heartbeat(w, {"vllm_healthy": True})
+    w.inflight = 1
+    order: list[str] = []
+
+    async def pick(label: str) -> None:
+        chosen = await router._pick("base", set(), Timing())
+        order.append(label)
+        chosen.inflight += 1  # holds the slot
+
+    old = asyncio.create_task(pick("old"))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    w.inflight = 0  # the running request finishes ...
+    router._wake_first(router._waiting, lambda m: True)  # ... and wakes the oldest waiter
+    new = asyncio.create_task(pick("new"))  # arrives before the woken one has run
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert order == ["old"]
+    w.inflight = 0
+    router._wake_first(router._waiting, lambda m: True)
+    await asyncio.wait_for(asyncio.gather(old, new), timeout=5)
+    assert order == ["old", "new"]
+
+
+async def test_a_pool_change_wakes_waiters_oldest_first(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    router = Router(settings, Database(settings.db_path), WorkerRegistry(settings), RecentErrors())
+    woken: list[int] = []
+
+    async def wait(arrival: int, key: str) -> None:
+        await router._wait(router._waiting, key, arrival, 10.0)
+        woken.append(arrival)
+
+    tasks = [asyncio.create_task(wait(a, k)) for a, k in ((3, "base"), (1, "07-a/x"), (2, "base"))]
+    for _ in range(5):
+        await asyncio.sleep(0)
+    router.wake_all()
+    await asyncio.wait_for(asyncio.gather(*tasks), timeout=5)
+    assert woken == [1, 2, 3]
+
+
 async def test_a_pool_change_wakes_every_waiter(tmp_path: Path) -> None:
     """A new worker (or one that loaded an adapter or became healthy) lets every waiting request look again."""
     settings = make_settings(tmp_path, worker_inflight_cap=1, capacity_wait_s=20.0)
@@ -146,7 +196,7 @@ async def test_a_busy_shared_adapter_spreads_but_a_persons_adapter_stays(tmp_pat
         w, _ = workers.register({"worker_id": f"w{i}", "vllm_url": f"http://w{i}"})
         workers.heartbeat(w, {"vllm_healthy": True, "loaded_adapters": ["shared/live", "07-ana/fix"] if i == 0 else []})
         pool.append(w)
-    pool[0].inflight = 12  # busy, still far from the cap of 96
+    pool[0].inflight = 12  # busy, still under the cap of 32
     chosen = await router._pick("shared/live", set(), Timing())
     assert chosen is pool[0]
     assert sum("shared/live" in w.pending_loads for w in pool[1:]) == 1
@@ -247,6 +297,81 @@ def test_queued_runs_say_about_how_long_until_they_start(api: ApiHarness) -> Non
     assert api.c.get(f"/v1/training/jobs/{jobs[2]['id']}", headers=people[2]).json()["eta_s"] is None
 
 
+def test_a_burst_of_runs_gets_estimates_for_its_own_places(api: ApiHarness) -> None:
+    """The schedule is cached for a second; a run queued at place 30 within that second still gets place
+    30's estimate, not the end of the queue as it was a moment ago."""
+    api.svc.settings.train_estimate_s = 100.0
+    for w in ("w1", "w2"):
+        api.register(w)
+        api.heartbeat(w)
+    api.svc.jobs.estimated_starts()  # cached with an empty queue
+    people = [api.user(f"{1 + i // 4:02d}-p{i}") for i in range(30)]
+    last = [api.train(h, "fix").json() for h in people][-1]
+    assert last["position"] == 30 and 1300 <= last["eta_s"] <= 1500  # 29 runs ahead on 2 GPUs of 100 s
+
+
+def test_running_jobs_on_silent_workers_do_not_hold_healthy_slots(api: ApiHarness) -> None:
+    api.svc.settings.train_estimate_s = 100.0
+    a, b = api.user("01-anna"), api.user("02-ben")
+    api.register("w1")
+    api.heartbeat("w1")
+    running = api.train(a, "x").json()
+    assert api.claim("w1")["id"] == running["id"]
+    api.heartbeat("w1", vllm_healthy=False)  # its GPU stops answering
+    api.register("w2")
+    api.heartbeat("w2")
+    api.svc.jobs._starts = (0.0, None)
+    queued = api.train(b, "y").json()
+    assert queued["eta_s"] == 0  # w2 is free
+
+
+def test_repeated_requeues_each_keep_their_own_front_place(api: ApiHarness) -> None:
+    svc = api.svc
+    people = [api.user(f"0{i}-p{i}") for i in (1, 2, 3)]
+    jobs = [api.train(h, "x").json() for h in people]
+    api.register("w1")
+    api.register("w2")
+    assert api.claim("w1")["id"] == jobs[0]["id"] and api.claim("w2")["id"] == jobs[1]["id"]
+    for job in jobs[:2]:  # both GPUs vanish, one after the other
+        svc.jobs.requeue_or_fail(svc.jobs.get_row(job["id"]), "worker gone")
+    positions = sorted(svc.jobs.public(svc.jobs.get_row(j["id"]))["position"] for j in jobs)
+    assert positions == [1, 2, 3]
+
+
+def test_a_run_put_back_and_cancelled_still_counts_as_a_turn(api: ApiHarness) -> None:
+    anna, ben = api.user("01-anna"), api.user("02-ben")
+    api.register("w1")
+    first = api.train(anna, "one").json()
+    api.claim("w1")
+    api.svc.jobs.requeue_or_fail(api.svc.jobs.get_row(first["id"]), "worker gone")
+    api.c.post(f"/v1/training/jobs/{first['id']}/cancel", headers=anna)
+    ben_job = api.train(ben, "one").json()
+    again = api.train(anna, "two").json()
+    assert again["position"] == 2 and api.claim("w1")["id"] == ben_job["id"]
+
+
+def test_upgrading_a_live_queue_keeps_its_order(tmp_path: Path) -> None:
+    """A database from before the fair queue: its queued runs get the place they would have had."""
+    import sqlite3
+
+    path = tmp_path / "old.db"
+    Database(path).close()
+    conn = sqlite3.connect(path)
+    conn.execute("DROP INDEX IF EXISTS jobs_queue")
+    conn.execute("ALTER TABLE jobs DROP COLUMN prior_runs")
+    rows = [("job-a", "01-a", "succeeded", None, 1, 0), ("job-b", "01-a", "queued", 5.0, 0, 0),
+            ("job-c", "02-c", "queued", 1.0, 1, 1), ("job-d", "03-d", "queued", 6.0, 0, 0)]
+    for jid, owner, status, seq, attempt, requeues in rows:
+        conn.execute("INSERT INTO jobs(id, name, owner, table_no, status, queue_seq, file_id, recipe, progress,"
+                     " created_at, log_tail, updated_at, attempt, requeues) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                     (jid, "x", owner, 1, status, seq, "f", "{}", "{}", "t", "[]", 0, attempt, requeues))
+    conn.commit()
+    conn.close()
+    db = Database(path)
+    prior = {r["id"]: r["prior_runs"] for r in db.all("SELECT id, prior_runs FROM jobs WHERE status = 'queued'")}
+    assert prior == {"job-b": 1, "job-c": -1, "job-d": 0}
+
+
 def test_wait_estimates_learn_the_typical_run_length(api: ApiHarness) -> None:
     api.svc.settings.train_estimate_s = 999.0
     db = api.svc.db
@@ -323,6 +448,36 @@ def test_database_checkpoints_only_when_asked(tmp_path: Path) -> None:
     db.checkpoint()
     assert (tmp_path / "w.db").stat().st_size > 2_000_000
     assert db.scalar("SELECT COUNT(*) FROM room_data") == 3000
+
+
+def test_summary_keeps_the_exact_slowest_request() -> None:
+    stats = RequestStats(window_s=1e9, keep=3)
+    for ms in range(1, 1001):
+        stats.add("chat", 200, float(ms))
+    assert stats.max_ms["chat"] == 1000.0
+
+
+def test_organiser_accounts_do_not_use_up_places(api: ApiHarness) -> None:
+    api.svc.settings.max_users = 2
+    for name in ("00-t01", "00-t02", "00-v01"):  # service accounts (pre-trained runs, design runs)
+        assert api.c.post("/admin/users", json={"username": name}, headers=ADMIN).status_code == 200
+    for name in ("01-ana", "01-bob"):
+        assert api.c.post("/admin/users", json={"username": name}, headers=ADMIN).status_code == 200
+    full = api.c.post("/admin/users", json={"username": "01-cy"}, headers=ADMIN)
+    assert full.status_code == 403 and full.json()["error"]["code"] == "event_full"
+
+
+def test_preload_needs_the_archive_on_disk(api: ApiHarness) -> None:
+    from api_test_helpers import adapter_tar
+
+    api.svc.settings.preload_adapters = ("shared/live",)
+    api.c.post("/admin/adapters", headers=ADMIN, data={"name": "live"},
+               files={"adapter": ("a.tar.gz", adapter_tar(), "application/gzip")})
+    api.svc._preload = (-1e9, [])
+    assert api.svc.preload_ready() == ["shared/live"]
+    Path(api.svc.db.scalar("SELECT path FROM adapters WHERE id = 'shared/live'")).unlink()
+    api.svc._preload = (-1e9, [])
+    assert api.svc.preload_ready() == []
 
 
 def test_admin_state_shows_event_loop_lag_and_database_times(api: ApiHarness) -> None:

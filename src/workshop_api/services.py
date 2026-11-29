@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -74,8 +75,8 @@ class Services:
         heartbeat asks for these to be loaded."""
         checked_at, ready = self._preload
         if time.monotonic() - checked_at >= 5.0:
-            ready = [a for a in self.settings.preload_adapters
-                     if self.db.one("SELECT 1 AS x FROM adapters WHERE id = ? AND path != ''", (a,))]
+            rows = [self.db.one("SELECT path FROM adapters WHERE id = ?", (a,)) for a in self.settings.preload_adapters]
+            ready = [a for a, r in zip(self.settings.preload_adapters, rows) if r and r["path"] and os.path.isfile(r["path"])]
             self._preload = (time.monotonic(), ready)
         return ready
 

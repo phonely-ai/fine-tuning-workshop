@@ -128,14 +128,16 @@ class Settings:
 
     # Chat routing.
     user_inflight_cap: int = 16
-    worker_inflight_cap: int = 96
+    # Requests one worker's vLLM holds at once; the rest wait here, in arrival order. One event GPU peaks at
+    # about 25 model turns a second with 16 or 32 in flight and slows to about 21 at 64 (E14, 2026-11-29).
+    worker_inflight_cap: int = 32
     capacity_wait_s: float = 30.0
     adapter_load_wait_s: float = 90.0
     vllm_timeout_s: float = 300.0
     max_loaded_adapters: int = 48  # above this, least-recently-used adapters are unloaded
     # Shared adapters every attendee evaluates: kept loaded on every healthy worker (asked at its heartbeats
     # once the adapter exists), so the room's first calls to them do not all land on one GPU.
-    preload_adapters: tuple[str, ...] = ("shared/live",)
+    preload_adapters: tuple[str, ...] = ("shared/live", "shared/e10-r-s2", "shared/e10-rh-s2")  # only published ones
 
     # Chat to base and adapters: output length (tokens) by default and at most.
     chat_default_max_tokens: int = 512
@@ -201,6 +203,7 @@ class Settings:
             reaper_interval_s=_env_float("REAPER_INTERVAL_S", d.reaper_interval_s),
             adapter_load_wait_s=_env_float("ADAPTER_LOAD_WAIT_S", d.adapter_load_wait_s),
             capacity_wait_s=_env_float("CAPACITY_WAIT_S", d.capacity_wait_s),
+            worker_inflight_cap=_env_int("WORKER_INFLIGHT_CAP", d.worker_inflight_cap),
             leaderboard_metric=os.environ.get("LEADERBOARD_METRIC", d.leaderboard_metric),
             preload_adapters=_env_list("PRELOAD_ADAPTERS", d.preload_adapters),
             max_users=_env_int("MAX_USERS", d.max_users),

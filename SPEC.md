@@ -159,10 +159,16 @@ the same start, data and settings hit the cache and different starts never colli
   An adapter from the training cache is served under the name of the adapter whose archive it shares,
   so one loaded LoRA serves everyone who trained the same set. The API picks the worker that has the
   adapter loaded with the fewest requests in flight; if none has it, it tells the least-loaded healthy
-  worker to load it and waits up to 90 s. Caps: 16 in flight per user, 96 per worker. With no healthy
+  worker to load it and waits up to 90 s. Caps: 16 in flight per user, 32 per worker
+  (`WORKER_INFLIGHT_CAP`: one event GPU serves the most turns per second at 16 to 32 at once). With no healthy
   worker: 503 "no GPU is available right now". A request that has to wait keeps its place: each
   finished request wakes the longest-waiting request its worker can serve (one, not all), and a
   change to the pool (a worker joins, leaves, loads an adapter or becomes healthy) wakes every waiter.
+- Shared adapters (`shared/*`, which everyone evaluates) spread: when the least busy worker holding one
+  has 8 or more requests in flight and another worker has at least 4 fewer, that worker is asked to load
+  it too (at most 16 such loads of one adapter at a time; the request itself does not wait). The ones in
+  `PRELOAD_ADAPTERS` are loaded on every healthy worker as soon as they are published. A person's own
+  adapter stays on the worker that trained it until that worker is full.
 
 ### Workers (Bearer WORKER_TOKEN)
 
@@ -222,7 +228,9 @@ The fixes and design tables show requests carried out next to dollars.
 `API_HOST` (0.0.0.0), `API_PORT` (8090), `DATA_DIR` (`/var/lib/workshop`), `BASE_MODEL`,
 `WORKER_TOKEN`, `ADMIN_TOKEN`, `BEDROCK_MODEL_ID`, `AWS_REGION`, `CLAUDE_BACKEND`, `CLAUDE_THINKING`,
 `CLAUDE_MAX_CONCURRENCY`, `JOB_TIMEOUT_S`, `TRAIN_ESTIMATE_S` (180: the run length wait estimates assume
-until three runs have finished), `CACHE_TRAINING` (1), `VLLM_STOP_TOKEN_IDS` (default from
+until three runs have finished), `PRELOAD_ADAPTERS` (`shared/live,shared/e10-r-s2,shared/e10-rh-s2`, published ones only; comma-separated shared adapters kept
+loaded on every healthy worker, asked at its heartbeats once published, never unloaded to make room; `none`
+turns it off), `CACHE_TRAINING` (1), `VLLM_STOP_TOKEN_IDS` (default from
 `BASE_MODEL`'s tokenizer), `VLLM_MODEL_MS_BASE` and `VLLM_MODEL_MS_ADAPTER` (`a,b,c`: model time in ms =
 a + b × prompt tokens + c × completion tokens; defaults per model in `config.py`), `EVENT_CALLS`
 (calls per test set the notebooks run: 12 by default, 50 as the hub install writes it),

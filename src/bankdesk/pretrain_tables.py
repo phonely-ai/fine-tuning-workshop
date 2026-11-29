@@ -147,17 +147,22 @@ def pretrain(api_url: str, admin_token: str, tables: list[int], run_name: str, *
     if not verify:
         return 0
     misses = 0
-    for a in accounts:  # what a table member's notebook will see: the same run, back at once from the cache
+    stamp = time.strftime("%H%M%S")
+    for a in accounts:  # what a table member's notebook will see: the same runs, back at once from the cache
         token = _mint(client, admin_token, f"00-v{a.table:02d}")
-        name, rows, recipe = a.runs[0]
-        started = time.perf_counter()
-        job = _submit(api_url, token, name, rows, recipe)
-        took = time.perf_counter() - started
-        if job["status"] == "succeeded" and job.get("cached"):
-            say(f"PASS table {a.table:02d}: {name} comes back from the cache in {took:.2f} s")
-        else:
-            misses += 1
-            say(f"FAIL table {a.table:02d}: {name} is not a cache hit (status {job['status']}); it would train again")
+        for i, (name, rows, recipe) in enumerate(a.runs):
+            started = time.perf_counter()
+            # The cache does not look at the name: a fresh one per check, so the check can run again later.
+            job = _submit(api_url, token, f"check-{stamp}-{i}", rows, recipe)
+            took = time.perf_counter() - started
+            if job["status"] == "succeeded" and job.get("cached"):
+                say(f"PASS table {a.table:02d}: {name} comes back from the cache in {took:.2f} s")
+            else:
+                misses += 1
+                say(f"FAIL table {a.table:02d}: {name} is not a cache hit (status {job['status']}); "
+                    "a member's notebook would train it again")
+                if job["status"] in ACTIVE:  # do not leave a duplicate run in the queue
+                    client.post(f"/v1/training/jobs/{job['id']}/cancel", headers={"Authorization": f"Bearer {token}"})
     return 1 if misses else 0
 
 

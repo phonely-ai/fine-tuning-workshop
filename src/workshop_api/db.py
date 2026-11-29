@@ -176,11 +176,19 @@ class Database:
             "adapters": {"train_key": "TEXT", "serve_id": "TEXT", "parent": "TEXT", "archive_sha256": "TEXT"},
             "files": {"sha256": "TEXT"},
         }
+        new: set[tuple[str, str]] = set()
         for table, wanted in added.items():
             have = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})").fetchall()}
             for column, kind in wanted.items():
                 if column not in have:
                     self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+                    new.add((table, column))
+        if ("jobs", "prior_runs") in new:  # a running event upgraded: give its queue the order it would have had
+            self.conn.execute("UPDATE jobs SET prior_runs = -1 WHERE status = 'queued' AND requeues > 0")
+            self.conn.execute(
+                """UPDATE jobs SET prior_runs = (SELECT COUNT(*) FROM jobs AS j WHERE j.owner = jobs.owner
+                       AND j.id != jobs.id AND j.attempt > 0 AND j.cached = 0 AND j.follows IS NULL)
+                   WHERE status = 'queued' AND requeues = 0""")
         self.conn.execute("CREATE INDEX IF NOT EXISTS jobs_queue ON jobs(status, prior_runs, queue_seq)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS jobs_train_key ON jobs(train_key, status)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS jobs_follows ON jobs(follows)")

@@ -42,6 +42,7 @@ import tempfile
 import threading
 import time
 from collections import Counter, defaultdict
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -415,6 +416,7 @@ def orchestrate(args: Any) -> None:
     out.mkdir(parents=True, exist_ok=True)
     logs = out / "logs"
     logs.mkdir(exist_ok=True)
+    own_data_dir = not args.data_dir  # only a folder this run made is deleted at the end
     data_dir = Path(args.data_dir or tempfile.mkdtemp(prefix="lt-data-"))
     py = sys.executable
     procs: list[Proc] = []
@@ -471,10 +473,11 @@ def orchestrate(args: Any) -> None:
             if healthy >= args.workers:
                 break
             time.sleep(1)
-        print(f"{healthy} workers healthy", flush=True)
+        print(f"{healthy} workers healthy" + ("" if healthy >= args.workers else f" (WARNING: {args.workers} wanted)"),
+              flush=True)
         preload_s = None
         if args.wait_preload:  # as before doors: the API asks every worker to load PRELOAD_ADAPTERS
-            wanted = {s for s in args.shared_evals.split(",") if s}
+            wanted = {"shared/live", *(s for s in args.shared_evals.split(",") if s)}
             t0 = time.time()
             while time.time() - t0 < 300:
                 ws = [w for w in admin.get("/admin/state").json()["workers"] if w["healthy"]]
@@ -502,14 +505,17 @@ def orchestrate(args: Any) -> None:
                          "jobs", "examples", "think_s", "think_ms", "start_spread_s"):
                 shard_args += [f"--{name.replace('_', '-')}={getattr(args, name)}"]
             shards.append(Proc(f"shard{s}", shard_args, logs, env_py))
+        shard_codes = []
         for sh in shards:
-            sh.p.wait()
+            shard_codes.append(sh.p.wait())
             sh.log.close()
         elapsed = time.time() - started
         sampler.stop_event.set()
         sampler.join(timeout=30)
         final_state = admin.get("/admin/state").json()
         final_state["_preload_s"] = preload_s
+        final_state["_shard_exit_codes"] = shard_codes
+        final_state["_healthy_at_start"] = healthy
         # Where the chat requests went: per model, how many stand-in GPUs answered it and the busiest one's share.
         per_gpu: dict[str, dict[str, int]] = {}
         for url in mock_urls:
@@ -523,7 +529,7 @@ def orchestrate(args: Any) -> None:
         for p in reversed(procs):
             p.stop()
     report(args, out, elapsed, sampler, final_state)
-    if not args.keep_data:
+    if own_data_dir and not args.keep_data:
         subprocess.run(["rm", "-rf", str(data_dir)], check=False)
 
 
@@ -598,9 +604,11 @@ def report(args: Any, out: Path, elapsed: float, sampler: Sampler, final_state: 
     span = (max(chat_done) - min(chat_done)) if chat_done else 0
     cpu = [c for _, c in sampler.cpu]
     eta_err = []
-    for j in jobs:  # how far the first wait estimate was from the wait that happened
-        if j.get("first_eta_s") is not None and j["seen_running"]:
-            eta_err.append((j["seen_running"] - j["submitted"]) - j["first_eta_s"])
+    for j in jobs:  # the first wait estimate minus the wait that happened (server times; positive: too long)
+        if j.get("first_eta_s") is not None and j.get("started_at") and j.get("created_at"):
+            waited = (datetime.strptime(j["started_at"], "%Y-%m-%dT%H:%M:%SZ")
+                      - datetime.strptime(j["created_at"], "%Y-%m-%dT%H:%M:%SZ")).total_seconds()
+            eta_err.append(j["first_eta_s"] - waited)
     result = {
         "config": {k: v for k, v in vars(args).items() if k not in ("people", "result")},
         "elapsed_s": round(elapsed, 1),
@@ -609,8 +617,8 @@ def report(args: Any, out: Path, elapsed: float, sampler: Sampler, final_state: 
         "jobs": {"n": len(jobs), "by_status": dict(Counter(j["status"] for j in jobs)),
                  "queue_wait_s": {"p50": pct(waits, 0.5), "p95": pct(waits, 0.95), "max": max(waits, default=None)},
                  "submit_to_done_s": {"p50": pct(total, 0.5), "p95": pct(total, 0.95), "max": max(total, default=None)},
-                 "first_eta_minus_actual_s": {"p50": pct(eta_err, 0.5), "p05": pct(eta_err, 0.05),
-                                              "p95": pct(eta_err, 0.95), "n": len(eta_err)},
+                 "first_estimate_minus_actual_wait_s": {"p05": pct(eta_err, 0.05), "p50": pct(eta_err, 0.5),
+                                                        "p95": pct(eta_err, 0.95), "n": len(eta_err)},
                  "errors": Counter(j.get("error") for j in jobs if j["status"] != "succeeded").most_common(5)},
         "evals": {kind: {"n": len(v), "wall_s_p50": pct([e["wall_s"] for e in v], 0.5),
                          "wall_s_p95": pct([e["wall_s"] for e in v], 0.95),
@@ -626,6 +634,8 @@ def report(args: Any, out: Path, elapsed: float, sampler: Sampler, final_state: 
         "preload_s": final_state.get("_preload_s"),
         "spread": final_state.get("_spread"),
         "sampler_errors": dict(sampler.errors),
+        "shard_exit_codes": final_state.get("_shard_exit_codes"),
+        "workers_healthy_at_start": final_state.get("_healthy_at_start"),
         "error_examples": examples[:20],
         "queue_over_time": sampler.queue,
     }
@@ -641,7 +651,7 @@ def report(args: Any, out: Path, elapsed: float, sampler: Sampler, final_state: 
               f"{r['errors']:7d}")
     j = result["jobs"]
     print(f"jobs: {j['n']} {j['by_status']}; queue wait s p50 {j['queue_wait_s']['p50']} p95 {j['queue_wait_s']['p95']} "
-          f"max {j['queue_wait_s']['max']}; first estimate minus actual s {j['first_eta_minus_actual_s']}")
+          f"max {j['queue_wait_s']['max']}; first estimate minus actual wait s {j['first_estimate_minus_actual_wait_s']}")
     print(f"evaluations: {json.dumps(result['evals'])}")
     print(f"chat: {result['chat']}; API process: {result['api_process']}")
     print(f"API db/loop: {json.dumps(result['api_db_and_loop'])}")

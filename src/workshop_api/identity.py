@@ -123,7 +123,8 @@ class UserStore:
         return user
 
     def count(self) -> int:
-        return int(self.db.scalar("SELECT COUNT(*) FROM users") or 0)
+        """People enrolled: table 00 (the organisers and their service accounts) does not count."""
+        return int(self.db.scalar("SELECT COUNT(*) FROM users WHERE table_no != 0") or 0)
 
     def list(self) -> list[dict[str, object]]:
         rows = self.db.all("SELECT username, table_no, created_at FROM users ORDER BY username")

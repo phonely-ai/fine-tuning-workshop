@@ -51,10 +51,13 @@ class RequestStats:
         self.ms: dict[str, list[float]] = {}
         self.count: dict[str, int] = {}
         self.errors: dict[str, int] = {}
+        self.max_ms: dict[str, float] = {}  # exact, whatever the sample keeps
 
     def add(self, kind: str, status: int, ms: float) -> None:
         n = self.count.get(kind, 0) + 1
         self.count[kind] = n
+        if ms > self.max_ms.get(kind, -1.0):
+            self.max_ms[kind] = ms
         if status >= 400:
             self.errors[kind] = self.errors.get(kind, 0) + 1
         samples = self.ms.setdefault(kind, [])
@@ -73,12 +76,13 @@ class RequestStats:
         for kind, n in sorted(self.count.items()):
             v = sorted(self.ms.get(kind) or [0.0])
             summary[kind] = {"n": n, "per_s": round(n / elapsed, 1), "p50_ms": round(v[len(v) // 2], 1),
-                             "p95_ms": round(v[min(len(v) - 1, int(0.95 * len(v)))], 1), "max_ms": round(v[-1], 1),
+                             "p95_ms": round(v[min(len(v) - 1, int(0.95 * len(v)))], 1),
+                             "max_ms": round(self.max_ms.get(kind, v[-1]), 1),
                              "errors": self.errors.get(kind, 0)}
         if summary:
             log.info(json.dumps({"event": "requests", "window_s": round(elapsed), **summary}))
         self.started = time.monotonic()
-        self.ms, self.count, self.errors = {}, {}, {}
+        self.ms, self.count, self.errors, self.max_ms = {}, {}, {}, {}
 
 
 class PrefixAndLogMiddleware:
@@ -231,26 +235,38 @@ CHECKPOINT_EVERY_S = 10.0  # the database's WAL is copied back in a thread this 
 
 
 async def _housekeeping(svc: Services, request_stats: RequestStats | None = None) -> None:
-    """Every few seconds: drop dead workers, requeue their jobs, fail jobs past the time limit; every
-    ten seconds, checkpoint the database in a thread; once a minute, log the routine requests' summary."""
-    last_checkpoint = time.monotonic()
+    """Every few seconds: drop dead workers, requeue their jobs, fail jobs past the time limit, and wake the
+    waiting requests if the set of healthy workers changed; once a minute, log the routine requests' summary."""
+    healthy_before: frozenset[str] = frozenset()
     while True:
         await asyncio.sleep(svc.settings.reaper_interval_s)
         try:
-            if time.monotonic() - last_checkpoint >= CHECKPOINT_EVERY_S:
-                last_checkpoint = time.monotonic()
-                await asyncio.to_thread(svc.db.checkpoint)
-            for worker in svc.workers.remove_dead():
+            removed = svc.workers.remove_dead()
+            for worker in removed:
                 log.warning(json.dumps({"event": "worker_removed", "worker": worker.id}))
                 svc.recent_errors.add("workers", f"worker {worker.id} stopped heartbeating and was removed")
                 svc.jobs.on_worker_removed(worker)
             svc.jobs.sweep()
-            await svc.workers.notify()
+            healthy = frozenset(w.id for w in svc.workers.healthy())
+            if removed or healthy != healthy_before:  # e.g. a worker went silent: its waiters look elsewhere
+                await svc.workers.notify()
+            healthy_before = healthy
             if request_stats is not None:
                 request_stats.flush_if_due()
         except Exception as exc:  # housekeeping must never die
             log.exception("housekeeping failed")
             svc.recent_errors.add("housekeeping", f"{type(exc).__name__}: {exc}")
+
+
+async def _checkpoints(svc: Services) -> None:
+    """Every CHECKPOINT_EVERY_S, copy the database's WAL back in a thread (one at a time), apart from
+    housekeeping, so that a slow disk never holds up finding dead workers or timed-out runs."""
+    while True:
+        await asyncio.sleep(CHECKPOINT_EVERY_S)
+        try:
+            await asyncio.to_thread(svc.db.checkpoint)
+        except Exception as exc:  # noqa: BLE001 - the next one tries again
+            svc.recent_errors.add("database", f"checkpoint failed: {type(exc).__name__}: {exc}")
 
 
 def create_app(settings: Settings) -> FastAPI:
@@ -262,7 +278,8 @@ def create_app(settings: Settings) -> FastAPI:
         svc = Services.build(settings)
         app.state.services = svc
         app.state.recent_errors = svc.recent_errors
-        tasks = [asyncio.create_task(_housekeeping(svc, request_stats)), asyncio.create_task(svc.loop_lag.run())]
+        tasks = [asyncio.create_task(_housekeeping(svc, request_stats)), asyncio.create_task(_checkpoints(svc)),
+                 asyncio.create_task(svc.loop_lag.run())]
         log.info(json.dumps({"event": "started", "data_dir": str(settings.data_dir),
                              "claude_backend": settings.claude_backend, "base_model": settings.base_model}))
         try:

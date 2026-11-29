@@ -149,6 +149,22 @@ while it waited fails with "the starting adapter ... changed after this run was 
 `prepare`'s last line says where its results come from: at the event it must say `real models`
 (Claude on Bedrock and the GPU workers). The room view then shows the design table.
 
+**Per-table runs.** When the notebooks train one run per table (fewer GPUs than tables), train every
+table's run before doors, after `prepare`: then each table gets its run at once from the training cache
+instead of queueing (38 tables of 7-minute runs on 12 GPUs take about 22 minutes, better spent before the
+session than in it):
+
+```bash
+./workshop shell
+sudo bash -c 'set -a; . /etc/workshop/hub.env; set +a; BANKDESK_DATA=/opt/workshop/content/current/data \
+  /opt/workshop/hub-venv/bin/python -m bankdesk.pretrain_tables --tables 1-40'
+```
+
+It builds each table's run exactly as a member's notebook does, trains the tables in parallel and ends
+with one `PASS table NN` line per table (that table's run comes back from the cache). Run it again after
+an interruption: it picks up what is trained or training. Do not republish `shared/live` afterwards (runs
+that continue it would train again).
+
 Print the hub URL and the login rule (table number and first name, e.g. `07-maria`) on a card
 for each table. Put the room view URL on the projector machine.
 
@@ -235,6 +251,7 @@ Edit `workshop.env` and run `./workshop deploy`:
 | `WORKER_SUBNET_IDS`, `AZS`, `CAPACITY_RESERVATION_ID` | Where new workers launch. |
 | `HUB_INSTANCE_TYPE`, `HUB_VOLUME_GB` | CloudFormation stops and starts the hub (type), or replaces it (volume), which loses everything on it, including `prepare`'s results. Do it only before `prepare`. For more than about 100 people, m7i.16xlarge gives more headroom. |
 | `EVENT_CALLS` | Calls per test set in every notebook (50 on the hub). Edit `/etc/workshop/hub.env` and run `sudo systemctl restart workshop-api`; notebooks read it when their first cell runs. |
+| `PRELOAD_ADAPTERS` | The shared adapters every attendee evaluates, kept loaded on every GPU (default `shared/live,shared/e10-r-s2,shared/e10-rh-s2`; names not published are ignored). Each worker loads them as soon as they are published by `prepare`. Each is about 120 MB: 150 workers fetch about 18 GB per adapter from the hub, in a few minutes. Other shared adapters spread to more GPUs by themselves when they get busy. To change the list, edit `/etc/workshop/hub.env` and restart the API, before `prepare`. |
 | `BEDROCK_MODEL_ID`, `BASE_MODEL`, `CLAUDE_THINKING` | Used by new workers and at the hub's first boot only. On a running hub, edit `/etc/workshop/hub.env` (`./workshop shell`) and run `sudo systemctl restart workshop-api jupyterhub`. |
 | `AWS_REGION`, `EVENT` | A separate deployment; the old one keeps running until you destroy it. |
 
