@@ -179,8 +179,8 @@ def _number_from_words(words: list[str]) -> int | None:
     return total + current if last else None
 
 
-def _amount_matches(text: str) -> list[tuple[int, int]]:
-    """Each dollar amount in a text with its position."""
+def amount_spans(text: str) -> list[tuple[int, int, int]]:
+    """Each dollar amount in a text: (start, end, value)."""
     out = []
     for m in _AMOUNT_PATTERN.finditer(text or ""):
         if m.group("words"):
@@ -190,8 +190,13 @@ def _amount_matches(text: str) -> list[tuple[int, int]]:
             scale = (m.group("symk") or m.group("numk") or "").lower()
             value = round(float(raw) * {"k": 1000, "thousand": 1000, "hundred": 100}.get(scale, 1))
         if value is not None:
-            out.append((m.start(), int(value)))
+            out.append((m.start(), m.end(), int(value)))
     return out
+
+
+def _amount_matches(text: str) -> list[tuple[int, int]]:
+    """Each dollar amount in a text with its position."""
+    return [(start, value) for start, _, value in amount_spans(text)]
 
 
 def amounts_in(text: str) -> list[int]:

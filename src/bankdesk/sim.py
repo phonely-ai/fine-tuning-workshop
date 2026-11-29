@@ -209,6 +209,10 @@ class Switches:
             answers ``NOT HEARD`` and asks the agent to ask the caller (see :mod:`bankdesk.bank`).
         tool_examples: ``False`` takes every example value ("e.g. 1985-03-03") out of the tool
             descriptions the model is given (:func:`bankdesk.policy.without_examples`).
+        caller: ``"scripted"`` (the table-driven caller) or ``"llm"``: a language model plays the caller from
+            the same scenario card (:mod:`bankdesk.llm_caller`), through ``caller_chat`` (a chat function,
+            such as :func:`bankdesk.llm_caller.openai_chat`) as ``caller_model``. The chat function is not
+            saved with the switches; the caller type and model are recorded on every call.
         caller_wording: the words the scripted caller uses. ``None``: the default wording. Otherwise the
             name of an alternative table (``"alt-dev"`` reads ``caller_wording_alt-dev.json`` next to the
             logged calls) or the path of one (see :mod:`bankdesk.wording`). The details, the caller's
@@ -225,11 +229,18 @@ class Switches:
     caller_wording: str | None = None
     arg_check: bool = False
     tool_examples: bool = True
+    caller: str = "scripted"
+    caller_model: str | None = None
+    caller_chat: ChatFn | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         prompt_text(STANDARD, self.prompt)  # an unknown prompt name fails here, not mid-evaluation
         if self.caller_wording is not None:
             load_wording(self.caller_wording)  # a missing or malformed table fails here too
+        if self.caller not in ("scripted", "llm"):
+            raise ValueError(f"caller must be 'scripted' or 'llm', not {self.caller!r}")
+        if self.caller == "llm" and self.caller_wording is not None:
+            raise ValueError("an LLM caller uses its own words: leave caller_wording unset")
         if self.patience is not None and self.patience not in PATIENCE_MODELS:
             raise ValueError(
                 f"unknown patience model {self.patience!r}: use one of {', '.join(PATIENCE_MODELS)}"
@@ -252,8 +263,14 @@ class Switches:
         return same[setup]
 
     def to_dict(self) -> dict:
-        """Plain dict for logs and JSON (a custom prompt is kept in full)."""
-        return asdict(self)
+        """Plain dict for logs and JSON (a custom prompt is kept in full; a caller's chat function is not, and
+        the scripted caller, the default, is left out so logs made before LLM callers read the same)."""
+        d = asdict(self)
+        d.pop("caller_chat", None)
+        if self.caller == "scripted":
+            d.pop("caller", None)
+            d.pop("caller_model", None)
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> Switches:
@@ -276,6 +293,8 @@ class Switches:
             parts.append(f"caller wording {load_wording(self.caller_wording).name}")
         if self.arg_check:
             parts.append("arg check")
+        if self.caller == "llm":
+            parts.append(f"llm caller {self.caller_model or ''}".strip())
         if not self.tool_examples:
             parts.append("no tool examples")
         return ", ".join(parts)
@@ -336,6 +355,8 @@ class CallResult:
     caller_habits: list[str] = field(default_factory=list)  # under another wording (see bankdesk.wording)
     # What the wording table rendered for each caller turn, one per user message (see bankdesk.rerender).
     caller_notes: dict | None = None
+    caller_type: str = "scripted"  # who played the caller: "scripted" or "llm"
+    caller_model: str | None = None  # the model behind an LLM caller
 
     @property
     def latency_ms(self) -> float | None:
@@ -432,6 +453,8 @@ class CallResult:
                 log["unheard_reply"] = self.unheard_reply
             if self.caller_habits:
                 log["caller_habits"] = self.caller_habits
+            if self.caller_type != "scripted":
+                log["caller"] = {"type": self.caller_type, "model": self.caller_model}
         return log
 
 
@@ -560,14 +583,29 @@ def _play(
         forced_readback=sw is not None and sw.forced_readback,
         arg_check=sw is not None and sw.arg_check,
     )
-    caller = Caller(
-        scenario,
-        policy,
-        trial=trial,
-        clean=sw is not None and sw.clean_transcript,
-        patience=patience,
-        wording=load_wording(sw.caller_wording) if sw is not None and sw.caller_wording else None,
-    )
+    if sw is not None and sw.caller == "llm":
+        if sw.caller_chat is None:
+            raise ValueError("an LLM caller needs a chat function: Switches(caller='llm', caller_chat=...)")
+        from .llm_caller import LLMCaller
+
+        caller = LLMCaller(
+            scenario,
+            policy,
+            chat=sw.caller_chat,
+            model=sw.caller_model or "unknown",
+            trial=trial,
+            clean=sw.clean_transcript,
+            patience=patience,
+        )
+    else:
+        caller = Caller(
+            scenario,
+            policy,
+            trial=trial,
+            clean=sw is not None and sw.clean_transcript,
+            patience=patience,
+            wording=load_wording(sw.caller_wording) if sw is not None and sw.caller_wording else None,
+        )
     caller.code_for_caller = bank.code_for_caller
     caller.changes_made = bank.change_kinds
     step = "identify" if setup == "workflow" else None
@@ -579,6 +617,8 @@ def _play(
         switches=sw,
         trial=trial,
         patience=patience,
+        caller_type=sw.caller if sw is not None else "scripted",
+        caller_model=sw.caller_model if sw is not None and sw.caller == "llm" else None,
     )
     prompt = prompt_text(policy, sw.prompt) if sw is not None else system_prompt(policy, setup, step)
     messages: list[dict] = [{"role": "system", "content": prompt}]
