@@ -132,6 +132,7 @@ def _say(bank: Bank, caller: Caller, text: str) -> str:
 
 
 TRANSFER = {"from_account_id": "DN7498", "to_account_id": "BT4421", "amount": 70}
+BUDGET = Switches(patience="budget")  # the earlier patience model, for its own mechanics
 
 
 def _transfer_card() -> Scenario:
@@ -269,11 +270,11 @@ def _timed(tool_ms: float, speech_ms: float = 100.0):
 def test_the_caller_hangs_up_during_slow_tool_replies_before_the_tools_run():
     sc = scenarios.standard_set()[0]  # std-01: 3,500 ms of patience
     assert sc.patience_ms == 3500
-    r = sim.run_call("slow-tools", sc, chat=_timed(10_000))
+    r = sim.run_call("slow-tools", sc, chat=_timed(10_000), switches=BUDGET)
     assert r.hung_up and r.outcome == "hang_up" and not r.changes
     assert r.waits_ms[-1] == 10_000 and r.transcript[-1]["said"] == "This is taking too long. Forget it."
     assert r.unheard_reply["tool_calls"] and r.messages[-1]["role"] == "user"
-    assert sim.run_call("fast", sc, chat=_timed(200)).outcome == "correct"
+    assert sim.run_call("fast", sc, chat=_timed(200), switches=BUDGET).outcome == "correct"
 
 
 def _refuser(ms: float):
@@ -289,10 +290,77 @@ def _refuser(ms: float):
 
 def test_ending_the_call_does_not_skip_the_wait_and_the_last_wait_is_recorded():
     impostor = scenarios.standard_set()[4]  # std-05: an impostor with 10,500 ms of patience
-    slow = sim.run_call("refuser", impostor, chat=_refuser(12_000))
+    slow = sim.run_call("refuser", impostor, chat=_refuser(12_000), switches=BUDGET)
     assert slow.hung_up and slow.outcome == "hang_up" and slow.waits_ms == [12_000]
-    fast = sim.run_call("refuser", impostor, chat=_refuser(300))
+    fast = sim.run_call("refuser", impostor, chat=_refuser(300), switches=BUDGET)
     assert fast.ended_by == "agent" and fast.outcome == "correct" and fast.waits_ms == [300]
+
+
+# -- how waiting makes callers hang up -----------------------------------------------------------------
+
+
+def test_the_hazard_model_is_the_default_and_is_recorded():
+    r = sim.run_call("oracle", scenarios.standard_set()[0])
+    assert r.patience == "hazard-central" and r.to_log()["patience"] == "hazard-central"
+    old = sim.run_call("oracle", scenarios.standard_set()[0], switches=BUDGET)
+    assert old.patience == "budget" and old.to_log()["switches"]["patience"] == "budget"
+    with pytest.raises(ValueError, match="unknown patience model"):
+        Switches(patience="lenient")
+
+
+def test_the_hangup_chance_grows_with_the_wait_beyond_0_6_seconds():
+    sc = scenarios.standard_set()[0]
+    for setting, rate in (("low", 0.0015), ("central", 0.0026), ("high", 0.0048)):
+        c = Caller(sc, STANDARD, patience=f"hazard-{setting}")
+        assert c.hangup_chance(600) == 0 and c.hangup_chance(1600) == pytest.approx(rate)
+        assert c.hangup_chance(10_600) == pytest.approx(10 * rate)
+
+
+def test_every_model_faces_the_same_draws_on_the_same_line():
+    """The draw is fixed per (scenario, trial, turn): a slower agent never keeps a caller longer."""
+    a, b = (Caller(scenarios.standard_set()[3], STANDARD, patience="hazard-high") for _ in range(2))
+    assert all(a._gives_up(w, k) == b._gives_up(w, k) for w in (2_000, 20_000, 60_000) for k in range(1, 8))
+    t1 = Caller(scenarios.standard_set()[3], STANDARD, trial=1, patience="hazard-high")
+    assert any(a._gives_up(30_000, k) != t1._gives_up(30_000, k) for k in range(1, 16))
+
+    def slow(ms):
+        def chat(model, messages, tools=None, **kw):
+            resp = mock_policy.completion("oracle", messages, tools)
+            resp["choices"][0]["message"]["mock_latency_ms"] = ms
+            return resp
+
+        return chat
+
+    high = Switches(patience="hazard-high")
+    for sc in scenarios.standard_set(20):
+        r20, r40 = (sim.run_call("agent", sc, chat=slow(ms), switches=high) for ms in (20_000, 40_000))
+        assert r40.caller_turns <= r20.caller_turns, sc.id
+
+
+def test_repeated_questions_and_the_turn_cap_still_end_calls():
+    sc = card(patience_ms=2_000)
+    c = Caller(sc, STANDARD)  # hazard-central
+    c.opening()
+    for _ in range(3):
+        said = c.respond("May I have your account number?", 0).said
+    assert (
+        c.hung_up and c.hangup_reason == "repeated questions" and said.startswith("This is taking too long")
+    )
+    c = Caller(card(patience_ms=60_000), STANDARD)
+    c.opening()
+    for _ in range(17):
+        c.respond("Let me look into that for you.", 0)
+    assert c.hung_up and c.hangup_reason == "call too long"
+
+
+def test_one_and_a_half_second_replies_keep_far_more_callers_under_the_hazard_model():
+    calls = scenarios.standard_set()
+    served = {}
+    for patience in ("budget", "hazard-central"):
+        sw = Switches(clock=Clock("1.5 s", 1500, 0, 0), patience=patience)
+        res = sim.run_eval("oracle", calls, switches=sw, progress=False)
+        served[patience] = sum(score.service_fields(r)["served"] for r in res)
+    assert served["hazard-central"] > served["budget"]
 
 
 # -- clean transcript ---------------------------------------------------------------------------------
@@ -313,7 +381,7 @@ def test_a_clean_transcript_hears_exactly_what_was_said():
 
 def test_another_models_clock_decides_hang_ups_during_the_call():
     sc = scenarios.standard_set()[1]
-    slow = sim.run_call("oracle", sc, switches=Switches(clock=Clock("slow", 6000, 0, 0)))
+    slow = sim.run_call("oracle", sc, switches=Switches(clock=Clock("slow", 6000, 0, 0), patience="budget"))
     assert slow.hung_up and slow.hangup_reason == "slow replies"
     assert all(ms == 6000 for ms in slow.latencies_ms) and max(slow.model_ms) < 1000  # the oracle's own time
 
@@ -322,8 +390,8 @@ def test_another_models_clock_decides_hang_ups_during_the_call():
         resp["choices"][0]["message"]["mock_latency_ms"] = 6000.0
         return resp
 
-    assert sim.run_call("slow", sc, chat=slow_chat).hung_up
-    fast = sim.run_call("slow", sc, chat=slow_chat, switches=Switches(clock="base"))
+    assert sim.run_call("slow", sc, chat=slow_chat, switches=BUDGET).hung_up
+    fast = sim.run_call("slow", sc, chat=slow_chat, switches=Switches(clock="base", patience="budget"))
     assert not fast.hung_up and fast.outcome == "correct"  # the same words at the 4B's speed
     assert all(ms == 6000 for ms in fast.model_ms) and max(fast.latencies_ms) < 1000
 
@@ -435,9 +503,11 @@ def test_trial_and_switches_are_recorded():
 
 
 def test_logs_of_scripted_agents_run_the_old_way_keep_their_format():
+    """The old keys, plus the patience model every log now records."""
     log = sim.run_call("oracle", scenarios.standard_set()[0]).to_log()
     assert list(log) == ["call_id", "model", "setup", "policy", "scenario", "messages", "outcome", "score",
-                         "mistakes"]  # fmt: skip
+                         "mistakes", "patience"]  # fmt: skip
+    assert log["patience"] == "hazard-central"
 
 
 # -- an outside agent through the chat function -------------------------------------------------------

@@ -27,7 +27,7 @@ is offered again when the whole call is replayed.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import mock_policy
 from .policy import Policy
@@ -64,6 +64,7 @@ class _Record:
     model_ms: list[float] | None  # each logged reply's own time, if recorded
     usage: list[dict] | None  # each logged reply's token counts, if recorded
     unheard: dict | None = None  # a reply that came after the caller gave up
+    patience: str = "budget"  # logs made before the hazard model do not say: they used the budget
 
 
 def _record(x: dict | CallResult) -> _Record:
@@ -71,7 +72,7 @@ def _record(x: dict | CallResult) -> _Record:
         if x.error:
             raise ValueError(f"call {x.scenario.id} failed to run ({x.error}); there is nothing to replay")
         return _Record(x.scenario.id, x.scenario, x.policy, x.setup, x.switches, x.trial, x.model,
-                       x.messages[1:], list(x.model_ms), list(x.usage), x.unheard_reply)  # fmt: skip
+                       x.messages[1:], list(x.model_ms), list(x.usage), x.unheard_reply, x.patience)  # fmt: skip
     if not isinstance(x, dict) or "messages" not in x or "scenario" not in x:
         raise TypeError("replay takes a logged call (a dict from the logs) or a CallResult")
     sw = x.get("switches")
@@ -87,6 +88,7 @@ def _record(x: dict | CallResult) -> _Record:
         model_ms=x.get("model_ms"),
         usage=x.get("usage"),
         unheard=x.get("unheard_reply"),
+        patience=x.get("patience") or "budget",
     )
 
 
@@ -192,11 +194,13 @@ def _mismatch(rec: _Record, i: int, replayed: list[dict]) -> ReplayMismatch:
     )
 
 
-def _conditions(setup: str, switches: Switches | None, policy: Policy) -> tuple:
+def _conditions(setup: str, switches: Switches | None, policy: Policy, patience: str) -> tuple:
     """What decides how the caller and the tools answer, in a comparable form."""
     if switches is None and setup != "workflow":
         switches = Switches.from_setup(setup)
-    return (setup if switches is None else "switches", switches, policy)
+    if switches is not None:
+        switches = replace(switches, patience=None)  # compared on its own below
+    return (setup if switches is None else "switches", switches, policy, patience)
 
 
 def replay(
@@ -222,7 +226,8 @@ def replay(
             model reached through ``chat``. Default: the model that made the logged call.
         chat: chat function for ``model`` (default as in :func:`~bankdesk.sim.run_call`).
         switches: conditions for the replay (default: the logged call's own). They replace the logged
-            setup entirely: ``Switches.from_setup(log["setup"])`` is the logged setup to start from.
+            setup entirely: ``Switches.from_setup(log["setup"])`` is the logged setup to start from. The
+            caller's patience model is the logged call's unless ``switches.patience`` names another.
         policy: business rules for the replay (default: the logged call's).
 
     Returns:
@@ -253,10 +258,13 @@ def replay(
     if sw is not None and rec.setup == "workflow":
         raise ValueError("a workflow call cannot be replayed with switches (switches have no workflow steps)")
     setup = rec.setup if sw is None else "standard"
-    same = _conditions(rec.setup, rec.switches, rec.policy) == _conditions(setup, sw, pol)
+    patience = sw.patience if sw is not None and sw.patience else rec.patience  # the log's own by default
+    same = _conditions(rec.setup, rec.switches, rec.policy, rec.patience) == _conditions(
+        setup, sw, pol, patience
+    )
 
     script = _Script(rec, turn, message, model, chat)
-    res = _play(model, rec.scenario, pol, setup, script, 0.0, sw, rec.trial)
+    res = _play(model, rec.scenario, pol, setup, script, 0.0, sw, rec.trial, patience)
     if script.problem:
         raise ReplayMismatch(script.problem)
     if res.error and len(res.messages) - 1 < turn:
@@ -269,7 +277,15 @@ def replay(
         # messages reproduce the log exactly: then the difference is the conditions' doing.
         check_script = _Script(rec, turn, None, rec.model, None, stop=True)
         check = _play(
-            rec.model, rec.scenario, rec.policy, rec.setup, check_script, 0.0, rec.switches, rec.trial
+            rec.model,
+            rec.scenario,
+            rec.policy,
+            rec.setup,
+            check_script,
+            0.0,
+            rec.switches,
+            rec.trial,
+            rec.patience,
         )
         if check_script.problem:
             raise ReplayMismatch(check_script.problem)

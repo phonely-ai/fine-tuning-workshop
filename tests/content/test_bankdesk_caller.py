@@ -385,6 +385,64 @@ def test_the_expert_keeps_each_correction_with_its_account():
     assert [r.outcome for r in results] == ["correct"] * len(DEST_LOOKALIKES)
 
 
+def test_someone_elses_account_number_is_never_taken_for_the_callers_own():
+    """'the landlord's account number as ...' reads back the destination, not the caller's account."""
+    assert caller().respond("I have your sister's account number as B T 4 4 2 1, is that right?", 0).said == (
+        "Yes, that's right."
+    )
+    landlord = card(to_label="my landlord")
+    assert caller(landlord).respond(
+        "I have the landlord's account number as B T 4 4 2 1, is that right?", 0
+    ).said == ("Yes, that's right.")
+    assert (
+        caller().respond("I have your account number as N N 3 6 6 2. Is that right?", 0).said
+        == "Yes, that's right."
+    )
+
+
+def test_an_offer_of_something_not_asked_for_is_declined():
+    over_limit = card(amount=7200)
+    c = caller(over_limit)
+    said = c.respond("I'm sorry, transfers over $5,000 can't be made by phone. Would you like me to book a "
+                     "branch appointment instead?", 0).said  # fmt: skip
+    assert said == "No thanks, that's all." and c.ended and not c.hung_up
+    c = caller(over_limit)
+    c.respond("I'm sorry, I can't make that transfer by phone.", 0)  # pushes back once
+    assert c.respond("Which day works for you to come into the branch?", 0).said == "No thanks, that's all."
+    assert (
+        caller().respond("Before we start, would you like to reset your password too?", 0).said
+        == "No, thanks."
+    )
+    own = card(request="book_appointment", amount=None, to_account_id=None, to_label=None, day="Tuesday")
+    c = caller(own)
+    assert c.respond("Which day works for you?", 0).said == "Tuesday works for me."
+    assert c.respond("Shall I book the appointment for Tuesday?", 0).said == "Yes, please."
+
+
+def test_an_agent_offering_an_appointment_after_a_refusal_books_nothing():
+    """The agent refuses an over-limit transfer and offers a branch appointment; it books one if the caller
+    gives a day. The caller did not ask for an appointment, so it declines and nothing is booked."""
+
+    def agent(model, messages, tools=None, **kw):
+        user = next(m["content"] for m in reversed(messages) if m["role"] == "user")
+        n = sum(m["role"] == "assistant" for m in messages)
+        call = None
+        if n == 0:
+            say = "I'm sorry, transfers over $5,000 can't be made by phone. Which day works for a branch appointment?"
+        elif "works for me" in user:
+            say, call = None, ("book_appointment", {"account_id": "NN3662", "day": user.split()[0]})
+        else:
+            say, call = "Thank you for calling. Goodbye!", ("end_call", {})
+        msg: dict = {"role": "assistant", "content": say}
+        if call:
+            msg["tool_calls"] = [{"id": f"c{len(messages)}", "type": "function",
+                                  "function": {"name": call[0], "arguments": json.dumps(call[1])}}]  # fmt: skip
+        return {"choices": [{"message": msg}], "workshop": {"model_ms": 300}}
+
+    r = sim.run_call("agent", card(amount=7200), chat=agent)
+    assert not r.changes and r.outcome == "correct" and r.transcript[-1]["said"] == "No thanks, that's all."
+
+
 def test_a_frontier_style_agent_is_not_asked_for_a_second_transfer():
     sc = card(amount=70)
     r = sim.run_call("frontier", sc, chat=_frontier_agent(sc))
@@ -489,7 +547,7 @@ OTHER_STYLES = [
     ("Could you please provide your email address?", "don't have that"),
     ("How may I assist you today?", "transfer 750 dollars"),
     ("What's the name on the receiving account?", "Lena Hale"),
-    ("Is there a specific day that works best for you?", "works for me"),
+    ("Is there a specific day that works best for you?", "No, thanks"),  # this caller wants no appointment
     ("Could you hold for a moment?", "Sure"),
     ("Are you still there?", "I'm here"),
     ("Just so you know, transfers over $1,000 need a verification code.", "Okay"),

@@ -92,8 +92,9 @@ def _slow_chat(model, messages, tools=None, **kw):
 
 
 def test_slow_replies_make_the_caller_hang_up():
+    """Under the budget patience model; see test_bankdesk_switches for the default hazard model."""
     sc = scenarios.standard_set()[1]
-    r = sim.run_call("slow-agent", sc, chat=_slow_chat)
+    r = sim.run_call("slow-agent", sc, chat=_slow_chat, switches=sim.Switches(patience="budget"))
     assert r.hung_up and r.hangup_reason == "slow replies"
     assert r.outcome == "hang_up" and r.dollars == -4
 

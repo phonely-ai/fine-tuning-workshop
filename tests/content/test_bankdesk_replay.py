@@ -112,7 +112,9 @@ def test_a_call_that_ended_while_the_caller_waited_replays_faithfully():
     def no_model(*a, **k):
         raise AssertionError("the replay should offer the logged reply, not ask a model")
 
-    r = sim.run_call("model-x", scenarios.standard_set()[0], chat=slow_tools)
+    r = sim.run_call(
+        "model-x", scenarios.standard_set()[0], chat=slow_tools, switches=Switches(patience="budget")
+    )
     assert r.unheard_reply and r.hung_up
     log = json.loads(json.dumps(r.to_log()))
     again = replay(log, len(log["messages"]), chat=no_model)

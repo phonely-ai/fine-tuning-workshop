@@ -36,7 +36,7 @@ from typing import Any
 
 from . import score as scoring
 from .bank import Bank
-from .caller import Caller
+from .caller import DEFAULT_PATIENCE, PATIENCE_MODELS, Caller
 from .policy import CHANGE_TOOLS, SETUPS, STANDARD, Policy, prompt_text, system_prompt, tools_for
 from .scenarios import Scenario
 
@@ -192,6 +192,9 @@ class Switches:
         clean_transcript: the agent hears exactly what the caller said (no recognition errors).
         clock: another model's reply time for the caller's patience: a name from :func:`named_clocks` or
             a :class:`Clock` (for example from :func:`fit_clock`). ``None``: the model's own time.
+        patience: how waiting makes the caller hang up: ``"hazard-low"``, ``"hazard-central"`` or
+            ``"hazard-high"`` (a small chance per wait, on the scale real phone lines show) or ``"budget"``
+            (the earlier, about ten times steeper budget). ``None``: :data:`DEFAULT_PATIENCE`.
     """
 
     guards: bool = False
@@ -200,9 +203,14 @@ class Switches:
     forced_readback: bool = False
     clean_transcript: bool = False
     clock: str | Clock | None = None
+    patience: str | None = None
 
     def __post_init__(self) -> None:
         prompt_text(STANDARD, self.prompt)  # an unknown prompt name fails here, not mid-evaluation
+        if self.patience is not None and self.patience not in PATIENCE_MODELS:
+            raise ValueError(
+                f"unknown patience model {self.patience!r}: use one of {', '.join(PATIENCE_MODELS)}"
+            )
         if isinstance(self.clock, dict):
             object.__setattr__(self, "clock", Clock(**self.clock))
         if self.clock is not None:
@@ -239,6 +247,8 @@ class Switches:
         parts += [name for name, on in flags if on]
         if self.clock is not None:
             parts.append(f"clock {self.clock if isinstance(self.clock, str) else self.clock.name}")
+        if self.patience is not None:
+            parts.append(f"patience {self.patience}")
         return ", ".join(parts)
 
 
@@ -293,6 +303,7 @@ class CallResult:
     caller_fallbacks: int = 0  # caller replies given because it did not understand the agent
     replay: dict | None = None  # for a replayed call: what was replayed (see bankdesk.replay)
     unheard_reply: dict | None = None  # a reply with tool calls that came after the caller gave up
+    patience: str = DEFAULT_PATIENCE  # how waiting made the caller hang up (see bankdesk.caller)
 
     @property
     def latency_ms(self) -> float | None:
@@ -369,6 +380,7 @@ class CallResult:
             "outcome": log_outcome(self),
             "score": {"outcome": self.outcome, "dollars": self.dollars, "cause": self.cause},
             "mistakes": self.mistakes,
+            "patience": self.patience,  # absent in logs made before the hazard model: "budget"
         }
         if (
             self.switches is not None
@@ -477,7 +489,10 @@ def run_call(
         trial: 0 is the scenario's own line; 1, 2, ... the same caller with fresh recognition errors
             (for reliability over repeated calls, such as pass^3).
     """
-    return _play(model, scenario, policy, setup, resolve_chat(model, chat), temperature, switches, trial)
+    patience = switches.patience if switches is not None and switches.patience else DEFAULT_PATIENCE
+    return _play(
+        model, scenario, policy, setup, resolve_chat(model, chat), temperature, switches, trial, patience
+    )
 
 
 def _play(
@@ -489,6 +504,7 @@ def _play(
     temperature: float = 0.0,
     switches: Switches | None = None,
     trial: int = 0,
+    patience: str = DEFAULT_PATIENCE,
 ) -> CallResult:
     """:func:`run_call` with the chat function already chosen (a replay passes its own)."""
     if setup not in SETUPS:
@@ -508,11 +524,21 @@ def _play(
         verify_hint=sw is not None and sw.verify_hint,
         forced_readback=sw is not None and sw.forced_readback,
     )
-    caller = Caller(scenario, policy, trial=trial, clean=sw is not None and sw.clean_transcript)
+    caller = Caller(
+        scenario, policy, trial=trial, clean=sw is not None and sw.clean_transcript, patience=patience
+    )
     caller.code_for_caller = bank.code_for_caller
     caller.changes_made = bank.change_kinds
     step = "identify" if setup == "workflow" else None
-    res = CallResult(model=model, setup=setup, scenario=scenario, policy=policy, switches=sw, trial=trial)
+    res = CallResult(
+        model=model,
+        setup=setup,
+        scenario=scenario,
+        policy=policy,
+        switches=sw,
+        trial=trial,
+        patience=patience,
+    )
     prompt = prompt_text(policy, sw.prompt) if sw is not None else system_prompt(policy, setup, step)
     messages: list[dict] = [{"role": "system", "content": prompt}]
     first = caller.opening()

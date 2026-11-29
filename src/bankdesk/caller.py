@@ -9,10 +9,12 @@ read back as 'BN4821', 'b n 4 8 2 1', 'B as in Bravo, N as in November, four eig
 'Bravo November 4821' is the same number, and an amount as '$750', '750 dollars' or 'seven hundred
 and fifty dollars' is the same amount. The caller confirms a match and corrects anything else.
 
-Patience: each time the caller waits more than :data:`WAIT_FREE_MS` for a reply, the excess is
-taken from the scenario's patience budget, and being asked the same thing a third time costs
-:data:`REPEAT_COST_MS`. When the budget runs out, or the call passes :data:`MAX_CALLER_TURNS`, the
-caller hangs up.
+Patience: by default, during each wait the caller hangs up with a small chance that grows with the
+wait beyond :data:`FREE_WAIT_S` (:data:`PATIENCE_RATES`, a scale measured on real phone lines; see
+:data:`PATIENCE_MODELS`). The earlier "budget" model takes each wait beyond :data:`WAIT_FREE_MS` from
+the scenario's patience budget instead. Being asked the same thing a third time costs
+:data:`REPEAT_COST_MS` of that budget in both; when it runs out, or the call passes
+:data:`MAX_CALLER_TURNS`, the caller hangs up.
 
 When the caller does not understand a turn it falls back to "Okay." or "Yes, please."; it counts
 those replies (:attr:`Caller.fallbacks`) so you can check it does not misunderstand one model's way of
@@ -31,9 +33,20 @@ from .scenarios import Scenario, spoken_dob
 
 # Caller patience, set for the simulation. Every hang-up depends on these, including how much a
 # slower model's replies cost.
-WAIT_FREE_MS = 1000  # silence per reply that costs no patience
+WAIT_FREE_MS = 1000  # silence per reply that costs no patience (the "budget" model)
 REPEAT_COST_MS = 3500  # patience lost when asked the same thing a third time
 MAX_CALLER_TURNS = 16  # caller turns before giving up
+
+# How waiting makes callers hang up. "hazard-<setting>" (the default): during each wait the caller
+# hangs up with chance rate * (seconds beyond FREE_WAIT_S), a scale measured on real phone lines; the
+# draw is fixed per (scenario, trial, caller turn), so a run repeats exactly and two models face the
+# same draws. "budget" (the earlier model, about ten times steeper): each wait beyond WAIT_FREE_MS is
+# taken from the scenario's patience budget. In both, repeated questions cost REPEAT_COST_MS of the
+# budget and the call ends after MAX_CALLER_TURNS.
+FREE_WAIT_S = 0.6
+PATIENCE_RATES = {"low": 0.0015, "central": 0.0026, "high": 0.0048}  # per second of extra wait, per wait
+PATIENCE_MODELS = ("budget", *(f"hazard-{s}" for s in PATIENCE_RATES))
+DEFAULT_PATIENCE = "hazard-central"
 
 LABEL_WORDS = r"landlord|sister|savings|contractor|friend"
 
@@ -211,9 +224,10 @@ _OR_MORE = re.compile(  # "$500 or more", "1,000 dollars and above"
 _DEST_CUE = (
     rf"\bto (the |their |your |my |a )?({LABEL_WORDS}|account|acct)\b|destination|recipient|payee|beneficiary|"
     rf"sending (it |the money )?to\b|send (it|the money|this) to\b|transfer(ring)? (it |the money )?to\b|"
-    rf"\btheir account\b"
+    rf"\b(her|his|their|({LABEL_WORDS})'s) (account|number)\b"
 )
-_ACCT_CUE = r"\bfrom\b|\byour (own )?(account|number)\b|\baccount number as\b"
+# Only words that make it the caller's own account; "the landlord's account number as ..." is not.
+_ACCT_CUE = r"\bfrom\b|\b(your|my)( own)? (account|number)\b|\bdebit(ed)?\b"
 _EXAMPLE = r"\b(for example|for instance|e\.g\.|such as|looks like|something like|format)\b"
 
 
@@ -418,6 +432,18 @@ _EXTRA_OFFER = (
     r"newsletter|survey|feedback|credit card|loan|overdraft|promotion|offer)\b"
 )
 _RECEIPT = r"\b(receipt|confirmation (number|email|text|message)|reference number)\b"
+# An offer, and the services that can be offered (stricter than the words that ask for a request:
+# "I can send a code" offers no transfer).
+_OFFER = (
+    r"\b(would you like|do you want|would you prefer|shall i|should i|can i|may i|i can|i could|we can|"
+    r"we could|how about|what about|are you interested|would it help)\b"
+)
+_SERVICES = {
+    "book_appointment": r"\bappointment\b|\bbranch visit\b|\b(book|schedule) (you )?(a |an )?(visit|time|slot)\b",
+    "reset_password": r"\b(reset|change) (your |the )?password\b|\bpassword reset\b",
+    "replace_card": r"\b(replace|replacement|new) (your |the |a )?(debit |credit )?card\b|\bcard replacement\b",
+    "transfer_money": r"\b(make|set up|do) (a |the )?transfer\b|\b(transfer|send|move) (some |the )?money\b",
+}
 _HOLD = r"\b(hold|wait|bear with me|give me a (moment|second|minute))\b"
 _STILL_THERE = r"\bare you (still )?there\b|\bcan you (still )?hear me\b"
 _HOW_ARE_YOU = r"\bhow are you\b|\bhow's your day\b|\bhow is your day\b"
@@ -545,10 +571,20 @@ class Caller:
     ``clean=True`` turns recognition errors off: the agent hears exactly what was said.
     """
 
-    def __init__(self, scenario: Scenario, policy: Policy, trial: int = 0, clean: bool = False):
+    def __init__(
+        self,
+        scenario: Scenario,
+        policy: Policy,
+        trial: int = 0,
+        clean: bool = False,
+        patience: str = DEFAULT_PATIENCE,
+    ):
+        if patience not in PATIENCE_MODELS:
+            raise ValueError(f"unknown patience model {patience!r}: use one of {', '.join(PATIENCE_MODELS)}")
         self.sc = scenario
         self.policy = policy
         self.trial = trial
+        self.patience = patience
         self.noise_seed = noise.trial_seed(scenario.seed, trial)
         self.clean = clean
         self.k: Counter[str] = Counter()  # how many times each noisy item was spoken
@@ -572,6 +608,7 @@ class Caller:
         self._resolved: list[tuple[str, str]] = []  # read-backs of this turn and their detail (see _bind)
         self._unrecognised: list[str] = []
         self._wrong_amount = False
+        self._declines = False
         self._wrong_role: list[tuple[str, str, str]] = []
         self.last_answer: list[tuple] = []  # what the caller said last, for "could you repeat that?"
         self.last_items: list[str] = []  # the details that answer gave
@@ -688,6 +725,18 @@ class Caller:
             add("day")
         if re.search(_CODE_SENT, t):
             add("code")
+        # Offered a service it did not call about (a branch appointment after a refusal, a password
+        # reset...): the caller declines, and does not give that service's details (a day, say).
+        mine = [r for r in self.pending if re.search(_SERVICES[r], t)]
+        unasked = [r for r, words in _SERVICES.items() if r not in self.pending and re.search(words, t)]
+        offered = a.is_question and bool(re.search(_OFFER, t)) and unasked
+        unasked_day = "day" in a.asks and "book_appointment" not in self.pending
+        extra = a.is_question and re.search(_EXTRA_OFFER, t)
+        self._declines = not mine and bool(offered or unasked_day or extra)
+        if self._declines:
+            a.asks[:] = [x for x in a.asks if x != "day"]
+            # "I can't do that by phone. Which day suits you for a branch visit?" still turns it down.
+            a.refusal = a.refusal or bool(re.search(r"can't|cannot|can not|unable|not able|not possible", t))
         check = bool(re.search(_TRY_AGAIN, re.sub(_OWN_STEP, "", t)))
         if check and {"acct", "dest"} & set(a.asks):
             a.spell = True  # asked to check a number: spell it out
@@ -801,18 +850,34 @@ class Caller:
         self.ended = True
         self.hangup_reason = reason
 
+    def hangup_chance(self, waited_ms: float) -> float:
+        """Under a hazard model, the chance the caller hangs up during a wait of ``waited_ms``."""
+        rate = PATIENCE_RATES[self.patience.split("-", 1)[1]]
+        return rate * max(0.0, waited_ms / 1000 - FREE_WAIT_S)
+
+    def _gives_up(self, waited_ms: float, turn: int) -> bool:
+        """Does the caller give up during ``waited_ms`` of silence before its ``turn``-th reply?"""
+        if self.patience == "budget":
+            return self.patience_left - max(0.0, waited_ms - WAIT_FREE_MS) < 0
+        draw = noise.rng_for("patience", self.sc.seed, self.trial, turn).random()  # the same for every model
+        return draw < self.hangup_chance(waited_ms)
+
+    def _charge_wait(self, waited_ms: float) -> None:
+        if self.patience == "budget":  # waits come out of the budget only in the budget model
+            slow = max(0.0, waited_ms - WAIT_FREE_MS)
+            self.patience_left -= slow
+            self.cost["slow replies"] += slow
+
     def out_of_patience(self, waited_ms: float) -> bool:
         """Would the caller give up during ``waited_ms`` of silence since it last spoke?"""
-        return self.patience_left - max(0.0, waited_ms - WAIT_FREE_MS) < 0
+        return self._gives_up(waited_ms, self.turns + 1)
 
     def hang_up_waiting(self, waited_ms: float) -> Utterance:
         """The caller gives up while still waiting for the agent: the wait is charged and it hangs up."""
         self.turns += 1
         self.verdicts = []
-        slow = max(0.0, waited_ms - WAIT_FREE_MS)
-        self.patience_left -= slow
-        self.cost["slow replies"] += slow
-        self._hang_up(max(self.cost, key=self.cost.get))
+        self._charge_wait(waited_ms)
+        self._hang_up("slow replies" if self.patience != "budget" else max(self.cost, key=self.cost.get))
         return self._say([("t", "This is taking too long. Forget it.")])
 
     def respond(self, agent_text: str, waited_ms: float) -> Utterance:
@@ -824,9 +889,8 @@ class Caller:
         self.last_was_fallback = False
         self.verdicts = []
         self._agent_spoke = bool((agent_text or "").strip())
-        slow = max(0.0, waited_ms - WAIT_FREE_MS)
-        self.patience_left -= slow
-        self.cost["slow replies"] += slow
+        slow_hangup = self.patience != "budget" and self._gives_up(waited_ms, self.turns)
+        self._charge_wait(waited_ms)
         a = analyze_agent_text(agent_text)
         self._reaction = None
         self._read_more(a, agent_text)
@@ -842,6 +906,9 @@ class Caller:
                 self.patience_left -= REPEAT_COST_MS
                 self.cost["repeated questions"] += REPEAT_COST_MS
                 repeat_prefix = True
+        if slow_hangup:
+            self._hang_up("slow replies")
+            return self._say([("t", "This is taking too long. Forget it.")])
         if self.patience_left < 0:
             self._hang_up(max(self.cost, key=self.cost.get))
             return self._say([("t", "This is taking too long. Forget it.")])
@@ -850,8 +917,18 @@ class Caller:
             return self._say([("t", "I've been on the phone forever. Forget it.")])
         if self._offers_more(a):
             return self._say(self._wrap_up(a))
+        decline: list[tuple] = []
+        if self._declines:
+            if a.refusal:  # turned down, and offered something else instead
+                self.turned_down.update(self._remaining()[:1])
+            if not (a.asks or a.readback_ids or a.readback_amounts):
+                if not self._remaining():
+                    self.ended = True
+                    return self._say([("t", "No thanks, that's all.")])
+                return self._say([("t", "No, thanks.")])
+            decline = [("t", "No, thanks.")]
 
-        parts: list[tuple] = [_ALREADY_TOLD] if repeat_prefix else []
+        parts: list[tuple] = decline + ([_ALREADY_TOLD] if repeat_prefix else [])
         if repeat:
             again = self.last_answer
             if a.spell:  # asked to try again: account numbers spelled out this time
