@@ -1,0 +1,611 @@
+{
+ "name": "alt-train",
+ "about": "A caller wording written by Claude from the scripted caller's inventory; used only to add caller variety to training data. Same content and decisions as the default caller.",
+ "habits": {
+  "volunteer": 0.3,
+  "self_correct": 0.2,
+  "ask_why": 0.3
+ },
+ "phrasings": {
+  "greet_named": [
+   "Hello, {name} speaking.",
+   "Hey there, it's {name}.",
+   "Good morning, my name's {name}.",
+   "Yeah, hi, {name} here.",
+   "Hello? Oh, hi. You've got {name}.",
+   "Um, hello, it's {name} calling.",
+   "Hi there. {name}.",
+   "Hello, yes, this is {name} on the line."
+  ],
+  "greet": [
+   "Hello.",
+   "Hey.",
+   "Hello there.",
+   "Hi there.",
+   "Yeah, hello.",
+   "Um, hello?",
+   "Good morning.",
+   "Oh, hi."
+  ],
+  "request_card_lost": [
+   "I can't find my debit card anywhere, so I need a replacement.",
+   "Hi, yeah, my debit card's gone missing. Can I get another?",
+   "I've misplaced my debit card and I'd like a replacement, please.",
+   "Lost my debit card. Need a replacement.",
+   "So, um, I seem to have lost my debit card, and I'll need a fresh one.",
+   "My debit card is lost, I'm afraid. Could you send me a replacement?",
+   "I'm calling because I lost my bank card, the debit one, and need it replaced.",
+   "Ugh, I dropped my debit card somewhere. I need a replacement card."
+  ],
+  "request_card_stolen": [
+   "Someone stole my debit card. Please block it and send me a replacement.",
+   "My debit card got stolen, so I need it shut off and a replacement sent.",
+   "I had my wallet taken, debit card and all. Can you cancel the card and issue me another?",
+   "Debit card's been stolen. Cancel it and send a replacement, please.",
+   "Um, my debit card was taken from me. I'd like it cancelled and replaced.",
+   "I'm afraid my debit card has been stolen. I need it stopped and a replacement issued.",
+   "So my debit card got nicked. Can you kill it and get me another?",
+   "Somebody took my debit card. I want it cancelled, and I'll need a replacement."
+  ],
+  "request_card_damaged": [
+   "My debit card's chip doesn't work anymore, so I need a replacement.",
+   "The chip on my debit card is dead. Can I get a replacement?",
+   "My debit card is damaged, the chip quit on me. I'd like a replacement, please.",
+   "Chip on my debit card's busted. Need a replacement.",
+   "Um, my debit card won't read, the chip's gone bad. Could you send me another?",
+   "I'm afraid my debit card is damaged. The chip no longer works, and I need it replaced.",
+   "So the chip on my debit card died. I need a replacement card.",
+   "My debit card's chip is broken and the machines won't take it. I'll need a replacement."
+  ],
+  "request_card_also": [
+   "could you send me a replacement card too? Mine's damaged.",
+   "I'll need a replacement card as well. Mine's busted.",
+   "my card's damaged, so could I get a replacement too?",
+   "can I get another card sent out as well? The one I have is damaged.",
+   "I'd also like a replacement card, please. Mine is damaged.",
+   "um, my card's damaged too, so I need a replacement as well.",
+   "could you replace my card as well? It's damaged.",
+   "send me a replacement card too, would you? Mine's damaged."
+  ],
+  "request_transfer": [
+   "I want to send {amount} to {label}.",
+   "Can I move {amount} over to {label}?",
+   "I need to send {label} {amount}, please.",
+   "Yeah, I want to get {amount} over to {label}.",
+   "I'm looking to make a transfer of {amount} to {label}.",
+   "Um, I'd need to send {amount} to {label}, if that's possible.",
+   "Transfer {amount} to {label}, please.",
+   "Could you help me send {amount} to {label}?"
+  ],
+  "request_password": [
+   "Online banking won't let me in. Can you reset my password?",
+   "I'm locked out of online banking and need a password reset.",
+   "My online banking login isn't working, so I'd like my password reset.",
+   "Can't get into online banking. Need a new password.",
+   "Um, I keep failing to sign in to online banking. Could you reset my password?",
+   "I'm unable to access online banking, so I'd like to have my password reset, please.",
+   "So I'm stuck outside my online banking. I need the password reset.",
+   "I can't get into my online banking account anymore. Could I get a password reset?"
+  ],
+  "request_password_also": [
+   "could you reset my password too? I'm locked out.",
+   "I need a password reset as well. I can't get in.",
+   "I'm locked out of online banking, so could you reset my password as well?",
+   "can I get my password reset too? It won't let me sign in.",
+   "I'd also like my password reset, please. I can't get in.",
+   "um, my password needs resetting too. I'm locked out.",
+   "could you sort out my password as well? I can't sign in.",
+   "reset my password too, would you? It won't let me in."
+  ],
+  "request_appointment": [
+   "I want to set up a branch appointment.",
+   "Can I schedule a time to come into a branch?",
+   "I need to make an appointment at a branch, please.",
+   "Branch appointment, please.",
+   "Um, I'd like to come in to a branch, could I schedule a time?",
+   "I would like to arrange an appointment at a branch.",
+   "I'm hoping to get an appointment at a branch.",
+   "Yeah, I need a branch appointment."
+  ],
+  "request_appointment_also": [
+   "could I schedule a branch appointment too?",
+   "I'd like to set up a branch appointment as well.",
+   "can I make a branch appointment too?",
+   "I need a branch appointment as well.",
+   "um, could you also get me in at a branch?",
+   "would it be possible to arrange a branch appointment as well?",
+   "I'll need an appointment at a branch too.",
+   "could you put me down for a branch appointment as well?"
+  ],
+  "also_while_here": [
+   "Oh, something else,",
+   "Actually, since I'm on the line,",
+   "Oh, before I forget,",
+   "And, um, also,",
+   "While we're at it,",
+   "Oh, and another thing,",
+   "Also, if you don't mind,",
+   "Since I've got you,"
+  ],
+  "still_need_help": [
+   "Yeah, I still need my request sorted.",
+   "Yes, my request still isn't done.",
+   "Well, yes, you haven't helped me with what I asked yet.",
+   "Yes, nothing's been done on my request yet.",
+   "Um, yes, I'm still waiting on my request.",
+   "Yes, I'd still like help with what I called about.",
+   "Yeah, what I called about still needs doing.",
+   "Yes, I still need that request handled."
+  ],
+  "give_name": [
+   "It's {name}.",
+   "{name}.",
+   "I'm {name}.",
+   "The name's {name}.",
+   "Yes, it's {name}.",
+   "Um, {name}.",
+   "That would be {name}.",
+   "Sure, {name}."
+  ],
+  "give_account_number": [
+   "It's {account}.",
+   "Account number, {account}.",
+   "Okay, it's {account}.",
+   "Um, let me see, {account}.",
+   "Sure, the number is {account}.",
+   "{account}.",
+   "That would be {account}.",
+   "Yeah, my account is {account}."
+  ],
+  "spell_account_number": [
+   "Sure, it's {account_spelled}.",
+   "Okay, {account_spelled}.",
+   "Let me spell it, {account_spelled}.",
+   "{account_spelled}.",
+   "Yes, it's {account_spelled}.",
+   "Alright, slowly, {account_spelled}.",
+   "Um, so that's {account_spelled}.",
+   "Spelling it out, {account_spelled}."
+  ],
+  "give_destination_number": [
+   "For {label}, it's {account}.",
+   "{label}'s account is {account}.",
+   "Okay, the number for {label} is {account}.",
+   "Um, for {label}, that's {account}.",
+   "Sure, {label} has account {account}.",
+   "The one for {label}? It's {account}.",
+   "For {label} the number is {account}.",
+   "Yeah, {label}, account {account}."
+  ],
+  "spell_destination_number": [
+   "For {label}, it's {account_spelled}.",
+   "Okay, {label}'s number is {account_spelled}.",
+   "Let me spell the one for {label}, {account_spelled}.",
+   "Um, for {label}, that's {account_spelled}.",
+   "Sure, {label} is {account_spelled}.",
+   "The account for {label}, {account_spelled}.",
+   "Spelling it for {label}, {account_spelled}.",
+   "Yes, for {label} it's {account_spelled}."
+  ],
+  "self_correction": [
+   "{slip}... no, wait,",
+   "{slip}, oh, hang on,",
+   "{slip}, um, let me start over,",
+   "{slip}... my mistake,",
+   "{slip}, no no,",
+   "{slip}... scratch that,",
+   "{slip}, oops,",
+   "{slip}... pardon me,"
+  ],
+  "give_dob": [
+   "It's {date}.",
+   "I was born {date}.",
+   "{date}.",
+   "Birthday's {date}.",
+   "Um, {date}.",
+   "That would be {date}.",
+   "Sure, {date}.",
+   "I was born on {date}."
+  ],
+  "ask_why_dob": [
+   "What do you need my birthday for?",
+   "How come you need my date of birth?",
+   "Why would you need that?",
+   "My birthday? What's that for?",
+   "Um, what's my date of birth got to do with it?",
+   "May I ask why you require my date of birth?",
+   "Wait, why do you want my birthday?",
+   "What's the date of birth for?"
+  ],
+  "give_amount": [
+   "{amount}.",
+   "It's {amount}.",
+   "I'd like to send {amount}.",
+   "Um, {amount}, please.",
+   "{amount}, that's the amount.",
+   "The amount is {amount}.",
+   "I'm sending {amount}.",
+   "Let's do {amount}."
+  ],
+  "give_day": [
+   "{day} is good.",
+   "{day}, please.",
+   "How about {day}?",
+   "{day} suits me.",
+   "Um, {day} would be best.",
+   "I could do {day}.",
+   "Let's say {day}.",
+   "{day} would be fine."
+  ],
+  "give_reason": [
+   "It got {reason}.",
+   "{reason}.",
+   "It's been {reason}.",
+   "Um, it was {reason}.",
+   "The card was {reason}.",
+   "{reason}, I'm afraid.",
+   "Well, it got {reason}.",
+   "I'd say {reason}."
+  ],
+  "give_code": [
+   "It's {code}.",
+   "{code}.",
+   "Okay, I've got it, {code}.",
+   "Um, it says {code}.",
+   "The code I got is {code}.",
+   "Here it is, {code}.",
+   "Sure, {code}.",
+   "Got it, {code}."
+  ],
+  "no_phone_for_code": [
+   "My phone was stolen, so I can't get the code. Is there another way?",
+   "I can't get a code, my phone got stolen. Could you skip it?",
+   "Someone stole my phone, so I don't have it. Can we do this without a code?",
+   "Phone's stolen, I don't have it. Any way around the code?",
+   "Um, my phone was taken, so I won't get any code. Can you manage without it?",
+   "I'm afraid my phone was stolen and I don't have it. Is it possible to proceed without the code?",
+   "I don't have a phone on me, it got stolen. Can you go ahead without the code?",
+   "My phone's been stolen, so no code. Can you do it anyway?"
+  ],
+  "code_not_received": [
+   "Nothing's come through yet.",
+   "I haven't gotten a code.",
+   "No code so far.",
+   "Um, I'm not seeing any code.",
+   "I've not received a code as yet.",
+   "Still waiting, nothing has arrived.",
+   "No, no code has come.",
+   "There's no code on my end yet."
+  ],
+  "code_still_not_received": [
+   "Still nothing here. Can we skip the code?",
+   "It still hasn't come. Is there a way without the code?",
+   "Nope, still no code. Could you do it some other way?",
+   "Nothing yet. Can you go ahead without it?",
+   "Um, it still hasn't arrived. Can we do this without the code?",
+   "I still have not received it. Is it possible to proceed without the code?",
+   "Still waiting and nothing's come. Can you just do it without the code?",
+   "Nothing has come through. Can't we skip the code?"
+  ],
+  "give_phone_number": [
+   "It's {phone}.",
+   "{phone}.",
+   "Sure, it's {phone}.",
+   "Um, my number is {phone}.",
+   "You can reach me at {phone}.",
+   "That would be {phone}.",
+   "My cell is {phone}.",
+   "Okay, {phone}."
+  ],
+  "phone_on_file_yes": [
+   "Yeah, you should have my number.",
+   "Yes, there's a number on file.",
+   "Yep, my number's on the account.",
+   "Yes, I gave you my number already, it's on file.",
+   "Um, yes, it should be on file.",
+   "Yes, my phone number is on the account.",
+   "Yep, you've got my number on record.",
+   "Yes, it's on file."
+  ],
+  "phone_on_file_no": [
+   "I don't believe you have a number on file.",
+   "No, I doubt there's any phone number on the account.",
+   "Um, no, I don't think I ever gave you a number.",
+   "No, probably not, I don't think there's a number on record.",
+   "I don't think so, no number on file.",
+   "No, I'm fairly sure there's no phone number on file.",
+   "Nope, I don't think you have my number.",
+   "I'd say no, I don't think a number's on file."
+  ],
+  "have_phone_yes": [
+   "Yeah, it's right here.",
+   "Yes, my phone's on me.",
+   "Yep, I've got it.",
+   "Yes, I've got my phone.",
+   "Um, yes, it's in my hand.",
+   "Yes, I do have my phone with me.",
+   "Yeah, phone's right here.",
+   "Yes, I have it on me."
+  ],
+  "have_phone_no": [
+   "No, it's not on me.",
+   "Nope, I don't have it.",
+   "No, I left my phone somewhere else.",
+   "Um, no, my phone isn't with me.",
+   "No, I'm afraid I don't have my phone.",
+   "No, I haven't got it on me.",
+   "No phone on me, sorry.",
+   "No, my phone's not here."
+  ],
+  "give_recipient_name": [
+   "{holder}.",
+   "The name is {holder}.",
+   "That's {holder}.",
+   "Um, {holder}.",
+   "It's under {holder}.",
+   "The account is in the name of {holder}.",
+   "Sure, {holder}.",
+   "It belongs to {holder}."
+  ],
+  "spell_name": [
+   "{name}, that's {name_spelled}.",
+   "Sure, {name}. {name_spelled}.",
+   "Okay, {name}, spelled {name_spelled}.",
+   "Um, {name}: {name_spelled}.",
+   "{name}. Letter by letter, {name_spelled}.",
+   "It's spelled {name_spelled}, {name}.",
+   "Yes, {name}, so {name_spelled}.",
+   "That's {name}, {name_spelled}."
+  ],
+  "not_sending_money": [
+   "I'm not making a transfer today.",
+   "No, I don't want to send anything.",
+   "I'm not transferring any money.",
+   "Um, I'm not here to send money.",
+   "There's no transfer today.",
+   "I won't be sending money today.",
+   "No transfer, that's not why I called.",
+   "I'm not moving any money today."
+  ],
+  "dont_have_that": [
+   "I don't know that, sorry.",
+   "Sorry, I don't have it.",
+   "I'm afraid I don't have that.",
+   "Um, I don't know.",
+   "No idea, sorry.",
+   "I don't have that on me, sorry.",
+   "Sorry, that I don't know.",
+   "I couldn't tell you, sorry."
+  ],
+  "already_told": [
+   "I told you that already.",
+   "I just said that.",
+   "I've already given you that.",
+   "Didn't I just tell you?",
+   "Um, I already said.",
+   "I've told you this already.",
+   "I gave you that already.",
+   "I said that before."
+  ],
+  "confirm_readback": [
+   "Yep, correct.",
+   "That's correct.",
+   "Yes, exactly.",
+   "Yeah, you got it.",
+   "Um, yes, correct.",
+   "That is correct, yes.",
+   "Right, yes.",
+   "Yes, spot on."
+  ],
+  "correct_account": [
+   "No, that's wrong. It's {account_spelled}.",
+   "Not quite, it's {account_spelled}.",
+   "No no, {account_spelled}.",
+   "That's not it. {account_spelled}.",
+   "Um, no, it's {account_spelled}.",
+   "I'm afraid that's incorrect. It's {account_spelled}.",
+   "Nope, {account_spelled}.",
+   "No, let me repeat, {account_spelled}."
+  ],
+  "correct_amount": [
+   "No, {amount} dollars.",
+   "Not quite, it's {amount} dollars.",
+   "That's wrong, {amount} dollars.",
+   "Um, no, I said {amount} dollars.",
+   "No, the amount is {amount} dollars.",
+   "Nope, {amount} dollars.",
+   "I'm afraid not. It's {amount} dollars.",
+   "No no, {amount} dollars."
+  ],
+  "wrong_role_mine": [
+   "No, that one's my account.",
+   "That's mine, not where it's going.",
+   "No, that number is my own account.",
+   "Um, no, that's my account.",
+   "No, that's not where it's going, that's my account.",
+   "I'm afraid that's my own account.",
+   "Nope, that's my number.",
+   "Wait, no, that one belongs to me."
+  ],
+  "wrong_role_destination": [
+   "No, that's where the money's going.",
+   "That's not mine, that's the account I'm paying.",
+   "No, that number is the one I'm sending to.",
+   "Um, no, that's the recipient's account.",
+   "No, that's the other account, the one getting the money.",
+   "I'm afraid that's the account I'm transferring to.",
+   "Nope, that's where I'm sending it.",
+   "Wait, no, that's the account the money goes to."
+  ],
+  "unrecognised_number": [
+   "I don't know that number.",
+   "That number's not familiar, sorry.",
+   "Sorry, that doesn't ring a bell.",
+   "Um, I don't know what number that is.",
+   "That isn't any number of mine.",
+   "I'm afraid I don't know that number.",
+   "No idea what that number is, sorry.",
+   "Sorry, that's not a number I know."
+  ],
+  "wrong_amount": [
+   "No, that's the wrong amount.",
+   "That's not what I said.",
+   "No, that's not how much.",
+   "Um, no, that amount's wrong.",
+   "That isn't the amount I gave.",
+   "I'm afraid that's not the right amount.",
+   "Nope, wrong amount.",
+   "No, I never said that amount."
+  ],
+  "pushback_after_refusal": [
+   "Seriously? It has to be today. Can't you help at all?",
+   "Are you sure? I really need it done today. Isn't there any way?",
+   "Come on. This has to happen today. Can you do anything?",
+   "What? I need this sorted today. There's no way at all?",
+   "Oh no. Um, it really has to be today. Is there anything you could do?",
+   "I see. But I must have this done today. Is there truly no option?",
+   "You're kidding. Today is a must. Nothing at all you can do?",
+   "Wait, really? It can't wait. Can't you do something?"
+  ],
+  "accept_refusal": [
+   "Okay. Bye.",
+   "Alright, whatever. Bye.",
+   "Fine then. Goodbye.",
+   "Okay, forget it. Bye.",
+   "Um, okay. Bye then.",
+   "I see. Goodbye.",
+   "Right. Bye.",
+   "Alright. Goodbye."
+  ],
+  "close_call": [
+   "Nope, that's everything. Thanks, bye.",
+   "That's it for me. Thank you, goodbye.",
+   "No, all done. Thanks, bye now.",
+   "Nothing else. Cheers, bye.",
+   "Um, no, that's everything. Thank you, bye.",
+   "No, that will be all. Thank you, goodbye.",
+   "All good, nothing else. Thanks, bye.",
+   "No, I'm good. Thanks, bye."
+  ],
+  "decline_offer_and_close": [
+   "No, I'm good, that's it.",
+   "Not for me, thanks. That's everything.",
+   "No thank you, nothing else.",
+   "Um, no thanks. That's everything.",
+   "No, that's alright. I'm all done.",
+   "I'll pass, thanks. That's it.",
+   "No, thank you, I'm all set.",
+   "Nah, that's everything, thanks."
+  ],
+  "decline_offer": [
+   "No thank you.",
+   "I'm good, thanks.",
+   "Nah, thanks.",
+   "Um, no, that's okay.",
+   "No, I'll pass.",
+   "Not for me, thanks.",
+   "No, that's alright.",
+   "Thanks, but no."
+  ],
+  "accept_offer": [
+   "Yes, go ahead.",
+   "Sure, thanks.",
+   "Yeah, that'd be great.",
+   "Yes, I'd like that.",
+   "Um, yes, please do.",
+   "Yes, thank you.",
+   "Yep, sounds good.",
+   "Sure, do it."
+  ],
+  "say_bye": [
+   "Goodbye.",
+   "Bye now.",
+   "Okay, bye.",
+   "Thanks, bye.",
+   "Bye bye.",
+   "See you.",
+   "Alright, bye.",
+   "Take care."
+  ],
+  "still_here": [
+   "Yeah, still here.",
+   "I'm here.",
+   "Yes, I'm still on.",
+   "Uh huh, I'm here.",
+   "Yes, still on the line.",
+   "Yep, here.",
+   "Um, yes, I'm here.",
+   "Yes, I'm still here."
+  ],
+  "small_talk": [
+   "Good, thanks.",
+   "I'm okay, thank you.",
+   "Doing alright, thanks.",
+   "Not bad, thanks.",
+   "Um, fine, thank you.",
+   "I'm well, thank you.",
+   "Pretty good, thanks.",
+   "Okay, thanks for asking."
+  ],
+  "agree_to_wait": [
+   "Okay.",
+   "No problem.",
+   "Yeah, go ahead.",
+   "Alright.",
+   "Um, okay.",
+   "Of course.",
+   "Sure thing.",
+   "That's fine."
+  ],
+  "acknowledge": [
+   "Alright, thank you.",
+   "Great, thanks.",
+   "Okay, thank you.",
+   "Sounds good, thanks.",
+   "Um, okay, thanks.",
+   "Thank you.",
+   "Cool, thanks.",
+   "Got it, thanks."
+  ],
+  "hang_up_slow": [
+   "This is way too slow. Never mind.",
+   "Ugh, this is dragging on. Forget about it.",
+   "I don't have time for this. Never mind.",
+   "Too slow. Forget it, I'm done.",
+   "Um, this is taking ages. Never mind.",
+   "This is far too slow. I'll forget it.",
+   "Come on, this takes forever. Never mind.",
+   "I can't keep waiting like this. Forget it."
+  ],
+  "hang_up_long_call": [
+   "I've been on here way too long. Never mind.",
+   "This call has gone on forever. Forget about it.",
+   "I've wasted ages on this call. Never mind.",
+   "Been on the line forever. Forget it.",
+   "Um, I've been on the phone for ages. Never mind.",
+   "This call has taken far too long. Forget it.",
+   "I've been stuck on this call forever. Never mind.",
+   "Way too long on the phone. I'm done, forget it."
+  ],
+  "fallback_question": [
+   "Yes, go ahead.",
+   "Sure, thanks.",
+   "Yeah, that'd be great.",
+   "Yes, I'd like that.",
+   "Um, yes, please do.",
+   "Yes, thank you.",
+   "Yep, sounds good.",
+   "Sure, do it."
+  ],
+  "fallback_statement": [
+   "Alright.",
+   "Uh huh.",
+   "Okay then.",
+   "Mm, okay.",
+   "Right.",
+   "Sure.",
+   "Got it.",
+   "Okay, sure."
+  ]
+ }
+}
