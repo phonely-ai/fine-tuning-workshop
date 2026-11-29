@@ -43,21 +43,22 @@ HOUR_S = 60 * 60
 TABLE_SIZE = 4
 
 # What an attendee types where a cell says "Your turn": (text in the cell, what replaces it). Odd and even
-# attendees answer differently, so the room sees both arms of every choice.
+# attendees answer differently, so the room sees both arms of every choice. The refusal cell ends with REWRITE; even
+# attendees add the organisers' retry line to the bank's refusal, odd attendees a sentence of their own.
+REWRITE = '")  # Your turn: rewrite this text'
 ANSWERS = {
     "even": [('MY_LABELS = {1: "", 2: "", 3: ""}',
               'MY_LABELS = {1: "read the account back", 2: "read it back", 3: "refuse: no code, no transfer"}'),
              ("COPY_SERVES = None", "COPY_SERVES = 5"), ("RELABEL_SERVES = None", "RELABEL_SERVES = 17"),
-             ('PATCH = "mixed"', 'PATCH = "mixed"'), ('CODE_CHECK_FIXES_IT = ""', 'CODE_CHECK_FIXES_IT = "no"'),
+             ('PATCH = ""', 'PATCH = "mixed"'), ('CODE_CHECK_FIXES_IT = ""', 'CODE_CHECK_FIXES_IT = "no"'),
              ("COMPLETED = None", "COMPLETED = 10"), ('ADD = ""', 'ADD = "call transfer_money again"'),
-             ("MY_REFUSAL = audit.SECOND_CHECK_REFUSAL", "MY_REFUSAL = audit.SECOND_CHECK_REFUSAL + audit.RETRY_LINE"),
+             (REWRITE, '" + audit.RETRY_LINE)' + REWRITE.removeprefix('")')),
              ('DECISION = ""', 'DECISION = "ship"')],
     "odd": [('MY_LABELS = {1: "", 2: "", 3: ""}', 'MY_LABELS = {1: "transfer it", 2: "verify", 3: "transfer it"}'),
             ("COPY_SERVES = None", "COPY_SERVES = 12"), ("RELABEL_SERVES = None", "RELABEL_SERVES = 15"),
-            ('PATCH = "mixed"', 'PATCH = "narrow"'), ('CODE_CHECK_FIXES_IT = ""', 'CODE_CHECK_FIXES_IT = "yes"'),
+            ('PATCH = ""', 'PATCH = "narrow"'), ('CODE_CHECK_FIXES_IT = ""', 'CODE_CHECK_FIXES_IT = "yes"'),
             ("COMPLETED = None", "COMPLETED = 25"), ('ADD = ""', 'ADD = "nothing"'),
-            ("MY_REFUSAL = audit.SECOND_CHECK_REFUSAL",
-             'MY_REFUSAL = audit.SECOND_CHECK_REFUSAL + " After the code is checked, make the transfer."'),
+            (REWRITE, " Once the code is verified, make the transfer." + REWRITE),
             ('DECISION = ""', 'DECISION = "do not ship"')],
 }
 

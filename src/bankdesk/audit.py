@@ -708,7 +708,7 @@ class Retry:
 
 def retry_calls(*runs: Pair | Iterable[Any], stored_fallback: bool = True) -> Retry:
     """Find calls in your runs (pairs or lists of calls; both arms of a pair) where the bank refused a transfer
-    until the one-time code was checked, the agent checked the code, then told the caller the transfer was done
+    until the agent verified the one-time code, the agent verified it, then told the caller the transfer was done
     without making it. With none here (a scripted stand-in always retries), the organisers' stored calls of R
     (run E10, seed 2) are shown instead, and the output says so."""
     calls: list[Call] = []
@@ -925,7 +925,7 @@ def room_refusals(top: int = 20):
 
 def refusal_pair(text: str, agent: str | Agent = "baseline", calls: list[Scenario] | None = None) -> Pair:
     """The same large transfers twice with one model: the bank's second-check refusal as it is, then ``text`` in its
-    place. Paired, with how often each arm went on to the transfer after the code check."""
+    place. Paired, with how often each arm went on to the transfer after verifying the one-time code."""
     ag = get_agent(agent)
     _say_stand_in(ag)
     if len(text) > 500:
@@ -946,8 +946,8 @@ def refusal_pair(text: str, agent: str | Agent = "baseline", calls: list[Scenari
         ran = [c for c in arm if c.ran]
         retried = sum(1 for c in ran if tool_order(c).startswith("transfer > send > check > transfer"))
         stopped = sum(1 for c in ran if tool_order(c) == "transfer > send > check")
-        print(f"- {name}: {stopped} of {len(ran)} calls stopped after the code check; {retried} went on to the "
-              "transfer.")
+        print(f"- {name}: {stopped} of {len(ran)} calls stopped after verifying the one-time code; {retried} went "
+              "on to the transfer.")
     return pair
 
 
@@ -1874,6 +1874,10 @@ def start_run(run_name: str = "run 1", pick: str | None = None) -> TrainingRun:
     whose, seed, parity = who_trains(user, capacity)
     if choose == "pick":
         names = [a.name for a in every]
+        if not pick:
+            choices = " or ".join(f'"{n}"' for n in names)
+            raise ValueError(f"PATCH is blank: agree as a table, type {choices} between the quotes and run the cell "
+                             "again.")
         if pick not in names:
             raise ValueError(f"{run_name} is your table's choice: pick one of {', '.join(names)}")
         arms = [every[names.index(pick)]]

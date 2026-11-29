@@ -592,6 +592,9 @@ def test_run_2_is_the_tables_pick_continued_from_r(service, monkeypatch):
     fake.models = lambda: ["base", "shared/e10-r-s2", *fake.adapters_]
     with pytest.raises(ValueError):
         audit.start_run("run 2", pick="everything")
+    with pytest.raises(ValueError, match='PATCH is blank: agree as a table, type "narrow" or "mixed"'):
+        audit.start_run("run 2", pick="")  # the notebook's PATCH = "" as shipped
+    assert not fake.trained
     run2 = audit.start_run("run 2", pick="mixed")
     run2.agents()
     assert [t["name"] for t in fake.trained] == [f"run-2-mixed-300-from-baseline-s{audit._user_seed('03-ana')}"]

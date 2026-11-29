@@ -26,7 +26,8 @@ def test_every_answer_the_rehearsal_types_still_finds_its_cell():
         for old, new in rr.ANSWERS[side]:
             assert old in sources, (side, old)
     assert 'DECISION = "ship"' in rr._answered('DECISION = ""  # Your table\'s call', 0)
-    assert 'PATCH = "narrow"' in rr._answered('PATCH = "mixed"  # Your table\'s decision', 1)
+    assert 'PATCH = "narrow"' in rr._answered('PATCH = ""  # Your table\'s decision', 1)
+    assert 'PATCH = "mixed"' in rr._answered('PATCH = ""  # Your table\'s decision', 0)
 
 
 def test_one_laptop_attendee_is_timed_cell_by_cell_and_summarized(tmp_path):

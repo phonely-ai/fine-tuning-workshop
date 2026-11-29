@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import os
@@ -11,7 +12,7 @@ from pathlib import Path
 import nbformat
 import pytest
 
-from bankdesk import data, make_data
+from bankdesk import audit, data, make_data
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTENT = ROOT / "content"
@@ -101,12 +102,13 @@ def _in_order(text: str, steps: tuple[str, ...]) -> None:
     assert [text.index(s) for s in steps] == sorted(text.index(s) for s in steps)
 
 
-def test_notebook_00_starts_run_1_then_scores_one_call_and_names_four_principles():
+def test_notebook_00_starts_run_1_then_scores_one_call():
     nb00 = " ".join(c.source for c in _builder().NB00)
-    _in_order(nb00, ("audit.setup()", 'RUN1 = audit.start_run("run 1")', "audit.ledger_call()", "audit.show_call(CALL)",
-                     "audit.score_the_right_thing()", "Four principles", "Coverage, not volume",
-                     "Put the instruction where the decision is made", "Labels from what the agent heard",
-                     "One run is one draw, and audit the simulator"))
+    _in_order(nb00, ("The **room view** is the shared board", "audit.setup()", "built-in checks",
+                     'RUN1 = audit.start_run("run 1")', "audit.ledger_call()", "audit.show_call(CALL)",
+                     "50 practice calls (35 eligible callers)", "audit.score_the_right_thing()", "01_the_labels"))
+    # The principles answer later predictions, so they come at the end of the hour (notebook 03).
+    assert "Four principles" not in nb00 and "Coverage, not volume" not in nb00
 
 
 def test_notebook_01_is_experiment_1_label_predict_read_the_room():
@@ -125,13 +127,19 @@ def test_notebook_02_finds_the_break_runs_the_refusal_contest_and_decides_run_2(
                      "audit.invented_calls(UNSEEN)",
                      "audit.show_tool_examples()", 'audit.vote("code-check-fixes-it"', '("R", "unseen + code check")',
                      '("R", "unseen + no examples")', "audit.retry_calls(UNSEEN)", "audit.show_refusal(RETRY.flagged[0])",
-                     "audit.predict_refusal(COMPLETED, ADD)", "MY_REFUSAL = audit.SECOND_CHECK_REFUSAL  #",
+                     "audit.predict_refusal(COMPLETED, ADD)", "MY_REFUSAL = (",
                      "audit.refusal_pair(MY_REFUSAL", 'audit.post_result("refusal", REFUSAL, notes=MY_REFUSAL)',
                      'audit.lever_table("refusal message")', "without any training", "audit.evaluate_run2(RUN2)",
                      "audit.post_run2(PATCHED, DECISION, PATCH)", '("mixed", "sealed caller")], "E13")'))
     # Run 2 starts before anything waits on run 1 (a run 1 still queued must not hold up the table's patch).
     first_cell = next(c.source for c in _builder().NB02 if c.cell_type == "code")
     assert "working_model" not in first_cell and ".agent(" not in first_cell
+    # The table types its patch; left blank, start_run says so.
+    assert 'PATCH = ""  # Your table\'s decision: type "narrow" or "mixed"' in nb02
+    # The refusal to rewrite is written out in the cell, word for word the bank's (no variable to look up).
+    cell = next(c.source for c in _builder().NB02 if "MY_REFUSAL = (" in c.source)
+    literal = cell[cell.index("MY_REFUSAL = (") + len("MY_REFUSAL = "):cell.index("  # Your turn: rewrite this text")]
+    assert ast.literal_eval(literal) == audit.SECOND_CHECK_REFUSAL and "audit.SECOND_CHECK_REFUSAL" not in nb02
     # The cheap fixes are stored results, never rerun live; the organisers' answer comes after the attendee's own text.
     assert "arg_check=True" not in nb02 and "tool_examples=False" not in nb02
     assert nb02.index("audit.refusal_pair(MY_REFUSAL") < nb02.index('audit.lever_table("refusal message")')
@@ -140,8 +148,11 @@ def test_notebook_02_finds_the_break_runs_the_refusal_contest_and_decides_run_2(
 def test_notebook_03_shows_the_room_per_experiment_one_traffic_decision_and_the_independent_callers():
     nb03 = " ".join(c.source for c in _builder().NB03)
     _in_order(nb03, ("audit.room_run1()", "audit.room_dots()", "audit.room_refusals()", "audit.room_run2()",
+                     "RH is the organisers' final model", "event GPUs (the GPUs rented for today)",
                      "audit.traffic_decision(TRAFFIC)", "audit.haiku_comparison()", "audit.independent_callers()",
-                     "audit.show_independent_call(", "Production next steps"))
+                     "audit.show_independent_call(", "Four principles", "Coverage, not volume",
+                     "Put the instruction where the decision is made", "Labels from what the agent heard",
+                     "One run is one draw, and audit the simulator", "Production next steps"))
     assert "audit.cost_table()" not in nb03 and "audit.final_board()" not in nb03
 
 
