@@ -61,7 +61,8 @@ def _builder():
     return mod
 
 
-NOTEBOOK_NAMES = ["00_start_here", "01_audit_the_win", "02_fix_it_cheaply"]
+NOTEBOOK_NAMES = ["00_start_here", "01_levers_without_training", "02_levers_that_need_data",
+                  "03_the_room_and_production"]
 
 
 def test_notebooks_are_up_to_date_and_valid(tmp_path):
@@ -100,30 +101,41 @@ def _in_order(text: str, steps: tuple[str, ...]) -> None:
     assert [text.index(s) for s in steps] == sorted(text.index(s) for s in steps)
 
 
-def test_notebook_01_audits_the_win_in_the_order_of_the_talk():
+def test_notebook_00_scores_one_call_then_shows_where_the_hour_starts_and_what_a_call_costs():
+    nb00 = " ".join(c.source for c in _builder().NB00)
+    _in_order(nb00, ("audit.setup()", "audit.ledger_call()", "audit.show_call(CALL)", "audit.starting_point()",
+                     "audit.cost_table()", 'audit.get_agent("live")'))
+
+
+def test_notebook_01_starts_run_1_first_then_pulls_the_levers_that_need_no_training():
     nb01 = " ".join(c.source for c in _builder().NB01)
-    _in_order(nb01, ("audit.ledger_call()", "audit.show_call(CALL)", "audit.old_board()",
-                     'audit.vote("sign-the-28-november-board"', "audit.judge_of_speed()", "audit.rejudge_haiku()",
-                     "audit.haiku_wrong_changes()", "audit.show_wrong_change(", "audit.winner_pair()",
-                     "audit.haiku_same_calls()", 'audit.run_pair("baseline", caller_wording=audit.UNSEEN)',
-                     "audit.stored_tuned_pair()", "audit.unseen_full_set()", "audit.invented_calls(UNSEEN)",
-                     "audit.show_call(BREAK.flagged[0])", "audit.show_call(BREAK.flagged[1])",
-                     'audit.vote("board-you-would-sign"', 'audit.vote("where-the-fix-lives"'))
-    # Both fine-tuned models are named: the winner (the expert's calls) and the baseline R (relabelled logs).
-    assert "the 28 November winner" in nb01 and "the baseline R" in nb01
+    _in_order(nb01, ('RUN1 = audit.start_run("run 1")', "audit.score_the_right_thing()",
+                     'base={"guards": False}, guards=True', 'audit.lever_table("code checks")',
+                     "prompt=audit.readback_prompt()", 'audit.lever_table("prompt")', "audit.prompt_with(MY_RULE_2)",
+                     "clean_transcript=True", 'audit.lever_table("perfect transcript")', "RUN1.status()"))
+    # Every lever without training runs on the bank's live model.
+    assert nb01.count('audit.run_pair("live"') == 4
 
 
-def test_notebook_02_tries_the_cheap_fixes_first_then_the_weights_and_predicts_before_it_reveals():
+def test_notebook_02_evaluates_run_1_finds_the_breaks_and_starts_run_2_before_the_cheap_fixes():
     nb02 = " ".join(c.source for c in _builder().NB02)
-    _in_order(nb02, ("audit.train_patch()", "arg_check=True", '("R", "unseen + code check")', 'show_e9_call("code check")',
-                     "tool_examples=False", '("R", "unseen + no examples")', 'show_e9_call("no examples")',
-                     "a habit, not a rule", 'audit.vote("which-training-data"', "audit.fix_table(",
-                     'show_e9_call("habit callers")', 'audit.compare("baseline", "fix"', "PATCH_RUN.status()",
-                     "audit.show_corrected_call(PATCH_RUN)", "PATCH_RUN.wait()", "audit.patch_board(PATCH)",
-                     '("R+patch", "unseen")', 'audit.vote("table-patch"', "audit.final_board()"))
-    # Both cheap fixes run on the unseen caller, the same calls as the break; the patch starts first.
-    assert nb02.count('base={"caller_wording": audit.UNSEEN}') == 2
-    assert nb02.index("PATCH_RUN = audit.train_patch()") < nb02.index("arg_check=True")
+    _in_order(nb02, ('audit.start_run("run 1")', "RUN1.agents()", 'audit.compare(MODELS["copy"], MODELS["relabel"])',
+                     'audit.post_result("lever1"', "audit.seed_note()", 'audit.lever_table("relabel")',
+                     "audit.show_copy_vs_relabel()", 'audit.lever_table("selection")',
+                     '("R+patch", "default caller"), "E10"', 'audit.run_pair(MODELS["relabel"], caller_wording=audit.UNSEEN)',
+                     'audit.post_result("lever5"', "audit.unseen_full_set()", "audit.invented_calls(UNSEEN)",
+                     "audit.show_tool_examples()", "audit.retry_calls(UNSEEN)", 'audit.lever_table("refusal message")',
+                     'RUN2 = audit.start_run("run 2")', "arg_check=True", 'show_e9_call("code check")',
+                     "tool_examples=False", 'show_e9_call("no examples")', "A habit, not a rule", "RUN2.agent()",
+                     'audit.post_result("lever6"', '("RH", "sealed caller")], "E10")', 'show_e9_call("habit callers")'))
+    # Both cheap fixes run on the unseen caller, the same calls as the break; every single run has the seed note.
+    assert nb02.count('base={"caller_wording": audit.UNSEEN}') == 2 and nb02.count("audit.seed_note()") == 3
+
+
+def test_notebook_03_pools_the_room_then_cost_the_locked_results_and_production():
+    nb03 = " ".join(c.source for c in _builder().NB03)
+    _in_order(nb03, ("audit.room_levers()", "audit.cost_table()", "audit.final_board()",
+                     "What changes at production scale", 'audit.vote("first-lever-on-monday"'))
 
 
 def test_every_notebook_runs_headless_in_under_two_minutes(tmp_path):

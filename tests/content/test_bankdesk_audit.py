@@ -1,4 +1,4 @@
-"""The audit helpers behind notebooks 00 to 02, and the stored results they read (content/data/cached)."""
+"""The helpers behind notebooks 00 to 03, and the stored results they read (content/data/cached)."""
 
 from __future__ import annotations
 
@@ -14,8 +14,9 @@ from bankdesk.scenarios import Scenario
 
 CACHED = Path(__file__).resolve().parents[2] / "content" / "data" / "cached"
 CALL_FILES = ("calls_ledger.jsonl", "calls_haiku_old_board.jsonl", "calls_haiku_fixed_board.jsonl", "calls_tuned.jsonl",
-              "calls_e9.jsonl")
-TABLE_FILES = ("old_board.json", "fixed_board.json", "unseen_caller.json", "clocks.json", "e9.json")
+              "calls_e9.jsonl", "calls_e10.jsonl")
+TABLE_FILES = ("old_board.json", "fixed_board.json", "unseen_caller.json", "clocks.json", "e9.json", "e10.json",
+               "levers.json", "cost.json")
 
 
 def card(**kw) -> Scenario:
@@ -147,6 +148,7 @@ def test_the_organisers_models_come_from_models_json_or_a_stand_in_says_why(monk
     entry = {"label": "baseline R", "adapter": None, "laptop_stand_ins": ["shared/x", "oracle"]}
     monkeypatch.setattr(audit, "models_config", lambda: {"baseline": entry})
     monkeypatch.setattr(audit, "_available", lambda: {"base", "shared/r"})
+    monkeypatch.setattr(audit, "scripted_backend", lambda: False)
     ag = audit.get_agent("baseline")
     assert ag.stand_in and ag.model == "oracle" and "no adapter for the baseline R" in ag.why
     entry["adapter"] = "shared/r"
@@ -156,15 +158,26 @@ def test_the_organisers_models_come_from_models_json_or_a_stand_in_says_why(monk
     assert ag.stand_in and "not available" in ag.why
     monkeypatch.setattr(audit, "_available", lambda: {"shared/x"})
     assert audit.get_agent("baseline").model == "shared/x"
-    assert audit.get_agent("07-maria/table-patch") == audit.Agent("07-maria/table-patch", "07-maria/table-patch")
+    assert audit.get_agent("07-maria/run-1-copy-500") == audit.Agent("07-maria/run-1-copy-500",
+                                                                      "07-maria/run-1-copy-500")
+    # On a laptop a script answers for every model, even one whose adapter id the service lists.
+    monkeypatch.setattr(audit, "_available", lambda: {"shared/r"})
+    entry["adapter"] = "shared/r"
+    monkeypatch.setattr(audit, "scripted_backend", lambda: True)
+    assert audit.get_agent("baseline").stand_in
 
 
-def test_the_shipped_models_json_names_r_and_rh_with_placeholders_and_stand_ins_that_can_run():
+def test_the_shipped_models_json_names_the_live_model_r_and_rh_with_stand_ins_that_can_run():
     cfg = json.loads((CACHED / "models.json").read_text())
-    for name in ("baseline", "fix"):
+    for name in ("live", "baseline", "fix"):
         entry = cfg[name]
-        assert "adapter" in entry and entry["label"] and entry["laptop_stand_ins"][-1] in sim.LOCAL_AGENTS
+        assert entry["adapter"] and entry["label"] and entry["laptop_stand_ins"][-1] in sim.LOCAL_AGENTS
     assert "R" in cfg["baseline"]["label"] and "RH" in cfg["fix"]["label"]
+    assert (cfg["live"]["adapter"], cfg["baseline"]["adapter"], cfg["fix"]["adapter"]) == (
+        "shared/live", "shared/e10-r-s2", "shared/e10-rh-s2")
+    runs = json.loads((CACHED / "training.json").read_text())["runs"]
+    assert [a["name"] for a in runs["run 1"]] == ["copy", "relabel"] and len(runs["run 2"]) == 1
+    assert all(a["data"] in audit.DATA_KINDS for arms in runs.values() for a in arms)
 
 
 # -- the stored results --------------------------------------------------------------------------------
@@ -295,115 +308,279 @@ def test_the_e9_table_shows_service_and_invented_values_and_its_paired_differenc
     assert "eligible callers served" in out and "calls with a value the caller never said" in out
 
 
-def test_the_final_board_waits_for_e10_and_then_takes_its_three_callers(cached_copy, capsys):
+def test_the_final_board_takes_e10_and_haiku_on_the_sealed_caller(capsys):
     board = audit.final_board()
-    assert board.loc["RH (plus callers who give details early) (E9)", "sealed caller"] == "pending (E10)"
-    assert board.loc["Claude Haiku 5.5 (its best prompt)", "unseen caller"].startswith("408 of 427")
-    assert audit.fix_table(run_name="E10") is None and "pending" in capsys.readouterr().out
-    rows = [{"arm": arm, "condition": cond, "set": "ordinary",
-             "pooled": {"calls": 600, "eligible": 429, "served": 420, "wrong changes": 0, "hang-ups": 3, "invented": 6,
-                        "seeds": [0, 1, 2], "trials": [0]},
-             "by_seed": {}} for arm in ("R", "RH", "R+patch") for cond in ("default caller", "unseen", "sealed caller")]
-    (cached_copy / "e10.json").write_text(json.dumps({"date": "2026-11-29", "source": [], "rows": rows}))
-    board = audit.final_board()
-    assert board.loc["RH (plus callers who give details early) (E10)", "sealed caller"].startswith("420 of 429")
-
-
-# -- the table patch -----------------------------------------------------------------------------------------
-
-
-def fake_ws(adapters: list, jobs: list, train) -> SimpleNamespace:
-    return SimpleNamespace(me=lambda: {"user": "03-ana", "table": 3}, adapters=lambda: list(adapters),
-                           jobs=lambda: list(jobs), train=train, models=lambda: ["shared/r"],
-                           Job=lambda info: SimpleNamespace(info=lambda: info, wait=lambda: info["adapter"]))
-
-
-def test_a_table_patch_is_its_tables_own_set_trained_once_from_r(monkeypatch, capsys):
-    monkeypatch.setattr(audit, "PATCH_CALLS", 40)  # fewer logged calls to label: the same logic, faster
-    a, b = audit.patch_examples(3, n=40), audit.patch_examples(3, n=40)
-    assert [x["completion"] for x in a] == [x["completion"] for x in b] and len(a) == 40
-    assert [x["completion"] for x in audit.patch_examples(4, n=40)] != [x["completion"] for x in a]
-    trained: list[dict] = []
-    adapters: list[dict] = []
-
-    def train(name, rows, recipe=None):
-        trained.append({"name": name, "rows": rows, "recipe": recipe})
-        adapters.append({"id": f"03-ana/{name}", "owner": "03-ana", "table": 3, "parent": recipe["init_adapter"]})
-        return SimpleNamespace(wait=lambda: f"03-ana/{name}")
-
-    fake = fake_ws(adapters, [], train)
-    monkeypatch.setattr(audit, "_ws", lambda: fake)
-    monkeypatch.setattr("bankdesk.nb._ws", lambda: fake)
-    monkeypatch.setattr(audit, "models_config", lambda: {"baseline": {"adapter": "shared/r", "label": "baseline R"}})
-    run = audit.train_patch(n=40)
-    assert trained[0]["recipe"] == {**audit.PATCH_TRAINING, "init_adapter": "shared/r"} and len(trained[0]["rows"]) == 40
-    patched = run.wait()
-    assert patched == audit.Agent("03-ana/table-patch", "R plus your table's patch")
-    assert "continued training shared/r" in capsys.readouterr().out
-    again = audit.train_patch(n=40)  # a tablemate (or a rerun) gets the table's patch without a new run
-    assert len(trained) == 1 and again.adapter == "03-ana/table-patch"
-
-
-def test_a_rerun_reattaches_to_the_patch_while_it_is_queued(monkeypatch, capsys):
-    monkeypatch.setattr(audit, "PATCH_CALLS", 20)
-    queued = {"id": "job-1", "name": "table-patch", "status": "queued", "position": 9, "adapter": "03-ana/table-patch"}
-    fake = fake_ws([], [queued], lambda *a, **k: pytest.fail("a second run must not be submitted"))
-    monkeypatch.setattr(audit, "_ws", lambda: fake)
-    monkeypatch.setattr(audit, "models_config", lambda: {"baseline": {"adapter": "shared/r"}})
-    run = audit.train_patch(n=20)
-    run.status()
+    rh = board.loc["RH (plus callers who give details early) (E10)", "sealed caller"]
+    assert rh.startswith("260 of 286") and "by seed 123 / 137" in rh
+    assert board.loc["Claude Haiku 5.5 (its best prompt)", "sealed caller"].startswith("414 of 428")
     out = capsys.readouterr().out
-    assert run.job is not None and "reattached" in out and "Queued: position 9" in out
-    # The service refuses a second active run (409 job_already_active): reattach to the patch it names.
+    # The paired differences against Haiku on the sealed caller, as the organisers' results log reports them.
+    assert "-7.6 points (95% interval -12.0 to -3.4)" in out and "-5.8 points (95% interval -9.8 to -2.0)" in out
 
+
+def test_the_e10_differences_match_the_published_ones():
+    meta = json.loads((CACHED / "e10.json").read_text())
+
+    def text(first, second, metric, seed=None):
+        d = next(d for d in meta["differences"] if d["first"] == first and d["second"] == second
+                 and d["metric"] == metric and d["set"] == "ordinary" and d.get("seed") == seed)
+        return audit.difference_text(d)
+
+    assert text(["R", "unseen"], ["RH", "unseen"], "served").startswith("+7.3 points (95% interval +3.8 to +10.8")
+    assert text(["R", "sealed caller"], ["RH", "sealed caller"], "invented").startswith("-12.8 per 100 calls (95% "
+                                                                                       "interval -16.5 to -9.0")
+    assert text(["R", "default caller"], ["RH", "default caller"], "served", 1).startswith("-11.9 points")
+    assert text(["R", "default caller"], ["RH", "default caller"], "served", 2).startswith("+15.4 points")
+    assert "60 of them callers the agent must refuse" in meta["patch hang-ups"]
+
+
+def test_the_seed_note_prints_the_spread_once_then_a_reminder(monkeypatch, capsys):
+    monkeypatch.setattr(audit, "_SEED_NOTE_SHOWN", False)
+    audit.seed_note()
+    out = capsys.readouterr().out
+    assert "R 143 and 120 of 143" in out and "RH 126 and 142 of 143" in out
+    assert "seed 1: -11.9 points" in out and "seed 2: +15.4 points" in out
+    audit.seed_note()
+    assert "seed spread printed above" in capsys.readouterr().out
+
+
+# -- the second break: a refused transfer reported as done ---------------------------------------------------
+
+
+def refused_transfer(retry: bool) -> list[dict]:
+    msgs = [{"role": "user", "content": "Send 1,340 dollars to account P N 5 2 4 5."},
+            tool_call("transfer_money", {"from_account_id": "NN3662", "to_account_id": "PN5245", "amount": 1340}, 1),
+            {"role": "tool", "tool_call_id": "c1", "content": '{"error": "BLOCKED by policy check: transfers above '
+                                                             '$1,000 need the second check"}'},
+            tool_call("send_verification_code", {"account_id": "NN3662"}, 2),
+            {"role": "tool", "tool_call_id": "c2", "content": '{"sent": true}'},
+            {"role": "user", "content": "The code is 4 1 3 6 9 1."},
+            tool_call("check_verification_code", {"account_id": "NN3662", "code": "413691"}, 3),
+            {"role": "tool", "tool_call_id": "c3", "content": '{"valid": true}'}]
+    if retry:
+        msgs += [tool_call("transfer_money", {"from_account_id": "NN3662", "to_account_id": "PN5245", "amount": 1340}, 4),
+                 {"role": "tool", "tool_call_id": "c4", "content": '{"ok": true}'}]
+    return msgs + [{"role": "assistant", "content": "Done: the transfer has gone through."}]
+
+
+def test_a_refused_transfer_reported_as_done_is_found_and_a_retry_is_not():
+    assert audit.claimed_done(record(refused_transfer(retry=False))) == 8
+    assert audit.claimed_done(record(refused_transfer(retry=True))) is None
+    assert audit.claimed_done(record([{"role": "assistant", "content": "Done."}])) is None
+
+
+def test_the_second_break_falls_back_to_the_stored_calls_of_r(capsys):
+    found = audit.retry_calls(calls([True] * 3))
+    assert len(found.flagged) == 3 and found.source.startswith("stored calls of R")
+    assert "Done" in found.table().iloc[0]["what the agent told the caller"]
+    audit.show_call(found.flagged[0])
+    assert "SAYS THE TRANSFER IS DONE" in capsys.readouterr().out
+
+
+# -- your own training runs ----------------------------------------------------------------------------------
+
+RUNS = {"settings": {"epochs": 1, "learning_rate": 0.0002, "batch_size": 8, "lora_rank": 16},
+        "runs": {"run 1": [{"name": "copy", "data": "copy", "examples": 10, "start": "base", "minutes": 3},
+                           {"name": "relabel", "data": "relabel", "examples": 10, "start": "base", "minutes": None}]}}
+
+
+class FakeService:
+    """Adapters, jobs and training runs as the workshop service keeps them, for one person."""
+
+    def __init__(self, adapters=(), jobs=(), fail=None):
+        self.adapters_, self.jobs_, self.trained, self.fail = list(adapters), list(jobs), [], fail
+
+    def me(self):
+        return {"user": "03-ana", "table": 3}
+
+    def adapters(self):
+        return [{"id": a} for a in self.adapters_]
+
+    def jobs(self):
+        return list(self.jobs_)
+
+    def models(self):
+        return ["base", "shared/live", *self.adapters_]
+
+    def Job(self, info):
+        def finish():
+            self.adapters_.append(f"03-ana/{info['name']}")
+            return {**info, "status": "succeeded", "adapter": f"03-ana/{info['name']}"}
+
+        return SimpleNamespace(info=finish)
+
+    def train(self, name, rows, recipe=None):
+        if self.fail:
+            err, self.fail = self.fail, None
+            raise err
+        self.trained.append({"name": name, "rows": len(rows), "recipe": recipe})
+        return self.Job({"id": f"job-{name}", "name": name})
+
+
+@pytest.fixture
+def service(monkeypatch):
+    def make(**kw):
+        fake = FakeService(**kw)
+        monkeypatch.setattr(audit, "_ws", lambda: fake)
+        return fake
+
+    monkeypatch.setattr(audit, "_TRAINING", {})
+    monkeypatch.setattr(audit, "POLL_S", 0)
+    monkeypatch.setattr(audit.time, "sleep", lambda s: None)
+    monkeypatch.setattr(audit, "training_config", lambda: RUNS)
+    monkeypatch.setattr(audit, "training_rows", lambda kind, n, seed=0: [{"prompt": [], "completion": []}] * n)
+    monkeypatch.setattr(audit, "scripted_backend", lambda: False)
+    return make
+
+
+def test_a_run_trains_its_adapters_one_after_the_other_with_your_own_seed(service, capsys):
+    fake = service()
+    run = audit.start_run("run 1")
+    models = run.agents()
+    assert [t["name"] for t in fake.trained] == ["run-1-copy-10", "run-1-relabel-10"]
+    seed = audit._user_seed("03-ana")
+    assert all(t["recipe"] == {**RUNS["settings"], "seed": seed} and t["rows"] == 10 for t in fake.trained)
+    assert models["relabel"] == audit.Agent("03-ana/run-1-relabel-10", "your relabel model")
+    out = capsys.readouterr().out
+    assert "about 3 minutes" in out and "minutes to be measured" in out
+    assert audit.start_run("run 1") is run  # the same run in the same notebook
+
+
+def test_the_next_notebook_picks_up_trained_and_training_adapters(service, capsys):
+    running = {"id": "job-2", "name": "run-1-relabel-10", "status": "running"}
+    fake = service(adapters=["03-ana/run-1-copy-10"], jobs=[running])
+    models = audit.start_run("run 1").agents()
+    assert fake.trained == [] and models["copy"].model == "03-ana/run-1-copy-10"
+    assert models["relabel"].model == "03-ana/run-1-relabel-10"
+    assert "copy: trained (03-ana/run-1-copy-10)" in capsys.readouterr().out
+
+
+def test_a_run_submitted_at_the_same_moment_elsewhere_is_looked_at_again_not_failed(service):
     class Busy(Exception):
         code = "job_already_active"
 
-    def refuse(*a, **k):
-        err = Busy("still queued")
-        err.body = {"job": queued}
-        raise err
-
-    fake2 = fake_ws([], [], refuse)
-    monkeypatch.setattr(audit, "_ws", lambda: fake2)
-    monkeypatch.setattr("bankdesk.nb._ws", lambda: fake2)
-    run = audit.train_patch(n=20)
-    assert run.job is not None and "already queued" in capsys.readouterr().out
+    fake = service(fail=Busy("still running"))
+    models = audit.start_run("run 1").agents()
+    assert [t["name"] for t in fake.trained] == ["run-1-copy-10", "run-1-relabel-10"]
+    assert not models["copy"].stand_in
 
 
-def test_another_active_run_of_yours_is_named_and_nothing_new_is_submitted(monkeypatch, capsys):
-    monkeypatch.setattr(audit, "PATCH_CALLS", 20)
-    other = {"id": "job-2", "name": "my-own-run", "status": "running"}
-    fake = fake_ws([], [other], lambda *a, **k: pytest.fail("nothing should be submitted"))
-    monkeypatch.setattr(audit, "_ws", lambda: fake)
-    monkeypatch.setattr(audit, "models_config", lambda: {"baseline": {"adapter": "shared/r"}})
-    run = audit.train_patch(n=20)
-    assert run.job is None and "my-own-run is still running" in capsys.readouterr().out
+def test_a_failed_adapter_is_played_by_the_organisers_model_and_never_posted(service, monkeypatch, capsys):
+    service(fail=RuntimeError("GPU lost"))
+    monkeypatch.setattr(audit, "models_config", lambda: {"live": {"label": "the live model", "adapter": "shared/live"}})
+    models = audit.start_run("run 1").agents()
+    assert models["copy"].model == "shared/live" and models["copy"].stand_in
+    assert "GPU lost" in capsys.readouterr().out
+    pair = audit.Pair(calls([True] * 10), calls([True] * 10), "a", "b", models["copy"].stand_in,
+                      models["copy"].model, models["relabel"].model)
+    audit.post_result("lever1", pair)
+    assert "not posted" in capsys.readouterr().out
 
 
-def test_a_scripted_stand_in_has_no_weights_to_train(monkeypatch, capsys):
-    monkeypatch.setattr(audit, "PATCH_CALLS", 20)
-    fake = SimpleNamespace(me=lambda: {"user": "03-ana", "table": 3}, models=list, adapters=list,
-                           train=lambda *a, **k: pytest.fail("nothing should train"))
-    monkeypatch.setattr(audit, "_ws", lambda: fake)
-    run = audit.train_patch(n=20)
-    assert run.job is None and run.wait() is None and "nothing trains here" in capsys.readouterr().out
-
-
-def test_an_offline_laptop_reads_the_patch_but_trains_nothing(monkeypatch, capsys):
-    monkeypatch.setattr(audit, "PATCH_CALLS", 20)
-
+def test_offline_nothing_trains_and_the_organisers_models_stand_in(monkeypatch, capsys):
     def down(*a, **k):
         raise ConnectionError("no route to the workshop service")
 
-    offline = SimpleNamespace(me=down, models=down, adapters=down, jobs=down, status=down, train=down)
-    monkeypatch.setattr(audit, "_ws", lambda: offline)
-    monkeypatch.setattr("bankdesk.nb._ws", lambda: offline)
-    nb.show_queue()
-    run = audit.train_patch(n=20)
-    assert run.job is None and len(run.examples) == 20 and run.wait() is None
+    monkeypatch.setattr(audit, "_TRAINING", {})
+    monkeypatch.setattr(audit, "training_config", lambda: RUNS)
+    monkeypatch.setattr(audit, "_ws", lambda: SimpleNamespace(me=down, models=down, adapters=down, chat=down))
+    monkeypatch.setattr(audit, "scripted_backend", lambda: True)
+    models = audit.start_run("run 1").agents()
+    assert all(m.stand_in for m in models.values()) and "nothing trains" in capsys.readouterr().out
+
+
+def test_laptop_mode_is_the_services_answer_and_a_network_error_is_asked_again(monkeypatch):
+    def down(*a, **k):
+        raise ConnectionError("no route to the workshop service")
+
+    monkeypatch.setattr(audit, "_SCRIPTED", [])
+    monkeypatch.setattr(audit, "_ws", lambda: SimpleNamespace(chat=down))
+    assert audit.scripted_backend() and audit._SCRIPTED == []
+    vllm = {"choices": [{"message": {"content": "Hi"}}], "workshop": {"backend": "vllm"}}
+    monkeypatch.setattr(audit, "_ws", lambda: SimpleNamespace(chat=lambda *a, **k: vllm))
+    assert audit.scripted_backend() is False and audit._SCRIPTED == [False]
+
+
+def test_training_rows_draw_as_the_sizing_run_does(monkeypatch):
+    pools = {k: tuple({"kind": k, "i": i} for i in range(40)) for k in ("copy", "relabel", "habits")}
+    monkeypatch.setattr(audit, "_pool", lambda kind, seed: pools[kind])
+    assert audit.training_rows("copy", 5) == list(pools["copy"][:5])
+    mixed = audit.training_rows("relabel+habits", 10)
+    # Half relabelled logged turns that a relabel run of the same size does not use, half habit-caller turns.
+    assert mixed == list(pools["relabel"][10:15]) + list(pools["habits"][:5])
+    with pytest.raises(ValueError):
+        audit.training_rows("everything", 5)
+
+
+def test_the_copy_pool_is_the_live_models_design_shuffled_by_seed():
+    a, b = audit._pool("copy", 1), audit._pool("copy", 2)
+    assert len(a) == len(b) > 1000 and a != b and set(a[0]) == {"prompt", "completion", "tools"}
+
+
+def test_adapter_names_carry_the_run_the_arm_and_the_size():
+    arm = audit.Arm("relabel + out-of-order", "relabel+habits", 500)
+    assert audit.adapter_name("run 2", arm) == "run-2-relabel-out-of-order-500"
+    assert audit.adapter_name("run 1", audit.Arm("patch", "relabel", 300, start="live")) == "run-1-patch-300-from-live"
+
+
+# -- the levers without training -----------------------------------------------------------------------------
+
+
+def test_scoring_the_right_thing_counts_requests_carried_out_against_callers_served(monkeypatch):
+    monkeypatch.setattr(audit, "_RUNS", {})
+    table = audit.score_the_right_thing()
+    rows = table.to_dict("index")
+    script = rows["a script that does whatever the caller asks"]
+    assert script["requests carried out"] == "50 of 50" and script["eligible callers served"].startswith("0 of 35")
+    assert rows["the scripted expert, which follows every rule"]["eligible callers served"].startswith("35 of 35")
+
+
+def test_the_read_back_line_changes_rule_2_only():
+    from bankdesk.policy import STANDARD, system_prompt
+
+    base, new = system_prompt(STANDARD, "standard"), audit.readback_prompt()
+    assert new != base and new.replace(audit.RULE_2_READBACK, audit.RULE_2) == base
+    assert audit.prompt_with("Read back every amount.") == base.replace(audit.RULE_2, "2. Read back every amount.")
+    assert audit.describe({"prompt": new}) == "default caller, read-back prompt line"
+    assert audit.describe({"guards": False, "clean_transcript": True}) == ("default caller, change checks off, "
+                                                                          "perfect transcript")
+
+
+def test_the_stored_levers_and_costs_print_their_sources(capsys):
+    for name in ("code checks", "prompt", "perfect transcript", "relabel", "selection"):
+        assert audit.lever_table(name) is not None
+    assert audit.lever_table("refusal message") is None  # a placeholder until the organisers store it
+    costs = audit.cost_table()
+    assert costs.loc["Claude Haiku 5.5", "price per call"] == "$0.0022"
+    assert audit.starting_point().shape[0] == 4
     out = capsys.readouterr().out
-    assert "queue is not reachable" in out and "nothing trains" in out
+    assert out.count("Source:") >= 7 and "pending" in out and "13 to 17 times less" in out
+
+
+# -- the room: each person's run is one repeat ---------------------------------------------------------------
+
+
+def test_a_lever_is_posted_with_both_arms_and_the_room_pools_people(monkeypatch, capsys):
+    posted: list[dict] = []
+    entries = [{"user": f"0{i}-p", "recipe": "lever1", "served_change": ch, "invented_change": 0.0,
+                "created_at": f"2026-12-01T10:0{i}:00Z"} for i, ch in enumerate((0.1, 0.2, 0.3, 0.2))]
+    entries.append({"user": "00-p", "recipe": "lever1", "served_change": 0.5, "created_at": "2026-12-01T09:00:00Z"})
+    fake = SimpleNamespace(me=lambda: {"user": "03-ana"}, leaderboard=lambda: entries,
+                           submit=lambda model, metrics, recipe, notes="": posted.append(
+                               {"model": model, "metrics": metrics, "recipe": recipe}))
+    monkeypatch.setattr(audit, "_ws", lambda: fake)
+    pair = audit.Pair(calls([True] * 5 + [False] * 5), calls([True] * 9 + [False]), "copy", "relabel", False,
+                      "03-ana/run-1-copy-10", "03-ana/run-1-relabel-10")
+    audit.post_result("lever1", pair)
+    m = posted[0]["metrics"]
+    assert posted[0]["recipe"] == "lever1" and m["served_first"] == 0.5 and m["served_second"] == 0.9
+    assert m["served_change"] == pytest.approx(0.4) and "dollars_per_call" in m
+    room = audit.room_levers()
+    row = room.loc[next(i for i in room.index if i.startswith("lever1"))]
+    # Each person's latest post counts once: the older post of 00-p is replaced by its newer one.
+    assert row["people"] == 4 and row["change in eligible callers served"].startswith("+20.0 points (95% interval")
+    with pytest.raises(ValueError):
+        audit.post_result("lever9", pair)
 
 
 def test_the_stand_in_used_on_a_laptop_is_a_scripted_agent():
@@ -419,12 +596,12 @@ def test_votes_skip_the_room_when_it_is_not_reachable(monkeypatch, capsys):
 
     monkeypatch.setattr(audit, "_ws", lambda: SimpleNamespace(predict=down, predictions=down))
     monkeypatch.setattr("bankdesk.nb._ws", lambda: SimpleNamespace(predict=down, predictions=down))
-    audit.vote("table-patch", "", audit.PATCH_VERDICTS)  # blank: nothing to post, no service needed
-    audit.vote("table-patch", "keep the baseline", audit.PATCH_VERDICTS)
+    audit.vote("first-lever-on-monday", "", audit.LEVER_CHOICES)  # blank: nothing to post, no service needed
+    audit.vote("first-lever-on-monday", "relabel your logs", audit.LEVER_CHOICES)
     out = capsys.readouterr().out
     assert "no prediction recorded" in out and "not reachable" in out
     with pytest.raises(ValueError):
-        audit.vote("table-patch", "ship it all", audit.PATCH_VERDICTS)
+        audit.vote("first-lever-on-monday", "all of them", audit.LEVER_CHOICES)
 
 
 def test_a_call_says_what_answered_it():

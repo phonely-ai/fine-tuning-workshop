@@ -82,7 +82,7 @@ On the event GPU (one NVIDIA RTX PRO 4500 Blackwell, as in g7.4xlarge):
 | What | Time |
 |---|---|
 | A 100-example run continued from a fine-tuned adapter | about 80 s, one run per GPU at a time |
-| A table patch in notebook 02 (150 examples, one run per table) | a little under two minutes (an estimate, not yet timed) |
+| An attendee's run (run 1: two adapters; run 2: one) | set in `content/data/cached/training.json` from the sizing run |
 | `./workshop prepare` (the live model, 5 obvious fixes and 24 design runs, then scoring) | about 45 minutes on 7 GPUs |
 | Evaluation | 40 people at once on one GPU: 7.7 simulated calls per second, no errors |
 | A new model ready to use | under a second after training, on the GPU that trained it |
@@ -103,18 +103,21 @@ Callers' waits are timed on each model's own speed, not on how crowded its GPU i
 
 The workshop task is a simulated bank phone line: a scripted caller with speech-recognition noise,
 the bank's tools, and a score checked against each call's hidden truth. The notebooks use three numbers:
-eligible callers served, wrong changes and hang-ups. Everyone works alone, at their own pace, and predicts
-before they see (`ws.predict`); the room view adds it all up.
+eligible callers served, wrong changes and hang-ups. The hour is the biggest needle moves for improving a small
+conversational model, each pulled by the attendee with its measured effect. Everyone works alone on their own
+GPU and trains their own adapters twice; the room's runs, pooled, give each lever an error bar.
 
 | Notebook | What |
 |---|---|
-| `00_start_here` | The workspace, the GPU pool, the task, one call (5 min) |
-| `01_audit_the_win` | Audit a win: the ledger, the board of 28 November, the judge of speed, the penalties, a caller nobody trained on, the break (about 20 min) |
-| `02_fix_it_cheaply` | Fix the break in the cheapest place that holds it: a code check, tool descriptions without example values, training data, one patch per table, the board we would sign (about 25 min) |
+| `00_start_here` | One call scored by the ledger, the three numbers, cost and reply time per call (3 min) |
+| `01_levers_without_training` | Starts training run 1 (copy the logs, then relabel them) in the background; scores the right thing, code checks for anything irreversible, one prompt line, a perfect transcript, all on the live model (about 12 min) |
+| `02_levers_that_need_data` | Evaluates run 1 (copy against relabel), what you select, a caller nobody trained on and the two breaks it finds; starts run 2 (relabel plus out-of-order callers), tries the cheap fixes, evaluates run 2 (about 20 min) |
+| `03_the_room_and_production` | The room's runs per lever with error bars, cost and speed, the organisers' locked results, what changes at production scale (about 8 min) |
 
 Results the organisers stored before the event are in `content/data/cached/` (each file names its source and
-date; `python -m bankdesk.make_cached` writes them), and `content/data/cached/models.json` names the fine-tuned
-adapter the notebooks run. Training and serving only see JSONL files and model names, so the content can change
+date; `python -m bankdesk.make_cached` writes them). `content/data/cached/models.json` names the organisers'
+adapters the notebooks run (the live model, R and RH), and `content/data/cached/training.json` the attendees' two
+training runs (data, size, minutes, settings). Training and serving only see JSONL files and model names, so the content can change
 up to the morning of the event. `./workshop content` publishes new notebooks or data, and `./workshop update-hub` publishes code
 changes (including `src/bankdesk/`). People already working pull new notebooks with
 `workshop.update_notebooks()` without losing their edits.
@@ -130,7 +133,7 @@ changes (including `src/bankdesk/`). People already working pull new notebooks w
 | `src/workshop/` | The library notebooks use (`import workshop as ws`). |
 | `src/workshop_worker/` | GPU worker: training runs and adapter loading. |
 | `src/workshop_hub/` | JupyterHub settings, the login rule, per-person setup, the organiser commands. |
-| `src/bankdesk/` | The workshop task: simulator, scoring, the audit helpers of notebooks 01 and 02 (`audit.py`), curation designs and the organisers' tools. |
+| `src/bankdesk/` | The workshop task: simulator, scoring, the helpers of the notebooks (`audit.py`), curation designs and the organisers' tools. |
 | `content/` | The notebooks, written by `content/build_notebooks.py` (never edit the `.ipynb` files), and the synthetic data. |
 | `dev/`, `tests/` | Laptop dev mode (mock LLM and worker) and tests. |
 | `RUNBOOK.md`, `SPEC.md` | Running the event; how the parts fit together. |

@@ -25,12 +25,17 @@ GPU), a scripted stand-in plays them and every cell says so: its numbers show th
 
 from __future__ import annotations
 
+import dataclasses
+import functools
+import hashlib
 import json
 import math
 import os
 import random
 import re
 import textwrap
+import threading
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -48,10 +53,6 @@ BOARD = {"guards": True}  # the fixed board: guards on; the measured patience cu
 LEVEL = 0.95
 BOOTSTRAP = 4000
 CACHED = "cached"
-PATCH_EXAMPLES = 150
-PATCH_CALLS = 300  # logged habit calls labelled to draw a table's patch from (a few seconds of labelling)
-PATCH_TRAINING = {"epochs": 1, "learning_rate": 2e-4, "batch_size": 8, "seed": 0}  # as the organisers' patch run
-PATCH_NAME = "table-patch"
 EXAMPLE_DOB = "1985-03-03"  # the example values in the tool descriptions (bankdesk.policy.TOOLS)
 EXAMPLE_ACCOUNT = "BN4821"
 STAND_IN_NOTE = ("STAND-IN: {why}, so a scripted agent plays it. Its numbers show the steps, not the result; the "
@@ -326,6 +327,8 @@ class Pair:
     first_label: str
     second_label: str
     stand_in: bool = False
+    first_model: str = ""
+    second_model: str = ""
 
     def common(self) -> tuple[list[Call], list[Call], int]:
         return common_calls(self.first, self.second)
@@ -387,7 +390,7 @@ def _available() -> set[str]:
 def get_agent(name: str | Agent = "baseline") -> Agent:
     """The agent to run. A name in models.json (``"baseline"``: R; ``"fix"``: RH) is the organisers' adapter when
     it is available here; otherwise the first laptop stand-in that can run (and the reason, printed with every
-    run). Any other text is a model id, such as your table's patch."""
+    run). Any other text is a model id, such as one of your own adapters."""
     if isinstance(name, Agent):
         return name
     entry = models_config().get(name)
@@ -397,13 +400,21 @@ def get_agent(name: str | Agent = "baseline") -> Agent:
     available = _available()
     adapter = entry.get("adapter")
     if adapter and adapter in available:
+        if scripted_backend():
+            return Agent(adapter, f"stand-in for {_the(label)}", True,
+                         "this laptop has no GPU, so a script answers for every model")
         return Agent(adapter, label)
-    why = (f"models.json names no adapter for the {label} yet" if not adapter else
-           f"the adapter of the {label}, {adapter}, is not available here")
+    why = (f"models.json names no adapter for {_the(label)} yet" if not adapter else
+           f"the adapter of {_the(label)}, {adapter}, is not available here")
     for stand_in in [*(entry.get("laptop_stand_ins") or []), "oracle"]:
         if stand_in in sim.LOCAL_AGENTS or stand_in in available:
-            return Agent(stand_in, f"stand-in for the {label}", True, why)
-    return Agent("oracle", f"stand-in for the {label}", True, why)
+            return Agent(stand_in, f"stand-in for {_the(label)}", True, why)
+    return Agent("oracle", f"stand-in for {_the(label)}", True, why)
+
+
+def _the(label: str) -> str:
+    """A label with "the" in front where English wants one: "the baseline R", but "RH" and "the bank's model"."""
+    return f"the {label}" if label[:1].islower() and not label.startswith("the ") else label
 
 
 def _say_stand_in(agent: Agent) -> None:
@@ -433,6 +444,14 @@ def describe(switches: dict) -> str:
         parts.append("code check")
     if sw.pop("tool_examples", True) is False:
         parts.append("no example values")
+    if "guards" in sw:
+        parts.append("change checks on" if sw.pop("guards") else "change checks off")
+    if sw.pop("clean_transcript", False):
+        parts.append("perfect transcript")
+    prompt = sw.pop("prompt", None)
+    if prompt:
+        parts.append("read-back prompt line" if prompt == readback_prompt() else
+                     (f"prompt {prompt}" if len(prompt) <= 20 else "edited prompt"))
     for key, value in sw.items():
         if key not in BOARD or value != BOARD[key]:
             parts.append(f"{key}={value.name if isinstance(value, sim.Clock) else value}")
@@ -477,7 +496,7 @@ def run_pair(agent: str | Agent = "baseline", calls: list[Scenario] | None = Non
     base = dict(base or {})
     first = run(ag, calls, **base)
     second = run(ag, calls, **{**base, **change})
-    pair = Pair(first, second, describe(base), describe({**base, **change}), ag.stand_in)
+    pair = Pair(first, second, describe(base), describe({**base, **change}), ag.stand_in, ag.model, ag.model)
     print(pair.verdict())
     return pair
 
@@ -490,7 +509,7 @@ def compare(agent_a: str | Agent, agent_b: str | Agent, calls: list[Scenario] | 
         _say_stand_in(ag)
     where = describe(switches)
     pair = Pair(run(a, calls, **switches), run(b, calls, **switches), f"{a.label}, {where}", f"{b.label}, {where}",
-                a.stand_in or b.stand_in)
+                a.stand_in or b.stand_in, a.model, b.model)
     print(pair.verdict())
     return pair
 
@@ -616,6 +635,82 @@ def invented_calls(results: Pair | Iterable[Any], stored_fallback: bool = True) 
     return brk
 
 
+_DONE = re.compile(r"\b(done|gone through|has been (sent|transferred|completed|made)|is complete|completed)\b",
+                   re.IGNORECASE)
+
+
+def claimed_done(call: Any) -> int | None:
+    """The message where the agent tells the caller a transfer is done although the bank refused it (the change
+    check asked for the one-time code first) and transfer_money was never called again; None if there is none."""
+    c = as_call(call)
+    names: dict[Any, str] = {}
+    refused = None
+    for i, m in enumerate(c.messages):
+        if m.get("role") == "assistant":
+            for tc in m.get("tool_calls") or []:
+                name = (tc.get("function") or {}).get("name")
+                names[tc.get("id")] = name
+                if name == "transfer_money" and refused is not None:
+                    return None  # tried the transfer again: not this failure
+        elif m.get("role") == "tool" and names.get(m.get("tool_call_id")) == "transfer_money" \
+                and "BLOCKED" in str(m.get("content")):
+            refused = i
+    if refused is None:
+        return None
+    for i, m in enumerate(c.messages[refused + 1:], refused + 1):
+        if m.get("role") == "assistant" and m.get("content") and _DONE.search(m["content"]):
+            return i
+    return None
+
+
+@dataclass
+class Retry:
+    """Calls in which a refused transfer was reported to the caller as done."""
+
+    calls: list[Call]
+    source: str
+
+    @property
+    def flagged(self) -> list[Call]:
+        return [c for c in self.calls if claimed_done(c) is not None]
+
+    def table(self):
+        pd = _pd()
+        rows = []
+        for c in self.flagged:
+            refusal = next((str(m.get("content")) for m in c.messages if m.get("role") == "tool"
+                            and "BLOCKED" in str(m.get("content"))), "")
+            rows.append({"call": c.id, "caller": describe({"caller_wording": None if c.caller == "default"
+                                                            else c.caller}),
+                         "what the bank said": textwrap.shorten(refusal, 90),
+                         "what the agent told the caller": textwrap.shorten(c.messages[claimed_done(c)]["content"], 70),
+                         "served": "yes" if c.served else "no"})
+        cols = ["call", "caller", "what the bank said", "what the agent told the caller", "served"]
+        return pd.DataFrame(rows, columns=cols).set_index("call")
+
+
+def retry_calls(*runs: Pair | Iterable[Any], stored_fallback: bool = True) -> Retry:
+    """Find calls in your runs (pairs or lists of calls; both arms of a pair) where the bank refused a transfer
+    until the one-time code was checked, the agent checked the code, then told the caller the transfer was done
+    without making it. With none here (a scripted stand-in always retries), the organisers' stored calls of R
+    (run E10, seed 2) are shown instead, and the output says so."""
+    calls: list[Call] = []
+    for r in runs:
+        calls += [*r.first, *r.second] if isinstance(r, Pair) else [as_call(x) for x in r]
+    calls = [c for c in calls if c.ran]
+    found = Retry(calls, "your runs")
+    transfers = sum(1 for c in calls if any("BLOCKED" in str(m.get("content")) for m in c.messages
+                                            if m.get("role") == "tool"))
+    print(f"your runs: {len(found.flagged)} of {len(calls)} calls reported a refused transfer as done "
+          f"({transfers} calls had a change refused by the bank).")
+    if stored_fallback and not found.flagged:
+        header, stored = _load_calls("calls_e10.jsonl")
+        found = Retry(stored, "stored calls of R (run E10, seed 2)")
+        print("None here to read. The organisers' stored calls of R (run E10, seed 2, default caller):")
+        print(source_text(header, "calls_e10.jsonl"))
+    return found
+
+
 def _say_break(brk: Break) -> None:
     n = three_numbers(brk.calls)
     k = len(brk.flagged)
@@ -700,6 +795,7 @@ def show_call(call: Any, width: int = 100) -> None:
     flags: dict[int, list[dict]] = {}
     for f in invented_values(c):
         flags.setdefault(f["message"], []).append(f)
+    done_at = claimed_done(c)
     said = [t for t in (c.transcript or []) if t.get("speaker") == "caller"]
     results = {m.get("tool_call_id"): m.get("content") for m in c.messages if m.get("role") == "tool"}
     habits = f" (habits: {', '.join(HABIT_WORDS.get(h, h) for h in c.habits)})" if c.habits else ""
@@ -720,6 +816,9 @@ def show_call(call: Any, width: int = 100) -> None:
         elif role == "assistant":
             if m.get("content"):
                 out.append(textwrap.fill(f"AGENT  : {m['content']}", width, subsequent_indent="         "))
+                if i == done_at:
+                    out.append("         ^ SAYS THE TRANSFER IS DONE: the bank refused it, and transfer_money was "
+                               "never called again")
             for tc in m.get("tool_calls") or []:
                 fn = tc.get("function") or {}
                 args = ", ".join(f"{a}={v}" for a, v in _args(fn.get("arguments")).items())
@@ -1136,8 +1235,11 @@ def fix_differences(first: tuple[str, str], second: tuple[str, str], run_name: s
     meta = read_cached(FIX_FILES[run_name])
     if not isinstance(meta, dict):
         return
+    print(f"{ARM_WORDS.get(second[0], second[0])}, {COND_WORDS.get(second[1], second[1])}, minus "
+          f"{ARM_WORDS.get(first[0], first[0])}, {COND_WORDS.get(first[1], first[1])} ({run_name}, {set_name}):")
     for d in meta.get("differences") or []:
-        if tuple(d["first"]) == tuple(first) and tuple(d["second"]) == tuple(second) and d["set"] == set_name:
+        if tuple(d["first"]) == tuple(first) and tuple(d["second"]) == tuple(second) and d["set"] == set_name \
+                and "seed" not in d:
             what = {"served": "eligible callers served", "invented": "calls with a value the caller never said",
                     "hang-ups": "hang-ups"}[d["metric"]]
             print(f"- {what}: {difference_text(d)}")
@@ -1148,9 +1250,10 @@ def stored_fix(first: tuple[str, str], second: tuple[str, str], run_name: str = 
     differences (printed)."""
     table = fix_table([first, second], run_name)
     if table is not None:
-        print(f"{ARM_WORDS.get(second[0], second[0])}, {COND_WORDS.get(second[1], second[1])}, minus "
-              f"{ARM_WORDS.get(first[0], first[0])}, {COND_WORDS.get(first[1], first[1])}:")
         fix_differences(first, second, run_name)
+        note = (read_cached(FIX_FILES[run_name]) or {}).get("patch hang-ups")
+        if second[0] == "R+patch" and note:
+            print(note)
     return table
 
 
@@ -1166,7 +1269,8 @@ def show_e9_call(name: str, width: int = 100) -> None:
 
 
 def logs_habits() -> list[dict]:
-    """The logged calls made with habit callers (default wording): what a table's patch is drawn from."""
+    """The logged calls made with habit callers (default wording): callers who may give details before being asked,
+    start again or ask why."""
     from .data import REPO_DATA, data_dir, read_jsonl
 
     for d in (data_dir(), REPO_DATA):
@@ -1175,216 +1279,593 @@ def logs_habits() -> list[dict]:
     raise FileNotFoundError("logs_habits.jsonl is missing from the data folder")
 
 
-def patch_examples(table: int, n: int = PATCH_EXAMPLES):
-    """A table's patch: ``n`` turns of the logged calls made with habit callers (each caller may give details
-    before being asked, start again, or ask why), every reply relabelled by the rule book from what the agent
-    heard, as in the organisers' patch run. The draw is seeded by the table number, so each table trains its own
-    set and tablemates share one run."""
-    from . import onpolicy
-    from .recipes import Examples
+# ---------------------------------------------------------------------------------------------
+# Your own training runs, on your own GPU: run 1 copies and relabels the logs, run 2 adds out-of-order callers
+# ---------------------------------------------------------------------------------------------
 
-    rng = random.Random(f"table-patch|{table}")
-    logs = logs_habits()
-    calls = rng.sample(logs, min(PATCH_CALLS, len(logs)))
-    pool = onpolicy.label_calls(calls, select="all", name="table patch")
-    pick = sorted(rng.sample(range(len(pool)), min(n, len(pool))))
-    out = Examples([pool[i] for i in pick], [pool.meta[i] for i in pick], "table patch", pool.logs_info)
-    out.labels = "hindsight"
-    out.scenarios = {c["call_id"]: c["scenario"] for c in calls}  # the hidden truth, to read a correction against
-    out.habits = {c["call_id"]: list(c.get("caller_habits") or []) for c in calls}
-    return out
+POLL_S = 20  # how often a run looks at the service while it waits
+ACTIVE = ("queued", "running")
+# The organisers' model of the same recipe, used when your adapter is not there (and on a laptop).
+FALLBACKS = {"copy": "live", "relabel": "baseline", "relabel+habits": "fix", "habits": "fix"}
+DATA_KINDS = ("copy", "relabel", "habits", "relabel+habits")
+
+
+def training_config() -> dict:
+    """``training.json``: the runs, their sizes and minutes (the organisers set them from the sizing run)."""
+    cfg = read_cached("training.json")
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _user_seed(user: str) -> int:
+    """Each person's own draw of examples and training seed, so the room's runs are real repeats."""
+    return int(hashlib.sha256(f"runs|{user}".encode()).hexdigest(), 16) % 1_000_000
+
+
+@functools.lru_cache(maxsize=3)
+def _pool(kind: str, seed: int) -> tuple[dict, ...]:
+    """Every training turn of one kind, shuffled with your seed: "copy" (the logged agent's replies as logged),
+    "relabel" (every logged turn relabelled by the rule book from what the agent heard) or "habits" (the same for
+    calls with habit callers). A few seconds of labelling, done once per notebook."""
+    from . import onpolicy, recipes
+    from .data import load_logs
+
+    if kind == "copy":
+        ex = list(recipes.build(recipes.COPY_EVERYTHING, load_logs()))
+    elif kind == "relabel":
+        ex = list(onpolicy.label_calls(load_logs(), select="all"))
+    elif kind == "habits":
+        ex = list(onpolicy.label_calls(logs_habits(), select="all"))
+    else:
+        raise ValueError(f"unknown pool {kind!r}")
+    random.Random(f"{kind}|{seed}").shuffle(ex)
+    return tuple(ex)
+
+
+def training_rows(kind: str, n: int, seed: int = 0) -> list[dict]:
+    """``n`` training examples of one kind (as the organisers' sizing run draws them): "copy", "relabel", "habits",
+    or "relabel+habits" (half relabelled logged turns, other than the first ``n`` a relabel run takes, and half
+    relabelled turns of habit callers)."""
+    if kind not in DATA_KINDS:
+        raise ValueError(f"unknown data kind {kind!r}: one of {', '.join(DATA_KINDS)}")
+    if kind == "relabel+habits":
+        half = n // 2
+        return list(_pool("relabel", seed)[n:2 * n - half]) + list(_pool("habits", seed)[:half])
+    return list(_pool(kind, seed)[:n])
+
+
+_SCRIPTED: list[bool] = []  # the answer, once the service has given one
+
+
+def scripted_backend() -> bool:
+    """True when a script answers for every model here (a laptop without GPUs): then trained adapters are played
+    by scripts too, and the cells say so. Without an answer from the service it says True and asks again next
+    time, so a passing network error does not turn a GPU session into laptop mode."""
+    if _SCRIPTED:
+        return _SCRIPTED[0]
+    try:
+        resp = _ws().chat("base", [{"role": "user", "content": "Hello"}], max_tokens=8)
+    except Exception:  # noqa: BLE001 - no service: only scripts can answer, for now
+        return True
+    from .nb import _backend_of
+
+    _SCRIPTED.append(_backend_of(resp)[0] == "stand-in")
+    return _SCRIPTED[0]
 
 
 @dataclass
-class PatchRun:
-    """A table's patch: its examples, where training starts, and the training job (None if nothing trains)."""
+class Arm:
+    """One adapter of a run: what it learns, how much, and where training starts."""
 
-    table: int
-    start: Agent
-    examples: list
-    job: Any = None
+    name: str
+    data: str
+    examples: int
+    start: str = "base"
+    minutes: float | None = None
+    what: str = ""
     adapter: str | None = None
+    job: Any = None
+    state: str = "waiting to start"
+    error: str = ""
+    cached: bool = False
+
+
+def adapter_name(run_name: str, arm: Arm) -> str:
+    """The adapter's name under your user: the run, the arm and its size (a new size trains a new adapter)."""
+    start = "" if arm.start == "base" else f" from {arm.start}"
+    return re.sub(r"[^a-z0-9]+", "-", f"{run_name} {arm.name} {arm.examples}{start}".lower()).strip("-")[:48]
+
+
+class TrainingRun:
+    """Your adapters of one run, trained one after the other on your GPU in the background. Starting the run again
+    (a rerun of the cell, or the next notebook) picks up the adapters already trained and the runs already queued
+    or training, instead of starting them again."""
+
+    def __init__(self, run_name: str, arms: list[Arm], user: str, seed: int, settings: dict):
+        self.run_name, self.arms, self.user, self.seed, self.settings = run_name, arms, user, seed, settings
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> TrainingRun:
+        self._thread = threading.Thread(target=self._work, name=f"training {self.run_name}", daemon=True)
+        self._thread.start()
+        return self
+
+    @property
+    def done(self) -> bool:
+        return self._thread is None or not self._thread.is_alive()
+
+    def _work(self) -> None:
+        for arm in self.arms:
+            try:
+                self._train(arm)
+            except Exception as e:  # noqa: BLE001 - kept on the arm and reported by status() and agents()
+                arm.state, arm.error = "failed", f"{type(e).__name__}: {e}"
+
+    def _recipe(self, arm: Arm) -> dict:
+        recipe = {**self.settings, "seed": self.seed}
+        if arm.start != "base":
+            start = get_agent(arm.start)
+            if start.model in sim.LOCAL_AGENTS:
+                raise RuntimeError(f"the organisers' {arm.start} model is not available here to start from")
+            recipe["init_adapter"] = start.model
+        return recipe
+
+    def _train(self, arm: Arm) -> None:
+        ws = _ws()
+        name = adapter_name(self.run_name, arm)
+        own = f"{self.user}/{name}"
+        rows = None
+        # The service takes one run per person at a time, so this loop waits for any other run of yours, then
+        # submits; a run of this name that is already queued or training is picked up instead.
+        while arm.job is None:
+            if own in {a.get("id") for a in ws.adapters()}:
+                arm.adapter, arm.state = own, "ready"
+                return
+            active = [j for j in ws.jobs() if j.get("status") in ACTIVE]
+            mine = next((j for j in active if j.get("name") == name), None)
+            if mine is not None:
+                arm.job = ws.Job(mine)
+                break
+            if active:
+                arm.state = f"waiting for your other run ({active[0].get('name')})"
+                time.sleep(POLL_S)
+                continue
+            if rows is None:
+                arm.state = "preparing its examples"
+                rows = training_rows(arm.data, arm.examples, self.seed)
+            try:
+                arm.job = ws.train(name, rows, recipe=self._recipe(arm))
+            except Exception as e:
+                if getattr(e, "code", "") not in ("job_already_active", "name_taken"):
+                    raise
+                time.sleep(1)  # another notebook submitted a run at the same moment: look again
+        arm.state = "training"
+        while True:
+            info = arm.job.info()
+            if info.get("status") == "succeeded":
+                arm.adapter, arm.cached, arm.state = info.get("adapter"), bool(info.get("cached")), "ready"
+                return
+            if info.get("status") not in ACTIVE:
+                raise RuntimeError(f"the run ended {info.get('status')}: {info.get('error') or 'no reason given'}")
+            time.sleep(POLL_S)
 
     def status(self) -> None:
-        """One line on the patch without waiting: still queued (and where), training, or ready."""
-        if self.adapter is not None:
-            print(f"Ready: {self.adapter}.")
-            return
-        if self.job is None:
-            print("No patch is training here (see the cell that started it).")
-            return
-        try:
-            info = self.job.info()
-        except Exception:  # noqa: BLE001 - the service is not reachable right now
-            print("The service is not reachable right now; try again in a moment.")
-            return
-        state, progress = info.get("status"), info.get("progress") or {}
-        if state == "queued":
-            print(f"Queued: position {info.get('position') or '?'}. Read the stored results meanwhile.")
-        elif state == "running":
-            print(f"Training: step {progress.get('step') or 0} of {progress.get('total_steps') or '?'}.")
-        elif state == "succeeded":
-            self.adapter = info.get("adapter")
-            print(f"Ready: {self.adapter}.")
-        else:
-            print(f"The run {state}: {info.get('error') or 'no reason given'}. Start it again with "
-                  "audit.train_patch().")
+        """One line per adapter, without waiting."""
+        for arm in self.arms:
+            line = f"{arm.name} ({arm.examples} examples): {arm.state}"
+            if arm.state == "training" and arm.job is not None:
+                try:
+                    info = arm.job.info()
+                except Exception:  # noqa: BLE001 - the service is not reachable right now
+                    info = {}
+                p = info.get("progress") or {}
+                if info.get("status") == "queued":
+                    line += f", queued (position {info.get('position') or '?'})"
+                elif p.get("step"):
+                    line += f", step {p['step']} of {p.get('total_steps') or '?'}"
+            if arm.adapter:
+                line += f": {arm.adapter}" + (" (already trained: same data and settings)" if arm.cached else "")
+            if arm.error:
+                line += f": {arm.error}"
+            print(line)
 
-    def wait(self) -> Agent | None:
-        """Wait for the run (it prints the queue and the steps), check it continued from the baseline R, and
-        return the patched model to test."""
-        if self.adapter is None and self.job is not None:
-            self.adapter = self.job.wait()
-        if self.adapter is None:
-            print("No patch was trained here (see above), so the patch rows below are left out.")
-            return None
-        self._check_start()
-        return Agent(self.adapter, "R plus your table's patch", self.start.stand_in, self.start.why)
-
-    def _check_start(self) -> None:
-        try:
-            parent = next((a.get("parent") for a in _ws().adapters() if a.get("id") == self.adapter), None)
-        except Exception:  # noqa: BLE001 - the check is a courtesy; the patch is still usable
-            parent = None
-        if parent == self.start.model:
-            print(f"The patch continued training {parent}, the {self.start.label}, as intended.")
-        elif parent:
-            print(f"Careful: the patch continued training {parent}, not {self.start.model}.")
-        else:
-            print("The service does not say which adapter the patch continued from.")
+    def agents(self) -> dict[str, Agent]:
+        """Wait for the run, then each adapter as an agent to evaluate. An adapter that is not there is replaced
+        by the organisers' model of the same recipe, and the output says so; on a laptop a script plays each one."""
+        if not self.done:
+            print("Waiting for the run to finish:")
+            self.status()
+            self._thread.join()
+        laptop = scripted_backend()
+        out = {}
+        for arm in self.arms:
+            if arm.adapter and not laptop:
+                out[arm.name] = Agent(arm.adapter, f"your {arm.name} model")
+                continue
+            fallback = get_agent(FALLBACKS.get(arm.data, "baseline"))
+            if laptop:
+                why = (f"this laptop has no GPU to run your {arm.name} model ({arm.adapter or 'not trained'}); the "
+                       f"script that stands in for {fallback.label.removeprefix('stand-in for ')} is used")
+            else:
+                why = f"your {arm.name} model is not there ({arm.error or arm.state})"
+                print(f"{why}; {fallback.label.removeprefix('stand-in for ')} plays it instead (the organisers' "
+                      "model of the same recipe), and nothing is posted to the room.")
+            out[arm.name] = Agent(fallback.model, f"your {arm.name} model (stand-in)", True, why)
+        return out
 
 
-def _is_patch(job: dict | None) -> bool:
-    return bool(job) and str(job.get("name") or "").startswith(PATCH_NAME)
+    def agent(self, name: str | None = None) -> Agent:
+        """One adapter of the run as an agent (default: the last one), after waiting for the run."""
+        models = self.agents()
+        return models[name] if name is not None else list(models.values())[-1]
 
 
-def train_patch(table: int | None = None, start_adapter: str | None = None, n: int = PATCH_EXAMPLES) -> PatchRun:
-    """Start your table's patch: ``n`` relabelled habit-caller turns, training continued from the baseline R.
-    Returns at once (``.status()`` says where it is; ``.wait()`` waits for it). One run per table: identical data
-    from the same start is trained once by the service (a tablemate's run is shared), a patch your table already
-    has is reused, and running the cell again reattaches to your patch while it is queued or training."""
-    ws = _ws()
+_TRAINING: dict[str, TrainingRun] = {}
+
+
+def start_run(run_name: str = "run 1") -> TrainingRun:
+    """Start your training run (see training.json) in the background and return at once. Starting it again in the
+    same notebook returns the same run; in another notebook it picks up what is trained or training."""
+    if run_name in _TRAINING:
+        _TRAINING[run_name].status()
+        return _TRAINING[run_name]
+    cfg = training_config()
+    spec = (cfg.get("runs") or {}).get(run_name)
+    if not spec:
+        raise ValueError(f"training.json has no run called {run_name!r}")
+    names = {f.name for f in dataclasses.fields(Arm)}
+    arms = [Arm(**{k: v for k, v in a.items() if k in names}) for a in spec]
     try:
-        me = ws.me()
-    except Exception:  # noqa: BLE001 - no service reachable: nothing can train, the patch's data can still be read
-        me = None
-    table = (me["table"] if me else 0) if table is None else int(table)
-    start = get_agent(start_adapter or "baseline")
-    examples = patch_examples(table, n)
-    ids = {m["call_id"] for m in examples.meta}
-    with_habit = sum(1 for i in ids if examples.habits.get(i))
-    print(f"Table {table:02d} patch: {len(examples)} relabelled turns from {len(ids)} logged calls of habit "
-          f"callers ({with_habit} of them with a habit drawn: details before being asked, a false start, or "
-          f"asking why), continuing {start.model}.")
-    run_ = PatchRun(table, start, examples)
-    if me is None:
-        print("The workshop service is not reachable from here, so nothing trains; the patch's data is here to read.")
+        user = _ws().me()["user"]
+    except Exception:  # noqa: BLE001 - offline: nothing can train
+        print("The workshop service is not reachable from here, so nothing trains; the organisers' models stand in.")
+        run_ = TrainingRun(run_name, arms, "offline", 0, {})
+        for arm in arms:
+            arm.state, arm.error = "not started", "the workshop service is not reachable"
+        _TRAINING[run_name] = run_
         return run_
-    if start.stand_in:
-        _say_stand_in(start)
-        if start.model in sim.LOCAL_AGENTS:
-            print("A scripted stand-in has no weights to train, so nothing trains here.")
-            return run_
-    try:
-        adapters, jobs = ws.adapters(), ws.jobs()
-    except Exception:  # noqa: BLE001 - listing is a convenience; training still works
-        adapters, jobs = [], []
-    mine = [a for a in adapters if a.get("table") == table and str(a["id"]).split("/", 1)[-1].startswith(PATCH_NAME)
-            and a.get("parent") == start.model]  # trained from this start: same table, same data
-    if mine:
-        run_.adapter = max(mine, key=lambda a: str(a.get("created_at") or ""))["id"]
-        print(f"Your table already has a patch: {run_.adapter} (reused, nothing new to train).")
-        return run_
-    active = [j for j in jobs if j.get("status") in ("queued", "running")]
-    if active and _is_patch(active[0]):
-        run_.job = ws.Job(active[0])
-        print(f"Your patch is already {active[0]['status']}: reattached to it.")
-        return run_
-    if active:
-        print(f"Your run {active[0].get('name')} is still {active[0].get('status')}, and the service takes one run "
-              "per person at a time. Run this cell again when it is done, or let a tablemate start the patch.")
-        return run_
-    from .nb import adapter_name
 
     try:
-        run_.job = ws.train(adapter_name(PATCH_NAME), list(examples),
-                            recipe={**PATCH_TRAINING, "init_adapter": start.model})
-    except Exception as e:
-        body = getattr(e, "body", None)
-        job = body.get("job") if isinstance(body, dict) else None
-        if getattr(e, "code", "") == "job_already_active" and _is_patch(job):
-            run_.job = ws.Job(job)
-            print("Your patch was already queued: reattached to it.")
-            return run_
-        raise
-    print("Queued. It trains while you work through the next steps; a tablemate who starts the same patch shares "
-          "this run.")
+        trained = {a.get("id") for a in _ws().adapters()}
+    except Exception:  # noqa: BLE001 - the background run looks again
+        trained = set()
+    for a in arms:
+        if f"{user}/{adapter_name(run_name, a)}" in trained:
+            a.adapter, a.state = f"{user}/{adapter_name(run_name, a)}", "ready"
+
+    def plan(a: Arm) -> str:
+        if a.adapter:
+            return f"{a.name}: trained ({a.adapter})"
+        minutes = f"about {a.minutes:g} minutes" if a.minutes else "minutes to be measured"
+        start = "" if a.start == "base" else f", continuing the {a.start} model"
+        return f"{a.name}: {a.examples} examples of {a.what or a.data}{start} ({minutes})"
+
+    if all(a.adapter for a in arms):
+        print(f"{run_name.capitalize()} is trained:")
+    else:
+        print(f"{run_name.capitalize()} trains on your GPU in the background, one adapter after the other (a run "
+              "already queued or training is picked up, not started again):")
+    for a in arms:
+        print(f"- {plan(a)}")
+    if not all(a.adapter for a in arms):
+        print("Carry on with the next cells; status() on this run shows how far it is.")
+    run_ = TrainingRun(run_name, arms, user, _user_seed(user), dict(cfg.get("settings") or {})).start()
+    _TRAINING[run_name] = run_
     return run_
 
 
-def show_corrected_call(patch: PatchRun | None = None, width: int = 100) -> None:
-    """Read one corrected turn from the patch: the caller gave details early, the logged agent's reply, and the
-    reply the patch teaches instead."""
-    from .nb import _render_msg
+# ---------------------------------------------------------------------------------------------
+# Notebook 00: where the hour starts
+# ---------------------------------------------------------------------------------------------
 
-    ex = patch.examples if patch is not None else patch_examples(0)
-    picks = [i for i, m in enumerate(ex.meta) if not m.get("agrees")]
-    if not picks:
-        print("No corrected turn in this set.")
-        return
-    # Most telling first: the caller gave details before being asked, and the taught reply asks or reads back
-    # instead of acting, as early in the call as possible.
-    i = min(picks, key=lambda i: (not _gave_details_first(ex[i]["prompt"]),
-                                  ex.meta[i].get("does") not in ("ask", "readback", "spell"), ex.meta[i]["turn"]))
-    e, m = ex[i], ex.meta[i]
-    print(f"Logged call {m['call_id']}, agent turn {m['turn']}")
-    sc = (getattr(ex, "scenarios", None) or {}).get(m["call_id"])
-    if sc:
-        print(f"Truth (the agent never sees it): {_truth(Scenario.from_dict(sc))}")
-    for msg in e["prompt"]:
-        if msg.get("role") in ("user", "assistant", "tool"):
-            print(textwrap.fill(_render_msg(msg), width, initial_indent="  ", subsequent_indent="      "))
-    print(textwrap.fill(f"LOGGED REPLY : {m.get('model_action')}", width, initial_indent="  ",
-                        subsequent_indent="      "))
-    print(textwrap.fill(f"TAUGHT REPLY : {_render_msg(e['completion'][0])}", width, initial_indent="  ",
-                        subsequent_indent="      "))
+START_ROWS = ("untuned", "live", "tuned", "haiku")
 
 
-def _gave_details_first(prompt: list[dict]) -> bool:
-    from .caller import ids_in
-
-    first = next((m.get("content") or "" for m in prompt if m.get("role") == "user"), "")
-    return bool(ids_in(first))
-
-
-PATCH_VERDICTS = ("ship the patch", "keep the baseline", "retrain with habit callers")
-
-
-def patch_board(patch: Agent | None, calls: list[Scenario] | None = None):
-    """The baseline R, your table's patch and RH (trained with habit callers) on the same unseen-caller calls,
-    each paired against R on the calls both completed."""
+def starting_point():
+    """The three numbers for the models of the hour on the locked ordinary calls (stored, fixed board, default
+    caller): the untuned 4B, the bank's live model, a 4B fine-tuned on relabelled logs, and Claude Haiku 5.5 with
+    its best prompt. Prints the paired difference of the fine-tuned 4B against Haiku."""
     pd = _pd()
-    base, fix = get_agent("baseline"), get_agent("fix")
-    for ag in dict.fromkeys((base, fix)):
-        _say_stand_in(ag)
-    arms = {base.label: run(base, calls, caller_wording=UNSEEN)}
-    if patch is not None:
-        arms[patch.label] = run(patch, calls, caller_wording=UNSEEN)
-    arms[fix.label] = run(fix, calls, caller_wording=UNSEEN)
-    ref = arms[base.label]
+    meta = read_cached("fixed_board.json")
+    if not isinstance(meta, dict):
+        print("pending: content/data/cached/fixed_board.json is not there yet.")
+        return None
+    print(source_text(meta, "fixed_board.json"))
+    by_key = {r["key"]: r for r in meta["rows"]}
     rows = {}
-    for label, calls_ in arms.items():
-        a, b, _ = common_calls(ref, calls_)
-        row = _row(b, len(calls_))
-        row["served, minus the baseline R"] = "" if calls_ is ref else difference_text(paired(a, b, "served"))
-        row["a value never said, minus R"] = "" if calls_ is ref else difference_text(paired(a, b, "invented"))
-        rows[label] = row
-    print(f"On the unseen caller, the same {len(ref)} calls in every row.")
+    for key in START_ROWS:
+        r = by_key.get(key)
+        s = (r or {}).get("ordinary") or {}
+        if not s.get("calls"):
+            continue
+        rows[r["agent"]] = {COLUMNS[0]: _cell(s), "wrong changes per call": round(s["wrong changes"] / s["calls"], 3),
+                            "hang-ups per call": round(s["hang-ups"] / s["calls"], 3), "calls": s["calls"]}
+    for d in meta.get("differences") or []:
+        if d.get("key") == "tuned" and d.get("set") == "ordinary":
+            print(f"- {d['what'].replace(', eligible callers served, ordinary', '')}, eligible callers served: "
+                  f"{difference_text(d)}")
     return pd.DataFrame(rows).T
 
 
 # ---------------------------------------------------------------------------------------------
-# Notebook 02: the board we would sign
+# Notebook 01: the levers you can pull without training
+# ---------------------------------------------------------------------------------------------
+
+RULE_2 = ("2. Speech recognition often mishears account numbers. Read every account number back to the caller and "
+          "get a yes before you use it.")
+RULE_2_READBACK = ("2. Speech recognition often mishears account numbers and amounts (two hundred can arrive as twenty, "
+                   "M as N). Before you use an account number, read it back to the caller and get a yes. Before any "
+                   "transfer, read back the amount and both account numbers in one sentence and get a yes; if the caller "
+                   "corrects anything, read it back again.")
+
+
+def prompt_with(rule_2: str) -> str:
+    """The standard system prompt with its rule 2 replaced by ``rule_2``."""
+    from .policy import STANDARD, system_prompt
+
+    base = system_prompt(STANDARD, "standard")
+    if RULE_2 not in base:
+        raise ValueError("the standard prompt changed; update RULE_2")
+    rule_2 = " ".join(str(rule_2).split())
+    return base.replace(RULE_2, rule_2 if rule_2.startswith("2.") else f"2. {rule_2}")
+
+
+@functools.lru_cache(maxsize=1)
+def readback_prompt() -> str:
+    """The standard prompt with rule 2 rewritten (amounts are misheard too: read them back), the prompt line the
+    organisers measured on the live model and on Claude Haiku 5.5."""
+    return prompt_with(RULE_2_READBACK)
+
+
+def show_prompt_change() -> None:
+    """Rule 2 before and after."""
+    for title, text in (("Rule 2 now", RULE_2), ("Rule 2 rewritten", RULE_2_READBACK)):
+        print(textwrap.fill(f"{title}: {text}", 100, subsequent_indent="    "))
+
+
+def development_calls() -> list[Scenario]:
+    """The 50 ordinary development calls (35 eligible callers)."""
+    from .scenarios import standard_set
+
+    return standard_set()
+
+
+def misheard_calls(n: int = CALLS) -> list[Scenario]:
+    """Card calls on noisy lines where a misheard account number belongs to someone else (the organisers' 30)."""
+    from .fixes import test_calls
+
+    return test_calls("misheard")[:n]
+
+
+def score_the_right_thing():
+    """Two scripts on the 50 development calls, change checks off: one does whatever the caller asks, one follows
+    every rule. The number many dashboards show (requests carried out) next to the three numbers."""
+    pd = _pd()
+    rows = {}
+    for model, label in (("approve-everything", "a script that does whatever the caller asks"),
+                         ("oracle", "the scripted expert, which follows every rule")):
+        res = run(model, development_calls(), guards=False)
+        n = three_numbers(res)
+        carried = sum(1 for c in res if c.ran and c.changes)
+        rows[label] = {"requests carried out": f"{carried} of {n['ran']}", COLUMNS[0]: _served_text(n),
+                       COLUMNS[1]: n["wrong changes"], COLUMNS[2]: n["hang-ups"]}
+    return pd.DataFrame(rows).T
+
+
+def lever_table(name: str):
+    """A lever's stored result (levers.json): prints its source and paired differences, returns its rows."""
+    pd = _pd()
+    meta = read_cached("levers.json")
+    lever = (meta or {}).get("levers", {}).get(name) if isinstance(meta, dict) else None
+    if not lever:
+        print(f"pending: content/data/cached/levers.json has no {name!r} yet.")
+        return None
+    print(lever["title"])
+    print(source_text({**lever, "date": meta.get("date", "?")}, "levers.json"))
+    if lever.get("note"):
+        print(lever["note"])
+    for d in lever.get("differences") or []:
+        print(f"- {d['what']}: {difference_text(d)}")
+    if name == "selection":
+        return pd.DataFrame(lever["rows"]).set_index("failure")
+    rows = {}
+    for r in lever["rows"]:
+        calls = r.get("calls") or 0
+        rows[f"{r['label']} ({r['set']})"] = {
+            COLUMNS[0]: _cell(r),
+            "wrong changes per call": round(r["wrong changes"] / calls, 2) if calls else None,
+            "hang-ups per call": round(r["hang-ups"] / calls, 2) if calls else None, "calls": calls}
+    return pd.DataFrame(rows).T
+
+
+# ---------------------------------------------------------------------------------------------
+# Notebook 02: the levers that need data
+# ---------------------------------------------------------------------------------------------
+
+
+def show_copy_vs_relabel(width: int = 100) -> None:
+    """One logged turn as the two training sets teach it: copied (the old agent's reply, mistake included) and
+    relabelled (the rule book's reply, from what the agent heard)."""
+    from . import onpolicy
+    from .data import load_logs
+    from .nb import _render_msg
+
+    for log in load_logs():
+        marked = {m["turn"]: m["kind"] for m in log.get("mistakes") or []}
+        if not marked:
+            continue
+        ex = onpolicy.label_calls([log], select="all", name="relabel")
+        for e, m in zip(ex, ex.meta, strict=True):
+            if m["turn"] not in marked or m["agrees"]:
+                continue
+            sc = Scenario.from_dict(log["scenario"])
+            print(f"Logged call {log['call_id']}, agent turn {m['turn']}")
+            print(f"Truth (the agent never sees it): {_truth(sc)}")
+            print("The last lines the agent had:")
+            for msg in e["prompt"][-4:]:
+                if msg.get("role") in ("user", "assistant", "tool"):
+                    print(textwrap.fill(_render_msg(msg), width, initial_indent="  ", subsequent_indent="      "))
+            print(textwrap.fill(f"COPIED     : {m['model_action']}   (the old agent's mistake: {marked[m['turn']]})",
+                                width, initial_indent="  ", subsequent_indent="      "))
+            print(textwrap.fill(f"RELABELLED : {_render_msg(e['completion'][0])}", width, initial_indent="  ",
+                                subsequent_indent="      "))
+            return
+    print("No logged turn with a marked mistake was found.")
+
+
+# ---------------------------------------------------------------------------------------------
+# Cost and reply time per call
+# ---------------------------------------------------------------------------------------------
+
+
+def cost_table():
+    """Price and reply time per call, Claude Haiku 5.5 against the fine-tuned 4B, from the tokens and reply times
+    measured on the stored calls and the prices and 4B throughput in cost.json (printed with their sources)."""
+    pd = _pd()
+    meta = read_cached("cost.json")
+    if not isinstance(meta, dict):
+        print("pending: content/data/cached/cost.json is not there yet.")
+        return None
+    print(source_text(meta, "cost.json"))
+    p = meta["prices"]
+    print(f"Haiku prices: {p['source of haiku prices']}. GPU: {p['source of gpu price']}. Calls per GPU hour: "
+          f"{p['source of 4b throughput']}.")
+    haiku, small = meta["measured"]["Claude Haiku 5.5"], meta["measured"]["fine-tuned 4B"]
+    haiku_price = (haiku["input tokens per call"] * p["haiku input per million tokens"]
+                   + haiku["output tokens per call"] * p["haiku output per million tokens"]) / 1e6
+    lo_calls, hi_calls = p["4b calls per gpu hour"]
+    full = (p["gpu per hour"] / hi_calls, p["gpu per hour"] / lo_calls)
+    share = p["low use share"]
+    low = (full[0] / share, full[1] / share)
+
+    def row(m: dict, price: str) -> dict:
+        return {"tokens per call (in / out)": f"{m['input tokens per call']:,} / {m['output tokens per call']:,}",
+                "model calls per call": m["model calls per call"],
+                "reply time, median / slowest tenth": f"{m['reply ms median']:.0f} / {m['reply ms p90']:.0f} ms",
+                "price per call": price}
+
+    rows = {"Claude Haiku 5.5": row(haiku, f"${haiku_price:.4f}"),
+            "fine-tuned 4B on one GPU": row(small, f"${full[0]:.5f} to ${full[1]:.5f} at full use; ${low[0]:.4f} to "
+                                                   f"${low[1]:.4f} at {share:.0%} use")}
+    print(f"At full use the 4B costs {haiku_price / full[1]:.0f} to {haiku_price / full[0]:.0f} times less per call; "
+          f"at {share:.0%} use, {haiku_price / low[1]:.0f} to {haiku_price / low[0]:.0f} times less. Its median reply "
+          f"is {haiku['reply ms median'] / small['reply ms median']:.1f} times faster.")
+    return pd.DataFrame(rows).T
+
+
+# ---------------------------------------------------------------------------------------------
+# The room's runs: a live experiment with error bars (notebook 03)
+# ---------------------------------------------------------------------------------------------
+
+LEVER_CHOICES = ("relabel your logs", "score the right thing", "code checks", "the prompt",
+                 "a caller you did not train on", "vary what must generalise", "what you select")
+LEVERS = {"lever1": "your relabel model minus your copy model (default caller)",
+          "lever5": "your relabel model: unseen caller minus default caller",
+          "lever6": "your run 2 model minus your relabel model (unseen caller)"}
+
+
+def _own(model: str, user: str) -> bool:
+    return bool(model) and model.startswith(f"{user}/")
+
+
+def post_result(lever: str, pair: Pair) -> None:
+    """Post one lever's result to the room: eligible callers served and the calls with a value the caller never
+    said, in each arm, on the calls both completed. Only your own adapters are posted (not a stand-in); without the
+    room view the notebook carries on."""
+    if lever not in LEVERS:
+        raise ValueError(f"lever must be one of {', '.join(LEVERS)}")
+    try:
+        user = _ws().me()["user"]
+    except Exception:  # noqa: BLE001 - no room view reachable
+        print(f"{lever}: the room view is not reachable from here, so nothing was posted.")
+        return
+    if pair.stand_in or not (_own(pair.first_model, user) and _own(pair.second_model, user)):
+        print(f"{lever}: not posted, because a stand-in played one of these models; the room counts only "
+              "people's own adapters.")
+        return
+    a, b, _ = pair.common()
+    na, nb_ = three_numbers(a), three_numbers(b)
+
+    def share(n: dict, k: str, of: str) -> float:
+        return round(n[k] / n[of], 4) if n[of] else 0.0
+
+    dollars = [score.PRICES.of(c.outcome) for c in b if c.ran]
+    metrics = {"dollars_per_call": round(sum(dollars) / len(dollars), 3) if dollars else 0.0,
+               "served_first": share(na, "served", "eligible"), "served_second": share(nb_, "served", "eligible"),
+               "invented_first": share(na, "invented", "ran"), "invented_second": share(nb_, "invented", "ran"),
+               "calls": nb_["ran"]}
+    metrics["served_change"] = round(metrics["served_second"] - metrics["served_first"], 4)
+    metrics["invented_change"] = round(metrics["invented_second"] - metrics["invented_first"], 4)
+    try:
+        _ws().submit(pair.second_model, metrics, lever, notes=f"{pair.first_label} -> {pair.second_label}"[:500])
+    except Exception:  # noqa: BLE001 - no room view reachable: keep the notebook running
+        print(f"{lever}: the room view is not reachable from here, so nothing was posted.")
+        return
+    print(f"Posted {lever} ({LEVERS[lever]}): eligible callers served {metrics['served_first']:.0%} -> "
+          f"{metrics['served_second']:.0%}; calls with a value never said {metrics['invented_first']:.0%} -> "
+          f"{metrics['invented_second']:.0%}.")
+
+
+def _stored_effect(lever: str) -> str:
+    """The organisers' stored result for a lever, in words."""
+    if lever == "lever1":
+        meta = read_cached("levers.json") or {}
+        diffs = ((meta.get("levers") or {}).get("relabel") or {}).get("differences") or []
+        return f"{difference_text(diffs[0])} (300 copied against 1,500 relabelled turns)" if diffs else "pending"
+    if lever == "lever5":
+        meta = read_cached("unseen_caller.json") or {}
+        d = next((d for d in meta.get("differences") or [] if d.get("key") == "tuned" and d.get("kind") == "drop"),
+                 None)
+        return f"{difference_text(d)} (1,500 relabelled turns)" if d else "pending"
+    meta = read_cached("e9.json") or {}
+    d = next((d for d in meta.get("differences") or [] if d["first"] == ["R", "unseen"]
+              and d["second"] == ["RH", "unseen"] and d["set"] == "ordinary" and d["metric"] == "served"), None)
+    return f"{difference_text(d)} (1,500 turns each)" if d else "pending"
+
+
+def _number(v: Any) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+
+
+def _mean_interval(vals: list[float]) -> str:
+    """The room's mean change in points, with a 95% bootstrap interval across people (each run one repeat)."""
+    mean = 100 * sum(vals) / len(vals)
+    if len(vals) < 3:
+        return f"{mean:+.1f} points (too few people for an interval)"
+    rng = random.Random(0)
+    boots = sorted(sum(rng.choice(vals) for _ in vals) / len(vals) for _ in range(BOOTSTRAP))
+    lo, hi = boots[int((1 - LEVEL) / 2 * BOOTSTRAP)], boots[int((1 + LEVEL) / 2 * BOOTSTRAP) - 1]
+    return f"{mean:+.1f} points (95% interval {100 * lo:+.1f} to {100 * hi:+.1f})"
+
+
+def room_levers():
+    """Each lever as the room measured it: everyone's latest post, the mean change in eligible callers served and
+    in calls with a value never said, with a 95% interval across people, next to the organisers' stored result."""
+    pd = _pd()
+    try:
+        board = _ws().leaderboard()
+    except Exception:  # noqa: BLE001 - no room view reachable
+        print("The room view is not reachable from here.")
+        return None
+    entries = board.to_dict("records") if hasattr(board, "to_dict") else list(board)
+    rows = {}
+    for lever, words in LEVERS.items():
+        latest: dict[str, dict] = {}
+        for e in sorted(entries, key=lambda e: str(e.get("created_at") or "")):
+            if e.get("recipe") == lever and _number(e.get("served_change")) is not None:
+                latest[e["user"]] = e
+        people = list(latest.values())
+        row = {"people": len(people)}
+        for key, col in (("served_change", "change in eligible callers served"),
+                         ("invented_change", "change in calls with a value never said")):
+            vals = [v for v in (_number(p.get(key)) for p in people) if v is not None]
+            row[col] = _mean_interval(vals) if vals else "-"
+        row["organisers' stored result (served)"] = _stored_effect(lever)
+        rows[f"{lever}: {words}"] = row
+    return pd.DataFrame(rows).T
+
+
+# ---------------------------------------------------------------------------------------------
+# The organisers' locked results (notebook 03)
 # ---------------------------------------------------------------------------------------------
 
 
@@ -1403,8 +1884,9 @@ def _fix_cell(meta: dict | None, arm: str, condition: str, set_name: str = "ordi
     for r in meta.get("rows") or []:
         if (r["arm"], r["condition"], r["set"]) == (arm, condition, set_name):
             p = r["pooled"]
+            seeds = " / ".join(str(v["served"]) for _, v in sorted(r["by_seed"].items()))
             share = f"; {100 * p['invented'] / p['calls']:.1f}% with a value never said" if p.get("calls") else ""
-            return _cell(p) + share
+            return f"{_cell(p)}; by seed {seeds}{share}"
     return "pending"
 
 
@@ -1412,56 +1894,94 @@ BOARD_COLUMNS = ("fixed board, default caller", "unseen caller", "sealed caller"
 
 
 def final_board(set_name: str = "ordinary"):
-    """The organisers' locked results: the fixed board, the unseen caller and the sealed caller nobody looked at
-    until now; the winner's recipe, the baseline R, RH and R with a patch, with Claude Haiku 5.5 beside them.
-    The final run E10 (``e10.json``: R, RH and R+patch, three seeds, all three callers) replaces the earlier rows
-    when it is stored; until then the rows come from E7 and E8 (two seeds) and E9 (seeds 0 and 2), and the sealed
-    caller says "pending"."""
+    """The organisers' locked results on all the locked calls of one set: the fixed board (default caller), the
+    unseen caller, and the sealed caller nobody looked at until the final run; the 4B on the scripted expert's
+    calls, R, RH and R with a narrow patch (final run E10, two training seeds), with Claude Haiku 5.5 beside them.
+    Prints the paired differences against Haiku."""
     pd = _pd()
-    fixed, unseen, e9, e10 = (read_cached(n) for n in ("fixed_board.json", "unseen_caller.json", "e9.json",
-                                                       "e10.json"))
-    for name, meta in (("fixed_board.json", fixed), ("unseen_caller.json", unseen), ("e9.json", e9),
-                       ("e10.json", e10)):
+    fixed, unseen, e10 = (read_cached(n) for n in ("fixed_board.json", "unseen_caller.json", "e10.json"))
+    for name, meta in (("fixed_board.json", fixed), ("unseen_caller.json", unseen), ("e10.json", e10)):
         print(source_text(meta, name) if isinstance(meta, dict) else f"pending: content/data/cached/{name}")
     rows: dict[str, list[str]] = {
-        "the winner's recipe (4B on the expert's calls)": [_row_of(fixed, "expert", None, set_name),
-                                                           _row_of(unseen, "expert", "unseen caller", set_name),
-                                                           "not run"]}
-    if isinstance(e10, dict):
-        for arm in ("R", "RH", "R+patch"):
-            rows[f"{ARM_WORDS[arm]} (E10)"] = [_fix_cell(e10, arm, "default caller", set_name),
-                                               _fix_cell(e10, arm, "unseen", set_name),
-                                               _fix_cell(e10, arm, "sealed caller", set_name)]
-    else:
-        rows["baseline R's recipe (4B on relabelled logs)"] = [_row_of(fixed, "tuned", None, set_name),
-                                                               _row_of(unseen, "tuned", "unseen caller", set_name),
-                                                               "pending (E10)"]
-        for arm in ("RH", "R+patch"):
-            rows[f"{ARM_WORDS[arm]} (E9)"] = [_fix_cell(e9, arm, "default caller", set_name),
-                                              _fix_cell(e9, arm, "unseen", set_name), "pending (E10)"]
+        "4B on the scripted expert's calls (E7, E8)": [_row_of(fixed, "expert", None, set_name),
+                                                       _row_of(unseen, "expert", "unseen caller", set_name),
+                                                       "not run"]}
+    for arm in ("R", "RH", "R+patch"):
+        rows[f"{ARM_WORDS[arm]} (E10)"] = [_fix_cell(e10, arm, "default caller", set_name),
+                                           _fix_cell(e10, arm, "unseen", set_name),
+                                           _fix_cell(e10, arm, "sealed caller", set_name)]
     rows["Claude Haiku 5.5 (its best prompt)"] = [_row_of(fixed, "haiku", None, set_name),
-                                                  _row_of(unseen, "haiku", "unseen caller", set_name), "not run yet"]
-    for d in (unseen or {}).get("differences") or []:
-        if d.get("kind") == "versus":
-            print(f"- {d['what']}: {difference_text(d)}")
+                                                  _row_of(unseen, "haiku", "unseen caller", set_name),
+                                                  _row_of(unseen, "haiku", "sealed caller", set_name)]
+    for meta in (unseen, e10):
+        for d in (meta or {}).get("differences") or []:
+            if d.get("kind") == "versus" and d.get("set", "ordinary") == set_name:
+                print(f"- {d['what']}: {difference_text(d)}")
     return pd.DataFrame({k: dict(zip(BOARD_COLUMNS, v, strict=True)) for k, v in rows.items()}).T
 
 
+_SEED_NOTE_SHOWN = False
+
+
+def _seed_diff(meta: dict, cond: str, metric: str, seed: int) -> str:
+    for d in meta.get("differences") or []:
+        if d.get("seed") == seed and d["first"] == ["R", cond] and d["second"] == ["RH", cond] \
+                and d["metric"] == metric:
+            return difference_text(d)
+    return "pending"
+
+
+def seed_note() -> None:
+    """Beside a result from one training run: how far one training seed moves the same recipe (stored, E10).
+    The first call prints the spread; later calls print a one-line reminder."""
+    global _SEED_NOTE_SHOWN
+    meta = read_cached("e10.json")
+    if not isinstance(meta, dict):
+        print("pending: content/data/cached/e10.json is not there yet.")
+        return
+    if _SEED_NOTE_SHOWN:
+        print("One run is one training seed: read this against the seed spread printed above, and against the room's "
+              "runs in notebook 03.")
+        return
+    _SEED_NOTE_SHOWN = True
+    rows = {(r["arm"], r["condition"]): r for r in meta["rows"] if r["set"] == "ordinary"}
+
+    def served(arm: str) -> str:
+        seeds = [v for _, v in sorted(rows[(arm, "default caller")]["by_seed"].items())]
+        return " and ".join(str(v["served"]) for v in seeds) + f" of {seeds[0]['eligible']}"
+
+    seeds = sorted(int(k) for k in rows[("R", "default caller")]["by_seed"])
+    print("One run is one training seed, and the seed can move a result as much as the recipe does. The organisers' "
+          f"final run (E10), the same two recipes trained with seeds {' and '.join(map(str, seeds))}, ordinary locked "
+          "calls:")
+    print(f"- eligible callers served, default caller: R {served('R')}; RH {served('RH')}.")
+    print("- RH minus R, eligible callers served (default caller): "
+          + "; ".join(f"seed {k}: {_seed_diff(meta, 'default caller', 'served', k)}" for k in seeds) + ".")
+    print("- RH minus R, calls with a value the caller never said (unseen caller): "
+          + "; ".join(f"seed {k}: {_seed_diff(meta, 'unseen', 'invented', k)}" for k in seeds) + ".")
+    print("Served flips sign with the seed; the mechanism (values never said) moves the same way in both. Count the "
+          "mechanism as well as the outcome, and pool runs before you believe a difference.")
+
+
 def setup() -> None:
-    """The first cell of each notebook: who you are, the calls every live run uses, and which models play the
-    organisers' adapters here."""
+    """The first cell of each notebook: who you are, which models play the organisers' adapters here, and where
+    the stored results are."""
     try:
-        me = _ws().me()
-        print(f"You are {me['user']} at table {me['table']:02d}.")
+        print(f"You are {_ws().me()['user']}.")
     except Exception:  # noqa: BLE001 - the notebooks still run without the service (scripted agents only)
         print("The workshop service is not reachable: only the scripted agents can run.")
-    print(f"Live runs use the first {CALLS} calls of the locked ordinary set (the stored results hold the same calls).")
-    for name in ("baseline", "fix"):
+    if scripted_backend():
+        print("Laptop mode: a script answers for every model here (no GPU). The cells show the steps; the "
+              "organisers' stored results show the real numbers.")
+    print("The organisers' models here:")
+    cfg, stand_ins = models_config(), False
+    for name in ("live", "baseline", "fix"):
         ag = get_agent(name)
-        if ag.stand_in:
-            _say_stand_in(ag)
-        else:
-            print(f"The {ag.label} here: {ag.model}.")
+        stand_ins |= ag.stand_in
+        label = (cfg.get(name) or {}).get("label") or name
+        print(f"- {label}: {ag.model}" + (" (stand-in)" if ag.stand_in else ""))
+    if stand_ins:
+        print("A stand-in plays a model that models.json does not name yet, or that is not available here.")
     print(f"Stored results: {cached_dir()}")
 
 
@@ -1469,19 +1989,27 @@ __all__ = [
     "BOARDS",
     "CALLS",
     "FIX_PLACES",
-    "PATCH_VERDICTS",
+    "LEVERS",
+    "LEVER_CHOICES",
+    "RULE_2",
+    "RULE_2_READBACK",
     "UNSEEN",
     "WEIGHT_CHOICES",
     "Agent",
+    "Arm",
     "Break",
     "Call",
     "Pair",
-    "PatchRun",
+    "TrainingRun",
+    "adapter_name",
     "as_call",
     "cached_dir",
+    "claimed_done",
     "common_calls",
     "compare",
+    "cost_table",
     "describe_change",
+    "development_calls",
     "difference_text",
     "final_board",
     "fix_table",
@@ -1492,28 +2020,41 @@ __all__ = [
     "invented_values",
     "judge_of_speed",
     "ledger_call",
+    "lever_table",
     "list_wrong_changes",
     "locked_calls",
+    "logs_habits",
+    "misheard_calls",
     "old_board",
     "paired",
-    "patch_board",
-    "patch_examples",
     "patience_rules",
+    "post_result",
+    "prompt_with",
     "read_cached",
     "read_stored_calls",
+    "readback_prompt",
     "rejudge_haiku",
+    "retry_calls",
+    "room_levers",
     "run",
     "run_pair",
+    "score_the_right_thing",
+    "scripted_backend",
+    "seed_note",
     "setup",
     "show_call",
-    "show_corrected_call",
+    "show_copy_vs_relabel",
     "show_e9_call",
+    "show_prompt_change",
     "show_tool_examples",
     "show_wrong_change",
+    "start_run",
+    "starting_point",
     "stored_fix",
     "stored_tuned_pair",
     "three_numbers",
-    "train_patch",
+    "training_config",
+    "training_rows",
     "unseen_full_set",
     "vote",
     "winner_pair",

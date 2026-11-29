@@ -148,18 +148,17 @@ while it waited fails with "the starting adapter ... changed after this run was 
 `prepare`'s last line says where its results come from: at the event it must say `real models`
 (Claude on Bedrock and the GPU workers). The room view then shows the design table.
 
-**The models and stored results of notebooks 01 and 02.** `prepare` above still trains the assets of the
-earlier notebooks (the live model, the obvious fixes, the design space); notebooks 01 and 02 use none of them.
-They need:
-1. two adapters, published so that `ws.models()` lists them, with their ids in
-   `content/data/cached/models.json`: `baseline.adapter` (R, trained on relabelled logs; table patches continue
-   training from it) and `fix.adapter` (RH, trained with habit callers). Until they are filled in, a scripted
-   stand-in plays each and every cell says so;
-2. the stored results in `content/data/cached/`, written from the organisers' simulation runs by
-   `.venv/bin/python -m bankdesk.make_cached --runs <runs folder>` (every file names its source and date). When
-   the final run is in, add `--e10 a3-e10-s0/exp/e10_calls.jsonl a3-e10-s1/exp/e10_calls.jsonl
-   a3-e10-s2/exp/e10_calls.jsonl --e10-code <commit>`; until then the final board says "pending" for the sealed
-   caller.
+**The models, runs and stored results of the notebooks.** They need:
+1. three adapters, published so that `ws.models()` lists them under the ids in
+   `content/data/cached/models.json`: `shared/live` (the live model, published by `prepare`), `shared/e10-r-s2`
+   (R: the final run's seed 2 on relabelled logs) and `shared/e10-rh-s2` (RH: seed 2 with habit callers). Publish
+   them under those ids or change the ids there. A missing one is played by a scripted stand-in and every cell
+   says so;
+2. `content/data/cached/training.json`: the two runs each attendee trains (data kind, examples, minutes,
+   settings). Set `examples` and `minutes` from the sizing run; the notebooks print them. A changed size trains
+   a new adapter (the size is in its name);
+3. the stored results in `content/data/cached/`, written from the organisers' simulation runs by
+   `.venv/bin/python -m bankdesk.make_cached --runs <runs folder>` (every file names its source and date).
 
 Then `./workshop content`. The notebooks read `models.json` from the published content first, so a later fix of
 it reaches everyone at once.
@@ -183,28 +182,29 @@ workers (see "Changing sizes").
 
 | Time | What | Organiser and room view |
 |---|---|---|
-| | Notebook 00, start here (5 min) | |
-| | Notebook 01, audit the win (about 20 min): the ledger, the board of 28 November, three attacks, the break | Room view, under "The room predicted": `sign-the-28-november-board`, then `board-you-would-sign` and `where-the-fix-lives`. |
-| | Notebook 02, fix it in the cheapest place (about 25 min): code check, tool descriptions, training data, one patch per table | Watch the queue (`./workshop admin`) when the tables start their patches. Room view: `which-training-data` and `table-patch`. |
+| | Notebook 00, start here (3 min): one call, the three numbers, cost per call | |
+| | Notebook 01, levers without training (about 12 min): starts run 1, then scoring, code checks, the prompt, a perfect transcript | Watch the jobs (`./workshop admin`): one run 1 per person. |
+| | Notebook 02, levers that need data (about 20 min): run 1 evaluated, selection, the unseen caller and its two breaks, run 2 | Leaderboard posts `lever1`, `lever5`, `lever6`. |
+| | Notebook 03, the room and production (about 8 min) | Room view: `first-lever-on-monday`. |
 | | Close | `./workshop export` after the room empties. |
 
-The speaker sets the times; the notebooks are paced for about 20 and 25 minutes of hands-on.
+The speaker sets the times; the notebooks are paced for about 3, 12, 20 and 8 minutes.
 
 **The room view** is `<hub URL>/services/workshop/leaderboard`. Add `?by=keep`, `?by=labels`,
 `?by=rules` or `?by=size` to group attendees' design results by one choice (default: by design). A table's
 score is its best member's result.
 
-**GPUs for the table patches.** One training run per table: 150 examples drawn with the table's own seed,
-continued from R. Tablemates who start it too follow the same run (the training cache), and running the cell again
-reattaches to it, so about 25 tables make about 25 real runs. Notebook 02 starts the patch in its first cells and
-tests it in step 5, after the code, prompt and training-data steps. A 150-turn patch took 87 seconds on an RTX 5090
-(run E9) and a 100-example run about 80 seconds on the event GPU; with 25 tables starting together on 7 GPUs that is
-about four rounds, so the last patch should be ready within about 8 minutes (an estimate, not yet timed at the
-event), well before step 5. With fewer GPUs, ask tables to start the patch as soon as they open the notebook.
+**GPUs for the attendees' runs.** One GPU per person. Each person trains run 1 (two adapters, one after the
+other) at the top of notebook 01 and run 2 in the middle of notebook 02, as set in `training.json`. Each draws
+their own examples and seed, so no two runs are the same and the training cache does not merge them. The service
+takes one run per person at a time; the notebooks wait for a person's other run, pick up a run already queued or
+training (a rerun, or the next notebook), and never submit it twice. With fewer GPUs than people the runs queue
+and the notebooks still work; a run that is not ready when it is needed is played by the organisers' model of the
+same recipe, the cell says so, and nothing is posted to the room for it.
 
-**Calls per run.** Notebooks 01 and 02 run the first 30 calls of the locked ordinary set, whatever
-`EVENT_CALLS` says: the stored results they are compared with hold those same calls. Each live comparison is
-two arms of 30 calls of the fine-tuned adapter.
+**Calls per run.** The live comparisons run the first 30 calls of the locked ordinary set (or a lever's
+development set: the 50 development calls, the 30 misheard-number card calls), whatever `EVENT_CALLS` says:
+the stored results they are compared with hold those same calls.
 
 **Held-back notebooks.** None now: `./workshop release-notebooks` changes nothing; it says "Nothing is held back"
 and exits with status 1.

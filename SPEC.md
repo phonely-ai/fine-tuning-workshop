@@ -71,7 +71,7 @@ from the hub URL).
 | Method, path | Body | Returns |
 |---|---|---|
 | `GET /v1/me` | | `{user, table, name}` |
-| `GET /v1/status` | | `{workers: [{id, gpu, healthy, state, loaded_adapters, inflight, max_jobs, running_jobs}], queue_length, running_jobs, base_model, event_calls, claude: {available, backend, cache_entries}}` (`event_calls`: calls per test set, as the organisers set it; notebooks 01 and 02 run a fixed 30) |
+| `GET /v1/status` | | `{workers: [{id, gpu, healthy, state, loaded_adapters, inflight, max_jobs, running_jobs}], queue_length, running_jobs, base_model, event_calls, claude: {available, backend, cache_entries}}` (`event_calls`: calls per test set, as the organisers set it; the notebooks' live comparisons run a fixed 30) |
 | `GET /v1/models` | | OpenAI list of the models this user may use |
 | `POST /v1/chat/completions` | OpenAI chat completion request (non-streaming; `stream: true` returns 400) | OpenAI chat completion response, plus header `x-workshop-latency-ms` and, for Claude, `x-workshop-cache: hit\|miss` |
 | `POST /v1/files` | multipart, field `file` (JSONL, at most 20 MB and 20,000 lines, each a JSON object; 200 MB per person in all) | `{id, filename, bytes, lines, created_at}` |
@@ -311,8 +311,8 @@ about the workshop task: `bankdesk` turns logged calls into this format.
     numbers come from (`backend`: real models, or scripted models for laptop mode and the tests, as in
     the sample file in the repo), the event and the base model. `--merge`, `--verify`, `--post-room` and
     `--warm-claude` are the steps `./workshop prepare` runs.
-  - `bankdesk.audit`: the helpers of notebooks 01 and 02. Live runs use the first 30 calls of the locked
-    ordinary set on the fixed board (guards on, measured-scale patience). `run_pair` runs one agent twice on
+  - `bankdesk.audit`: the helpers of notebooks 00 to 03. Live runs use the first 30 calls of the locked
+    ordinary set on the fixed board (guards on, measured-scale patience), or a lever's development set. `run_pair` runs one agent twice on
     the same calls (settings before and after) and `compare` two agents; both report the three numbers
     (eligible callers served, wrong changes, hang-ups) and the calls in which a tool got a value the caller
     never said, on the calls that ran in both arms, with paired differences and 95% bootstrap intervals over
@@ -323,12 +323,20 @@ about the workshop task: `bankdesk` turns logged calls into this format.
     `show_call` prints a call with the flags, the ledger (the bank's changes next to what the caller wanted) and
     the three numbers. Stored results are read from `content/data/cached/`: `fix_table`, `stored_fix` and
     `show_e9_call` show the organisers' training-data runs (E9, and E10 when stored) and `final_board` the
-    locked results. `models.json` names the organisers' adapters, `baseline` (R) and `fix` (RH)
-    (`get_agent("baseline")`); until they are filled in and available, a scripted stand-in plays them and every
-    cell says so. `train_patch` builds a table's patch (habit-caller logs relabelled by the rule book, seeded by
-    the table) and continues R on it without waiting; identical patches share one run, a rerun reattaches to the
-    queued or running patch, and `PatchRun.wait` checks that the patch continued from R. `vote` posts to the room
-    view and carries on, saying so, when the room view is not reachable.
+    locked results. `models.json` names the organisers' adapters, `live`, `baseline` (R) and `fix` (RH)
+    (`get_agent("baseline")`); when one is not available, and on a laptop (where a script answers for every
+    model), a scripted stand-in plays it and every cell says so. `start_run("run 1")` trains a person's adapters
+    of one run of `training.json` one after the other in a background thread and returns at once: deterministic
+    adapter names (run, arm, size), each person's own seed for the draw and the training, the data drawn as the
+    organisers' sizing run draws it (`training_rows`: copy, relabel, habits, relabel+habits); a rerun or the next
+    notebook picks up adapters already trained and runs already queued or training, waits for the person's other
+    active run, and looks again on a 409. `TrainingRun.agents()` waits and returns the adapters, replacing a
+    missing one by the organisers' model of the same recipe (and never posting it). The levers without training:
+    `score_the_right_thing`, `readback_prompt` and `prompt_with`, `lever_table` (stored levers), `cost_table`.
+    `retry_calls` and `claimed_done` find a refused transfer reported to the caller as done; `seed_note` puts the
+    organisers' seed spread beside a single run. `post_result` posts a lever's paired result (own adapters only)
+    and `room_levers` pools everyone's latest post per lever with a 95% bootstrap interval across people. `vote`
+    posts to the room view and carries on, saying so, when the room view is not reachable.
   - `bankdesk.make_cached`: writes `content/data/cached/` from the organisers' simulation runs (`--runs`),
     naming every file's source and date.
   - `bankdesk.fixes`: fix one failure (the earlier notebook 02; `prepare` and the scenario checks still use
@@ -348,17 +356,19 @@ about the workshop task: `bankdesk` turns logged calls into this format.
     `post` sends it to the room view with the recipe `fix:<failure>|<sources>`.
   - `bankdesk.mock_policy`: the scripted agents behind dev mode, so that `base`, adapters and `claude`
     behave differently and the notebooks show meaningful numbers without a GPU.
-- `content/notebooks/`: `00_start_here`, `01_audit_the_win`, `02_fix_it_cheaply`. Notebooks held back
+- `content/notebooks/`: `00_start_here`, `01_levers_without_training`, `02_levers_that_need_data`,
+  `03_the_room_and_production`. Notebooks held back
   until `./workshop release-notebooks` would go to `content/held/notebooks/`, optional ones to
   `content/extras/`; there are none now. `content/build_notebooks.py` writes all of them; never edit the
   `.ipynb` files.
-- Prediction questions the notebooks use: `sign-the-28-november-board`, `board-you-would-sign`,
-  `where-the-fix-lives`, `which-training-data` and `table-patch`.
+- Prediction question the notebooks use: `first-lever-on-monday`. Leaderboard recipes the notebooks post:
+  `lever1`, `lever5` and `lever6` (each with both arms' served and invented shares and their change).
 - `content/data/`: the logged calls (`logs.jsonl`, `logs_habits.jsonl`), generated by
   `python -m bankdesk.make_data`, the caller wordings, the shipped baselines, and `cached/`: the stored
-  results of notebooks 01 and 02 (small: the first 30 locked calls per condition, a few calls that show why a
-  fix holds or not, and summary tables of the full locked sets over every stored seed and trial, including the
-  training-data runs E9 and, when stored, E10) and `models.json`. All of it is synthetic.
+  results of the notebooks (small: the first 30 locked calls per condition, a few calls that show why a fix holds
+  or not, summary tables of the full locked sets over every stored seed and trial, including the training-data
+  runs E9 and E10, the levers without training, cost per call), `models.json` and `training.json`. All of it is
+  synthetic.
 
 ## Hub
 

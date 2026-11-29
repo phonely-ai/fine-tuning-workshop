@@ -31,6 +31,7 @@
     "hang-ups": 8,
     "invented": 0,
     "example date": 0,
+    "refused transfer reported done": 0,
     "seeds": [
      0,
      1
@@ -50,6 +51,7 @@
     "hang-ups": 2,
     "invented": 0,
     "example date": 0,
+    "refused transfer reported done": 0,
     "seeds": [
      0,
      1
@@ -75,6 +77,7 @@
     "hang-ups": 2,
     "invented": 0,
     "example date": 0,
+    "refused transfer reported done": 2,
     "seeds": [
      0,
      1
@@ -94,6 +97,7 @@
     "hang-ups": 4,
     "invented": 0,
     "example date": 0,
+    "refused transfer reported done": 0,
     "seeds": [
      0,
      1
@@ -119,6 +123,7 @@
     "hang-ups": 45,
     "invented": 0,
     "example date": 0,
+    "refused transfer reported done": 0,
     "seeds": [
      0,
      1
@@ -136,6 +141,7 @@
     "hang-ups": 2,
     "invented": 0,
     "example date": 0,
+    "refused transfer reported done": 0,
     "seeds": [
      0,
      1
@@ -159,6 +165,7 @@
     "hang-ups": 102,
     "invented": 21,
     "example date": 19,
+    "refused transfer reported done": 15,
     "seeds": [
      0,
      1
@@ -176,6 +183,7 @@
     "hang-ups": 19,
     "invented": 0,
     "example date": 0,
+    "refused transfer reported done": 0,
     "seeds": [
      0,
      1
@@ -199,6 +207,7 @@
     "hang-ups": 28,
     "invented": 0,
     "example date": 0,
+    "refused transfer reported done": 0,
     "seeds": [
      0
     ],
@@ -217,6 +226,7 @@
     "hang-ups": 9,
     "invented": 0,
     "example date": 0,
+    "refused transfer reported done": 0,
     "seeds": [
      0
     ],
@@ -235,9 +245,9 @@
    "set": "ordinary",
    "metric": "served",
    "calls": 143,
-   "mean": 0.0186,
-   "low": -0.0047,
-   "high": 0.0443,
+   "mean": 0.018648,
+   "low": -0.004662,
+   "high": 0.044289,
    "verdict": "no clear difference"
   },
   {
@@ -246,9 +256,9 @@
    "set": "look-alike",
    "metric": "served",
    "calls": 60,
-   "mean": 0.0472,
-   "low": 0.0167,
-   "high": 0.0806,
+   "mean": 0.047222,
+   "low": 0.016667,
+   "high": 0.080556,
    "verdict": "higher"
   },
   {
@@ -258,8 +268,8 @@
    "metric": "served",
    "calls": 143,
    "mean": 0.0338,
-   "low": 0.0163,
-   "high": 0.0548,
+   "low": 0.016317,
+   "high": 0.054779,
    "verdict": "higher"
   },
   {
@@ -268,9 +278,9 @@
    "set": "look-alike",
    "metric": "served",
    "calls": 60,
-   "mean": 0.0417,
-   "low": 0.0167,
-   "high": 0.0722,
+   "mean": 0.041667,
+   "low": 0.016667,
+   "high": 0.072222,
    "verdict": "higher"
   }
  ]

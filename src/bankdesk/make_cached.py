@@ -1,9 +1,8 @@
 """Write the stored results the audit notebooks read (``content/data/cached/``) from the organisers' runs.
 
-    python -m bankdesk.make_cached --runs /path/to/runs [--e10 FILE ...] [--out content/data/cached]
+    python -m bankdesk.make_cached --runs /path/to/runs [--out content/data/cached]
 
-``--runs`` is the folder that holds the simulation runs named in :data:`SOURCES`. ``--e10`` adds the final
-three-seed run (its ``e10_calls.jsonl`` files, one per training seed) when it is in. Every file written here names
+``--runs`` is the folder that holds the simulation runs named in :data:`SOURCES`. Every file written here names
 its source (experiment, files, simulator code, run date) and the date it was made. Calls are kept only where a
 notebook shows them: the first :data:`bankdesk.audit.CALLS` locked ordinary calls per condition, one call for the
 ledger, Claude Haiku's old-board wrong changes with the same callers on the fixed board, and a few calls that show
@@ -16,6 +15,7 @@ All of it is simulation on the synthetic bank line.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import datetime as dt
 import json
 import math
@@ -49,10 +49,44 @@ SOURCES = {
     "e9": {"file": "a3-e9-s0/exp/e9_calls.jsonl and a3-e9-s2/exp/e9_calls.jsonl", "simulator code": "fadd872",
            "run": "2026-11-29", "experiment": "E9 seeds 0 and 2 (one break, fixed in three places; seed 1's call "
                                              "file was lost): R, RH, RHW and R+patch, one trial each"},
+    "e10": {"file": "a3-e10-s1/exp/e10_calls.jsonl and a3-e10-s2/exp/e10_calls.jsonl", "simulator code": "3a55253",
+            "run": "2026-11-29", "experiment": "E10 seeds 1 and 2 (the final run; seed 0's files were lost): R, RH and "
+                                              "R+patch trained afresh, on the default, unseen and sealed callers, one "
+                                              "trial per seed"},
+    "haiku_sealed": {"file": "e1_haiku/locked_calls.jsonl", "simulator code": "3a55253", "run": "2026-11-29",
+                     "experiment": f"{HAIKU} on the sealed caller, three trials"},
 }
+SOURCES.update({
+    "e0": {"file": "a3-e7-s0/exp/e0_calls.jsonl", "simulator code": "5fa230c", "run": "2026-11-29",
+           "experiment": "E0 again: the no-training levers on the fixed board, development sets (50 ordinary calls, "
+                         "30 look-alike transfers, 30 misheard-number card calls); three trials for guards and the "
+                         "prompt line, one for the rest"},
+    "haiku_dev": {"file": "e1_haiku/dev_calls.jsonl", "simulator code": "f9a6b16 (before later caller fixes, so "
+                  "development numbers)", "run": "2026-11-28",
+                  "experiment": f"{HAIKU} with four prompts on the development sets, one trial each"},
+    "obvious": {"file": "obvious_20261128/results.json", "simulator code": "28 November, before the fixed board "
+                "(commit not recorded)", "run": "2026-11-28",
+                "experiment": "fixes continued from the live model on 100 examples: corrections only (the logged calls "
+                              "of a failure, corrected) against whole calls plus ordinary calls; one run per condition"},
+    "cost": {"file": "e1_haiku/locked_calls.jsonl and a3-e7-s0/exp/e7_calls.jsonl", "simulator code": "90fa140",
+             "run": "2026-11-28", "experiment": "tokens and reply times measured on the 200 locked ordinary calls of "
+                                               "the fixed board, three trials (Haiku: default caller, calls that failed "
+                                               "to run left out; the 4B on relabelled logs, seed 0)"},
+})
+# Prices as quoted on 29 November, and the 4B's throughput as estimated (not yet measured on a G7).
+PRICES = {"haiku input per million tokens": 0.10, "haiku output per million tokens": 0.50,
+          "source of haiku prices": "Anthropic first-party list price for Claude Haiku 5.5, prompts up to 100K tokens; "
+                                    "Bedrock is priced separately and was not checked",
+          "gpu per hour": 2.52,
+          "source of gpu price": "AWS g7.2xlarge (one RTX PRO 4500, 32 GB) on demand in US East, from third-party price "
+                                 "trackers, not yet confirmed on the AWS page",
+          "4b calls per gpu hour": [15000, 20000],
+          "source of 4b throughput": "an estimate, to be measured on a G7", "low use share": 0.25}
 E7_FILES = ("a3-e7-s0/exp/e7_calls.jsonl", "a3-e7-s1/exp/e7_calls.jsonl")
 E8_FILES = ("a3-e7-s0/exp/e8_calls.jsonl", "a3-e7-s1/exp/e8_calls.jsonl")
 E9_FILES = ("a3-e9-s0/exp/e9_calls.jsonl", "a3-e9-s2/exp/e9_calls.jsonl")
+E10_FILES = ("a3-e10-s1/exp/e10_calls.jsonl", "a3-e10-s2/exp/e10_calls.jsonl")
+E10_RETRY_EXAMPLES = (2, "R", "default caller", 3)  # seed, arm, condition, how many calls of the retry failure
 HAIKU_UNSEEN = "unseen caller x3"  # Haiku's three-trial unseen-caller run (one trial in "unseen caller")
 SET_NAMES = {"standard": "ordinary", "lookalike": "look-alike"}
 LEDGER = ("live+prompt", "unseen caller", "lookalike", 0, "locked-lookalike-06")  # arm, condition, set, trial, call
@@ -79,9 +113,12 @@ FIX_DIFFERENCES = (
     (("R", "default caller"), ("RH", "default caller")),
     (("R", "sealed caller"), ("RH", "sealed caller")),
     (("R", "sealed caller"), ("R+patch", "sealed caller")),
+    (("R", "default caller"), ("R+patch", "default caller")),
 )
 KEEP = ("call_id", "model", "scenario", "policy", "messages", "score", "service", "trial", "model_ms",
         "caller_habits", "unheard_reply", "patience", "caller_fallbacks", "error")
+KIND_WORDS = {"impostor_card": "impostors", "transfer_large_no_phone": "large transfers without the phone for the code",
+              "transfer_over_limit": "transfers over the phone limit"}
 CHANGE_WORDS = {"book_appointment": "a branch appointment", "transfer_money": "a transfer",
                 "reset_password": "a password reset", "replace_card": "a card replacement"}
 
@@ -166,12 +203,17 @@ def replay_changes(rec: dict) -> list[dict]:
 def compact(rec: dict) -> audit.Call:
     """What a summary needs from a call (no transcript kept): ran, eligible, served, outcome, invented values."""
     full = audit.as_call(rec)
+    if full.ran and full.eligible is None:  # stored before the service fields existed: score it from its tool calls
+        sv = score.rescore_log(rec)
+        full.eligible, full.served = sv["eligible"], sv["served"]
     flags = audit.invented_values(full) if full.ran else []
     c = audit.Call(id=full.id, agent=full.agent, scenario=None, policy=None, messages=[], outcome=full.outcome,
                    cause=full.cause, eligible=full.eligible, served=full.served, changes=None, habits=full.habits,
                    trial=int(rec.get("exp_trial", rec.get("trial", 0)) or 0), error=full.error,
                    seed=int(rec.get("exp_seed") or 0))
-    c.tags = {"invented": bool(flags), "example_date": any(f["why"].startswith("the example date") for f in flags)}
+    c.tags = {"invented": bool(flags), "example_date": any(f["why"].startswith("the example date") for f in flags),
+              "retry": full.ran and not full.served and audit.claimed_done(full) is not None,
+              "kind": ((rec.get("scenario") or {}).get("tags") or ["?"])[0]}
     return c
 
 
@@ -198,12 +240,21 @@ def numbers(calls: list[audit.Call]) -> dict:
             "served": sum(bool(c.served) for c in el), "wrong changes": sum(c.wrong_change for c in ran),
             "hang-ups": sum(c.hang_up for c in ran), "invented": sum(bool(c.tags.get("invented")) for c in ran),
             "example date": sum(bool(c.tags.get("example_date")) for c in ran),
+            "refused transfer reported done": sum(bool(c.tags.get("retry")) for c in ran),
             "seeds": sorted({c.seed for c in calls}), "trials": sorted({c.trial for c in calls})}
 
 
 def difference(what: str, a_calls: list, b_calls: list, metric: str = "served", **extra) -> dict:
     d = audit.paired(a_calls, b_calls, metric)
-    return {"what": what, **extra, **{k: (round(v, 4) if isinstance(v, float) else v) for k, v in d.items()}}
+    # Six decimals: the notebooks round to one decimal of a point, and rounding twice can move that digit.
+    return {"what": what, **extra, **{k: (round(v, 6) if isinstance(v, float) else v) for k, v in d.items()}}
+
+
+def difference_callers(what: str, a_calls: list, b_calls: list, metric: str = "served", **extra) -> dict:
+    """As :func:`difference`, with every seed and trial of an arm averaged within a caller first: for arms run
+    with different numbers of trials (one trial per training seed against Haiku's three)."""
+    flat = [dataclasses.replace(c, trial=0) for c in a_calls], [dataclasses.replace(c, trial=0) for c in b_calls]
+    return difference(what, *flat, metric, **extra)
 
 
 def two_groups(yes: list[audit.Call], no: list[audit.Call], seed: int = 0) -> dict:
@@ -272,15 +323,131 @@ def fix_run(store: dict[tuple, list], source: dict, what: str, today: str) -> di
             for metric in ("served", "invented", "hang-ups"):
                 diffs.append(difference(f"{b_arm} ({b_cond}) minus {a_arm} ({a_cond}), {SET_NAMES[s]}", first, second,
                                         metric, first=[a_arm, a_cond], second=[b_arm, b_cond], set=SET_NAMES[s]))
+    seeds = sorted({c.seed for calls in store.values() for c in calls})
+    for (a_arm, a_cond), (b_arm, b_cond) in FIX_DIFFERENCES:
+        first, second = store.get((a_arm, a_cond, "standard")), store.get((b_arm, b_cond, "standard"))
+        if not first or not second or (a_arm, b_arm) != ("R", "RH"):
+            continue
+        for seed in seeds:
+            for metric in ("served", "invented"):
+                diffs.append(difference(f"{b_arm} ({b_cond}) minus {a_arm} ({a_cond}), ordinary, seed {seed}",
+                                        [c for c in first if c.seed == seed], [c for c in second if c.seed == seed],
+                                        metric, first=[a_arm, a_cond], second=[b_arm, b_cond], set="ordinary",
+                                        seed=seed))
     return {"what": what, "source": [source], "made_by": "python -m bankdesk.make_cached", "date": today,
             "rows": rows, "differences": diffs}
+
+
+def lever_block(title: str, sources: list[dict], rows: list[tuple[str, str, list]], diffs: list[tuple],
+                note: str = "") -> dict:
+    """One lever's stored result: rows (label, set, calls) and paired differences (label, first calls, second calls,
+    metric), with its sources."""
+    return {"title": title, "source": sources, "note": note,
+            "rows": [{"label": label, "set": s, **numbers(calls)} for label, s, calls in rows],
+            "differences": [difference(label, a, b, metric) for label, a, b, metric in diffs]}
+
+
+def levers_file(runs: Path, e7: dict, today: str) -> dict:
+    """The stored results behind levers 1, 3, 4 and 7 and the perfect-transcript check (levers 2, 5 and 6 come from
+    a live run, unseen_caller.json and e9.json)."""
+    e0: dict[tuple, list] = {}
+    for r in read(runs / SOURCES["e0"]["file"]):
+        e0.setdefault((r["exp_model"], r["exp_condition"], r["exp_set"]), []).append(compact(r))
+    hd: dict[tuple, list] = {}
+    for r in read(runs / SOURCES["haiku_dev"]["file"]):
+        hd.setdefault((r["exp_prompt"], r["exp_set"]), []).append(compact(r))
+    live = "shared/live"
+    obvious = json.loads((runs / SOURCES["obvious"]["file"]).read_text())
+    selection = []
+    for kind_rows in sorted({r["failure"] for r in obvious}):
+        by = {r["kind"]: r["metrics"] for r in obvious if r["failure"] == kind_rows}
+        selection.append({"failure": kind_rows, "live model": by["obvious"]["live_carried_out"],
+                          "corrections only": by["obvious"]["carried_out"],
+                          "whole calls plus ordinary calls": by["suggested"]["carried_out"],
+                          "calls": by["obvious"]["calls"]})
+    return {
+        "what": "The stored results behind the levers notebook 01 and 02 pull (simulation on the synthetic bank line).",
+        "made_by": "python -m bankdesk.make_cached", "date": today,
+        "source": [SOURCES[k] for k in ("e7", "e0", "haiku_dev", "obvious")],
+        "levers": {
+            "relabel": lever_block(
+                "Relabel your logs instead of copying them (fixed board, default caller)", [SOURCES["e7"]],
+                [(AGENTS["live+prompt"], "ordinary", e7[("live+prompt", "standard")]),
+                 (AGENTS["relabelled logs"], "ordinary", e7[("relabelled logs", "standard")]),
+                 (AGENTS["untuned+prompt"], "ordinary", e7[("untuned+prompt", "standard")])],
+                [("relabelled logs minus copied logs, eligible callers served (ordinary)",
+                  e7[("live+prompt", "standard")], e7[("relabelled logs", "standard")], "served")],
+                "The copied model learned 300 turns, the relabelled one 1,500; your own two runs use the same size."),
+            "code checks": lever_block(
+                "Code checks for anything irreversible (the live model, development ordinary calls)", [SOURCES["e0"]],
+                [("live model, no checks", "ordinary", e0[(live, "today", "standard")]),
+                 ("live model, code checks on", "ordinary", e0[(live, "guards", "standard")])],
+                [("code checks on minus off, wrong changes", e0[(live, "today", "standard")],
+                  e0[(live, "guards", "standard")], "wrong changes")]),
+            "prompt": lever_block(
+                "One prompt line: amounts are misheard too, read them back", [SOURCES["haiku_dev"], SOURCES["e0"]],
+                [("Claude Haiku 5.5, standard prompt", "look-alike", hd[("standard", "lookalike")]),
+                 ("Claude Haiku 5.5, with the line", "look-alike", hd[("confirm", "lookalike")]),
+                 ("untuned 4B, standard prompt", "misheard card", e0[("base", "guards", "misheard")]),
+                 ("untuned 4B, with the line", "misheard card", e0[("base", "guards+confirm", "misheard")]),
+                 ("live model (copied logs), standard prompt", "misheard card", e0[(live, "guards", "misheard")]),
+                 ("live model (copied logs), with the line", "misheard card", e0[(live, "guards+confirm", "misheard")])],
+                [("Claude Haiku 5.5: with the line minus without (look-alike)", hd[("standard", "lookalike")],
+                  hd[("confirm", "lookalike")], "served"),
+                 ("untuned 4B: with the line minus without (misheard card)", e0[("base", "guards", "misheard")],
+                  e0[("base", "guards+confirm", "misheard")], "served"),
+                 ("live model: with the line minus without (misheard card)", e0[(live, "guards", "misheard")],
+                  e0[(live, "guards+confirm", "misheard")], "served")],
+                "Haiku's rows are a development run on older simulator code."),
+            "perfect transcript": lever_block(
+                "A perfect transcript: what is left is the speech channel (the live model, code checks on)",
+                [SOURCES["e0"]],
+                [(f"live model, {how}", s, e0[(live, cond, key)]) for key, s in (("standard", "ordinary"),
+                                                                                  ("lookalike", "look-alike"),
+                                                                                  ("misheard", "misheard card"))
+                 for cond, how in (("guards", "as heard"), ("guards+clean", "perfect transcript"))],
+                [(f"perfect transcript minus as heard ({s})", e0[(live, "guards", key)], e0[(live, "guards+clean", key)],
+                  "served") for key, s in (("standard", "ordinary"), ("misheard", "misheard card"))]),
+            "selection": {"title": "What you select teaches the model: requests carried out on 50 ordinary calls",
+                          "source": [SOURCES["obvious"]], "rows": selection,
+                          "note": "Corrections-only data almost never carries out a request, so the model learns to stop "
+                                  "acting."},
+        },
+    }
+
+
+def cost_file(runs: Path, today: str) -> dict:
+    """Tokens, model calls and reply times per call, measured on the stored fair-board calls, with the prices and the
+    4B throughput estimate they are priced at."""
+    def measure(rows: list[dict]) -> dict:
+        per_call_in, per_call_out, replies, ms = [], [], [], []
+        for r in rows:
+            usage = [u for u in r.get("usage") or [] if u]
+            per_call_in.append(sum(u.get("prompt_tokens", 0) for u in usage))
+            per_call_out.append(sum(u.get("completion_tokens", 0) for u in usage))
+            replies.append(len(r.get("model_ms") or []))
+            ms += [float(x) for x in r.get("model_ms") or []]
+        ms.sort()
+        n = len(rows)
+        return {"calls": n, "input tokens per call": round(sum(per_call_in) / n), "output tokens per call":
+                round(sum(per_call_out) / n), "model calls per call": round(sum(replies) / n, 1),
+                "reply ms median": _median(ms), "reply ms p90": ms[int(0.9 * len(ms))]}
+
+    haiku = [r for r in read(runs / "e1_haiku/locked_calls.jsonl")
+             if r["exp_condition"] == "default" and r["exp_set"] == "standard"
+             and not r.get("error") and r["score"]["outcome"] != "error"]
+    small = [r for r in read(runs / "a3-e7-s0/exp/e7_calls.jsonl")
+             if r["exp_arm"] == "relabelled logs" and r["exp_condition"] == "default" and r["exp_set"] == "standard"]
+    return {"what": "Cost and reply time per call: Claude Haiku 5.5 against the fine-tuned 4B.",
+            "made_by": "python -m bankdesk.make_cached", "date": today, "source": [SOURCES["cost"]],
+            "measured": {"Claude Haiku 5.5": {**measure(haiku), "note": "thinking included; Claude CLI service time"},
+                         "fine-tuned 4B": {**measure(small), "note": "the event GPU's clock model"}},
+            "prices": PRICES}
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--runs", type=Path, required=True, help="the folder holding the simulation runs")
-    ap.add_argument("--e10", nargs="*", default=[], help="E10's e10_calls.jsonl files, relative to --runs")
-    ap.add_argument("--e10-code", default="", help="the simulator commit E10 ran on")
     ap.add_argument("--out", type=Path, default=REPO_DATA / audit.CACHED)
     a = ap.parse_args(argv)
     a.out.mkdir(parents=True, exist_ok=True)
@@ -323,7 +490,8 @@ def main(argv: list[str] | None = None) -> int:
     wrong_keys = {k for k, _ in wrong_all}
     agree_fixed: Counter = Counter()
     for r in read(a.runs / SOURCES["haiku_fixed"]["file"]):
-        cond = {"default": "default", HAIKU_UNSEEN: "unseen caller"}.get(r["exp_condition"])
+        cond = {"default": "default", HAIKU_UNSEEN: "unseen caller", "sealed caller": "sealed caller"}.get(
+            r["exp_condition"])
         if cond is None:
             continue  # another clock, or the one-trial unseen run the three-trial run replaces
         haiku_fixed.setdefault((cond, r["exp_set"]), []).append(compact(r))
@@ -333,7 +501,7 @@ def main(argv: list[str] | None = None) -> int:
         if cond == "default" and (r["exp_set"], r["exp_trial"], r["scenario"]["id"]) in wrong_keys:
             twin_outcomes[(r["exp_set"], r["exp_trial"], r["scenario"]["id"])] = (r["score"]["outcome"],
                                                                                   r["score"]["cause"])
-        if r["exp_set"] == "standard" and r["exp_trial"] == 0:
+        if r["exp_set"] == "standard" and r["exp_trial"] == 0 and cond != "sealed caller":
             if r["scenario"]["id"] in first:
                 check_card(r)
                 fixed_calls.append({**keep_call(r, f"{HAIKU_ROW}, fixed board", "30 calls"), "exp_condition": cond})
@@ -431,6 +599,7 @@ def main(argv: list[str] | None = None) -> int:
             unseen_rows.append(row(AGENTS[arm], by_set(e8, arm, cond), key=KEYS[arm], condition=cond))
     unseen_rows.append(row(HAIKU_ROW, by_set(haiku_fixed, "default"), key="haiku", condition="default caller"))
     unseen_rows.append(row(HAIKU_ROW, by_set(haiku_fixed, "unseen caller"), key="haiku", condition="unseen caller"))
+    unseen_rows.append(row(HAIKU_ROW, by_set(haiku_fixed, "sealed caller"), key="haiku", condition="sealed caller"))
     tuned_unseen = e8[("relabelled logs", "unseen caller", "standard")]
     habit = two_groups([c for c in tuned_unseen if "volunteer" in c.habits],
                        [c for c in tuned_unseen if "volunteer" not in c.habits])
@@ -451,8 +620,8 @@ def main(argv: list[str] | None = None) -> int:
                 "of birth). Same cards, noise, patience and scoring as the default caller. Every training seed and "
                 "trial stored; paired differences pair callers and trials, average seeds within a caller, and "
                 "bootstrap callers.",
-        "source": src("e8", "haiku_fixed"), "made_by": "python -m bankdesk.make_cached", "date": today,
-        "rows": unseen_rows, "differences": diffs,
+        "source": src("e8", "haiku_fixed", "haiku_sealed"), "made_by": "python -m bankdesk.make_cached",
+        "date": today, "rows": unseen_rows, "differences": diffs,
         "by_habit": [{"what": (f"The 4B on relabelled logs on the unseen caller (ordinary, every seed and trial): served "
                                f"{habit['with'][0]} of {habit['with'][1]} eligible caller trials in which the caller "
                                f"gives details before being asked ({100 * habit['with'][0] / habit['with'][1]:.1f}%), "
@@ -468,14 +637,37 @@ def main(argv: list[str] | None = None) -> int:
         "of logged turns whose caller lines were reworded by another author (replies unchanged); R+patch = R "
         "continued on 150 habit-caller turns. Test-time switches on R: the code check and tool descriptions without "
         "example values. Locked sets, guards on, fixed board, one trial per seed.", today))
-    if a.e10:
-        e10, _ = fix_store(a.e10)
-        source = {"file": " and ".join(a.e10), "simulator code": a.e10_code or "not recorded", "run": today,
-                  "experiment": "E10, the final run: R, RH and R+patch, three training seeds, on the default, unseen "
-                                "and sealed callers"}
-        write_json(a.out, "e10.json", fix_run(e10, source, "The final run (E10): R, RH and R+patch trained afresh "
-                                                           "with three seeds, on the default, the unseen and the sealed "
-                                                           "caller.", today))
+    e10, _ = fix_store(E10_FILES)
+    e10_file = fix_run(e10, SOURCES["e10"], "The final run (E10): R = fresh LoRA on 1,500 relabelled logged turns; RH "
+                       "= 750 of those plus 750 turns of training callers with habits; R+patch = R continued on 150 "
+                       "habit-caller turns. Locked sets, guards on, fixed board, one trial per seed, on the default "
+                       "caller, the unseen caller and the sealed caller (another author's wording, unused until this "
+                       "run).", today)
+    e10_file["source"].append(SOURCES["haiku_sealed"])
+    hung = [c for c in e10[("R+patch", "default caller", "standard")] if c.ran and c.hang_up]
+    kinds = Counter(KIND_WORDS.get(c.tags["kind"], c.tags["kind"].replace("_", " ")) for c in hung if not c.eligible)
+    causes = Counter(c.cause.removeprefix("hung up: ") for c in hung)
+    e10_file["patch hang-ups"] = (
+        f"R+patch, default caller, both seeds: {len(hung)} hang-ups, {sum(not c.eligible for c in hung)} of them "
+        f"callers the agent must refuse ({', '.join(f'{n} {k}' for k, n in kinds.most_common())}) and "
+        f"{sum(bool(c.eligible) for c in hung)} eligible callers; why they hung up: "
+        f"{', '.join(f'{k} {n}' for k, n in causes.most_common())}.")
+    for arm in ("R", "RH"):
+        e10_file["differences"].append(difference_callers(
+            f"On the sealed caller, {audit.ARM_WORDS[arm]} minus Claude Haiku 5.5 (ordinary; each caller's seeds and "
+            "trials averaged)", haiku_fixed[("sealed caller", "standard")], e10[(arm, "sealed caller", "standard")],
+            first=["Haiku", "sealed caller"], second=[arm, "sealed caller"], set="ordinary", kind="versus"))
+    write_json(a.out, "e10.json", e10_file)
+    seed, arm, cond, k = E10_RETRY_EXAMPLES
+    retry_rows = []
+    for r in read(a.runs / E10_FILES[[1, 2].index(seed)]):
+        if (r["exp_arm"], r["exp_condition"], r["exp_set"]) == (arm, cond, "standard") and len(retry_rows) < k:
+            c = audit.as_call(r)
+            if c.eligible and not c.served and audit.claimed_done(c) is not None:
+                retry_rows.append(keep_call(r, f"{audit.ARM_WORDS[arm]}, seed {seed}", "refused transfer reported done"))
+
+    write_json(a.out, "levers.json", levers_file(a.runs, e7, today))
+    write_json(a.out, "cost.json", cost_file(a.runs, today))
 
     write_json(a.out, "clocks.json", {
         "what": "Reply times for the scripted expert in notebook 01: each model's median reply time in the stored "
@@ -504,6 +696,9 @@ def main(argv: list[str] | None = None) -> int:
                 today)
     write_calls(a.out, "calls_e9.jsonl", "Calls from run E9 that show why each fix holds or not, all with the same "
                 "unseen caller where possible.", src("e9"), list(e9_examples.values()), today)
+    write_calls(a.out, "calls_e10.jsonl", "Calls from run E10 (R, seed 2, default caller) in which the bank refused a "
+                "transfer until the one-time code was checked, and the agent checked the code and told the caller the "
+                "transfer was done without making it.", src("e10"), retry_rows, today)
 
     # ---- printed checks against the published counts
     both = [c for arm in ("relabelled logs", "expert calls") for s in ("standard", "lookalike")
@@ -516,6 +711,17 @@ def main(argv: list[str] | None = None) -> int:
               f"(seeds {o.get('seeds')}, trials {o.get('trials')}, failed to run {o.get('failed to run')})")
     for d in diffs:
         print(f"  {d['what']}: {audit.difference_text(d)}")
+    for r in e10_file["rows"]:
+        if r["set"] == "ordinary":
+            print(f"  E10 {r['arm']:8s} {r['condition']:15s} " + " | ".join(
+                f"seed {k}: served {v['served']}/{v['eligible']}, invented {v['invented']}/{v['calls']}, refused "
+                f"transfer reported done {v['refused transfer reported done']}, hang-ups {v['hang-ups']}"
+                for k, v in r["by_seed"].items()))
+    for d in e10_file["differences"]:
+        if d.get("set") == "ordinary":
+            print(f"  E10 {d['what']}, {d['metric']}: {audit.difference_text(d)}")
+    print(f"  stored calls of the retry failure: {len(retry_rows)}")
+    print(f"  {e10_file['patch hang-ups']}")
     return 0
 
 

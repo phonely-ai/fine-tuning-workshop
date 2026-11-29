@@ -12,6 +12,12 @@
    "run": "2026-11-28",
    "simulator code": "90fa140 (default caller); unseen caller: the branch head when the run started, 455d814",
    "experiment": "Claude Haiku 5.5 (its best prompt, thinking on, through the Claude CLI) on the fixed board: default caller and unseen caller, three trials each"
+  },
+  {
+   "file": "e1_haiku/locked_calls.jsonl",
+   "simulator code": "3a55253",
+   "run": "2026-11-29",
+   "experiment": "Claude Haiku 5.5 (its best prompt, thinking on, through the Claude CLI) on the sealed caller, three trials"
   }
  ],
  "made_by": "python -m bankdesk.make_cached",
@@ -32,6 +38,7 @@
     "hang-ups": 4,
     "invented": 0,
     "example date": 0,
+    "refused transfer reported done": 0,
     "seeds": [
      0,
      1
@@ -49,6 +56,7 @@
     "hang-ups": 0,
     "invented": 0,
     "example date": 0,
+    "refused transfer reported done": 0,
     "seeds": [
      0,
      1
@@ -73,6 +81,7 @@
     "hang-ups": 17,
     "invented": 47,
     "example date": 43,
+    "refused transfer reported done": 0,
     "seeds": [
      0,
      1
@@ -92,6 +101,7 @@
     "hang-ups": 3,
     "invented": 18,
     "example date": 17,
+    "refused transfer reported done": 0,
     "seeds": [
      0,
      1
@@ -118,6 +128,7 @@
     "hang-ups": 2,
     "invented": 0,
     "example date": 0,
+    "refused transfer reported done": 0,
     "seeds": [
      0,
      1
@@ -135,6 +146,7 @@
     "hang-ups": 1,
     "invented": 0,
     "example date": 0,
+    "refused transfer reported done": 0,
     "seeds": [
      0,
      1
@@ -159,6 +171,7 @@
     "hang-ups": 14,
     "invented": 232,
     "example date": 210,
+    "refused transfer reported done": 11,
     "seeds": [
      0,
      1
@@ -178,6 +191,7 @@
     "hang-ups": 3,
     "invented": 69,
     "example date": 67,
+    "refused transfer reported done": 0,
     "seeds": [
      0,
      1
@@ -204,6 +218,7 @@
     "hang-ups": 40,
     "invented": 0,
     "example date": 0,
+    "refused transfer reported done": 1,
     "seeds": [
      0,
      1
@@ -221,6 +236,7 @@
     "hang-ups": 2,
     "invented": 0,
     "example date": 0,
+    "refused transfer reported done": 0,
     "seeds": [
      0,
      1
@@ -245,6 +261,7 @@
     "hang-ups": 75,
     "invented": 341,
     "example date": 319,
+    "refused transfer reported done": 8,
     "seeds": [
      0,
      1
@@ -264,6 +281,7 @@
     "hang-ups": 28,
     "invented": 106,
     "example date": 103,
+    "refused transfer reported done": 1,
     "seeds": [
      0,
      1
@@ -290,6 +308,7 @@
     "hang-ups": 103,
     "invented": 19,
     "example date": 17,
+    "refused transfer reported done": 13,
     "seeds": [
      0,
      1
@@ -307,6 +326,7 @@
     "hang-ups": 17,
     "invented": 1,
     "example date": 1,
+    "refused transfer reported done": 1,
     "seeds": [
      0,
      1
@@ -331,6 +351,7 @@
     "hang-ups": 371,
     "invented": 258,
     "example date": 181,
+    "refused transfer reported done": 85,
     "seeds": [
      0,
      1
@@ -350,6 +371,7 @@
     "hang-ups": 95,
     "invented": 53,
     "example date": 35,
+    "refused transfer reported done": 22,
     "seeds": [
      0,
      1
@@ -376,6 +398,7 @@
     "hang-ups": 28,
     "invented": 0,
     "example date": 0,
+    "refused transfer reported done": 0,
     "seeds": [
      0
     ],
@@ -394,6 +417,7 @@
     "hang-ups": 9,
     "invented": 0,
     "example date": 0,
+    "refused transfer reported done": 0,
     "seeds": [
      0
     ],
@@ -419,6 +443,7 @@
     "hang-ups": 21,
     "invented": 0,
     "example date": 0,
+    "refused transfer reported done": 0,
     "seeds": [
      0
     ],
@@ -437,6 +462,52 @@
     "hang-ups": 7,
     "invented": 0,
     "example date": 0,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0
+    ],
+    "trials": [
+     0,
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "agent": "Claude Haiku 5.5, best prompt",
+   "trials": 3,
+   "seeds": 1,
+   "key": "haiku",
+   "condition": "sealed caller",
+   "ordinary": {
+    "calls": 599,
+    "failed to run": 1,
+    "eligible": 428,
+    "served": 414,
+    "wrong changes": 1,
+    "hang-ups": 21,
+    "invented": 0,
+    "example date": 0,
+    "refused transfer reported done": 0,
+    "seeds": [
+     0
+    ],
+    "trials": [
+     0,
+     1,
+     2
+    ]
+   },
+   "look-alike": {
+    "calls": 180,
+    "failed to run": 0,
+    "eligible": 180,
+    "served": 171,
+    "wrong changes": 0,
+    "hang-ups": 6,
+    "invented": 0,
+    "example date": 0,
+    "refused transfer reported done": 0,
     "seeds": [
      0
     ],
@@ -455,9 +526,9 @@
    "kind": "drop",
    "metric": "served",
    "calls": 143,
-   "mean": -0.0804,
-   "low": -0.1154,
-   "high": -0.0455,
+   "mean": -0.08042,
+   "low": -0.115385,
+   "high": -0.045455,
    "verdict": "lower"
   },
   {
@@ -466,9 +537,9 @@
    "kind": "drop",
    "metric": "served",
    "calls": 143,
-   "mean": -0.0559,
-   "low": -0.0839,
-   "high": -0.028,
+   "mean": -0.055944,
+   "low": -0.083916,
+   "high": -0.027972,
    "verdict": "lower"
   },
   {
@@ -477,9 +548,9 @@
    "kind": "drop",
    "metric": "served",
    "calls": 143,
-   "mean": -0.0058,
+   "mean": -0.005828,
    "low": -0.0338,
-   "high": 0.0233,
+   "high": 0.02331,
    "verdict": "no clear difference"
   },
   {
@@ -488,9 +559,9 @@
    "kind": "versus",
    "metric": "served",
    "calls": 143,
-   "mean": -0.0315,
-   "low": -0.0612,
-   "high": -0.0012,
+   "mean": -0.031469,
+   "low": -0.061189,
+   "high": -0.001166,
    "verdict": "lower"
   },
   {
@@ -499,9 +570,9 @@
    "kind": "versus",
    "metric": "served",
    "calls": 143,
-   "mean": -0.0012,
-   "low": -0.0256,
-   "high": 0.0233,
+   "mean": -0.001166,
+   "low": -0.025641,
+   "high": 0.02331,
    "verdict": "no clear difference"
   }
  ],

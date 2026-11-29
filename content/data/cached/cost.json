@@ -1,0 +1,46 @@
+{
+ "what": "Cost and reply time per call: Claude Haiku 5.5 against the fine-tuned 4B.",
+ "made_by": "python -m bankdesk.make_cached",
+ "date": "2026-11-29",
+ "source": [
+  {
+   "file": "e1_haiku/locked_calls.jsonl and a3-e7-s0/exp/e7_calls.jsonl",
+   "simulator code": "90fa140",
+   "run": "2026-11-28",
+   "experiment": "tokens and reply times measured on the 200 locked ordinary calls of the fixed board, three trials (Haiku: default caller, calls that failed to run left out; the 4B on relabelled logs, seed 0)"
+  }
+ ],
+ "measured": {
+  "Claude Haiku 5.5": {
+   "calls": 597,
+   "input tokens per call": 17144,
+   "output tokens per call": 932,
+   "model calls per call": 8.4,
+   "reply ms median": 981.0,
+   "reply ms p90": 1557.0,
+   "note": "thinking included; Claude CLI service time"
+  },
+  "fine-tuned 4B": {
+   "calls": 600,
+   "input tokens per call": 10585,
+   "output tokens per call": 217,
+   "model calls per call": 7.6,
+   "reply ms median": 374.0,
+   "reply ms p90": 758.0,
+   "note": "the event GPU's clock model"
+  }
+ },
+ "prices": {
+  "haiku input per million tokens": 0.1,
+  "haiku output per million tokens": 0.5,
+  "source of haiku prices": "Anthropic first-party list price for Claude Haiku 5.5, prompts up to 100K tokens; Bedrock is priced separately and was not checked",
+  "gpu per hour": 2.52,
+  "source of gpu price": "AWS g7.2xlarge (one RTX PRO 4500, 32 GB) on demand in US East, from third-party price trackers, not yet confirmed on the AWS page",
+  "4b calls per gpu hour": [
+   15000,
+   20000
+  ],
+  "source of 4b throughput": "an estimate, to be measured on a G7",
+  "low use share": 0.25
+ }
+}

@@ -1,16 +1,31 @@
 {
- "what": "The organisers' adapters the notebooks run. Fill in each adapter id after training, as ws.models() lists it (for example shared/e10-r-s0). Until then, and on a laptop, the first stand-in that can run plays the model, and every cell says so.",
+ "what": "The organisers' adapters the notebooks run, by the id ws.models() lists. Each id below is the name to publish the adapter under (change it here if it is published under another). When an id is not available, and on a laptop, the first stand-in that can run plays the model, and every cell says so.",
  "date": "2026-11-29",
+ "live": {
+  "label": "the bank's live model (copied logs)",
+  "adapter": "shared/live",
+  "fill_in": "the live model: the base model trained to copy 300 logged turns as the old agent said them (the design all-logged-fixed, seed 0), published by ./workshop prepare as shared/live. Notebook 01 pulls the levers that need no training on it.",
+  "laptop_stand_ins": [
+   "shared/all-logged-fixed-300-s0",
+   "oracle"
+  ]
+ },
  "baseline": {
   "label": "baseline R (relabelled logs)",
-  "adapter": null,
-  "fill_in": "R: a fresh LoRA on the base model, trained on 1,500 turns of the bank's logged calls with every reply relabelled by the rule book (the recipe of runs E9 and E10, arm R). Notebook 01 runs it on the unseen caller; notebook 02 tries the code and prompt fixes on it, and every table patch continues training from it.",
-  "laptop_stand_ins": ["shared/all-hindsight-fixed-300-s0", "oracle"]
+  "adapter": "shared/e10-r-s2",
+  "fill_in": "R from the final run E10, seed 2 (e10-r-s2): a fresh LoRA on 1,500 turns of the bank's logged calls, every reply relabelled by the rule book. It shows both breaks of notebook 02 (values the caller never said, and a refused transfer reported as done). It plays an attendee's relabel adapter when theirs is not there.",
+  "laptop_stand_ins": [
+   "shared/all-hindsight-fixed-300-s0",
+   "oracle"
+  ]
  },
  "fix": {
   "label": "RH (plus callers who give details early)",
-  "adapter": null,
-  "fill_in": "RH: the same, with half of the 1,500 turns from logged calls made with habit callers (who give details before being asked, start again or ask why), relabelled the same way (runs E9 and E10, arm RH). Notebook 02 runs it next to R on the unseen caller.",
-  "laptop_stand_ins": ["shared/all-hindsight-fixed-300-s0", "oracle"]
+  "adapter": "shared/e10-rh-s2",
+  "fill_in": "RH from the final run E10, seed 2 (e10-rh-s2): the same, with half of the 1,500 turns from logged calls made with habit callers, relabelled the same way. It plays an attendee's run 2 adapter when theirs is not there.",
+  "laptop_stand_ins": [
+   "shared/all-hindsight-fixed-300-s0",
+   "oracle"
+  ]
  }
 }
