@@ -180,7 +180,8 @@ def test_the_shipped_models_json_names_the_live_model_r_and_rh_with_stand_ins_th
     run1, run2 = training["runs"]["run 1"], training["runs"]["run 2"]
     assert training["capacity"] in audit.CAPACITY and run1["choose"] == "parity"
     assert [(a["name"], a["data"], a["examples"], a["minutes"]) for a in run1["arms"]] == [
-        ("copy", "copy", 500, 7.1), ("relabel", "relabel", 500, 7.1)]
+        ("copy", "copy", 500, 7), ("relabel", "relabel", 500, 7)]
+    assert [(a["name"], a["minutes"]) for a in run2["arms"]] == [("narrow", 2.5), ("mixed", 6)]
     assert run2["choose"] == "pick" and [(a["name"], a["data"], a["examples"], a["start"]) for a in run2["arms"]] == [
         ("narrow", "narrow", 150, "baseline"), ("mixed", "mixed", 300, "baseline")]
     assert all(a["data"] in audit.DATA_KINDS for a in [*run1["arms"], *run2["arms"]])
