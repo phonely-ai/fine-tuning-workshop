@@ -167,8 +167,9 @@ NB02 = [
 
 Start run 2 first: it is your table's decision. Both continue R on a small patch of relabelled calls from callers
 who give details out of order, start again, or ask why: **narrow** (those calls only) or **mixed** (the same, plus as
-many ordinary calls). It trains while you find the break and run the refusal contest; you decide whether to ship it
-at the end.
+many ordinary calls). Agree on one as a table before anyone runs the cell: tablemates who pick differently train
+both, which costs the room GPU time. It trains while you find the break and run the refusal contest; you decide
+whether to ship it at the end.
 """),
     code("""
 from bankdesk import audit
