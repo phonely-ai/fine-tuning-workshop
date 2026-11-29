@@ -289,6 +289,24 @@ the tool description below: where does that date come from?
     code("audit.show_call(BREAK.flagged[0])  # Your turn: try BREAK.flagged[1]"),
     code("audit.show_tool_examples()"),
     md("""
+### What an independent caller finds
+The unseen caller is still our script, reworded. The organisers also ran the same agents against callers played by
+other language models, given only the card's facts and goal: Mistral Small 3.2 (another model family), Claude Haiku
+5.5, and the untuned base model itself, through the same recognizer, patience, bank and scorer (stored).
+"""),
+    code("audit.independent_callers()"),
+    md("""
+Three things to read in it. Does the order of the agents hold under every caller? Does the level? (The scripted
+caller flatters the model trained against it.) And does the volunteered-details break appear with callers nobody
+scripted, while the model trained on habit callers stays clear of it?
+
+Callers nobody scripted also find failures the script cannot produce. Open one, then another:
+"""),
+    code('audit.show_independent_call("follow-up")  # Your turn: "follow-up", "no day" or "two accounts"'),
+    md("A simulated caller makes mistakes too, and a caller played by the base model is not a fair judge of a model made "
+       "from it:"),
+    code('audit.show_independent_call("caller ended early")'),
+    md("""
 ### A second break: a refusal nobody trained for
 With the change checks on, a transfer above the second-check amount is refused until the one-time code is checked.
 Look for calls in your runs where the agent checked the code, then told the caller the transfer was done without
@@ -298,29 +316,34 @@ making it:
 RETRY = audit.retry_calls(UNSEEN)
 RETRY.table()"""),
     code("audit.show_call(RETRY.flagged[0])"),
-    md("""
-The logged calls were recorded without change checks, so not one training call shows the bank refusing a tool. After
-a refusal the model is off its data, and each training seed improvises its own way out. Two places could fix it:
-training calls that include refusals (data), or the refusal itself (code). Here is the refusal the model received,
-word for word:
-"""),
+    md("The refusal the model received, word for word:"),
     code("audit.show_refusal(RETRY.flagged[0])"),
     md("""
-The organisers added one sentence to that refusal and ran the four fine-tuned models of their final run on fresh
-large transfers, with the refusal as it is and with the sentence (stored):
-"""),
-    code('audit.lever_table("refusal message")'),
-    md("""
-### Your turn: write the refusal
-Edit the text the bank sends back when a transfer needs the one-time code. The cell runs thirty of the same large
-transfers with the refusal as it is and with yours, paired, and posts the result to the room view. The model is the
-organisers' R, a seed that shows this break; put `MINE` in its place to try your own adapter.
+**Predict first.** Thirty large transfers with this refusal as it is: how many will the model complete? And in a few
+words, what would you add to the refusal? Your answers go to the room view.
 """),
     code("""
-MY_REFUSAL = audit.SECOND_CHECK_REFUSAL + audit.RETRY_LINE  # Your turn: rewrite the text the bank sends back
+COMPLETED = None  # Your turn: a number from 0 to 30
+ADD = ""          # Your turn: what you would add, in a few words
+audit.predict_refusal(COMPLETED, ADD)"""),
+    md("""
+### Your turn: rewrite the refusal
+Below is the text the bank sends back when a transfer needs the one-time code, exactly as it is now. Rewrite it, then
+run the cell: the same thirty large transfers with the refusal as it is and with yours, paired. Your text and its
+result go to the room view. The model is the organisers' R, a seed that shows this break; put `MINE` in its place to
+try your own adapter.
+"""),
+    code("""
+MY_REFUSAL = audit.SECOND_CHECK_REFUSAL  # Your turn: rewrite this text, then run the cell
 REFUSAL = audit.refusal_pair(MY_REFUSAL, agent="baseline")
-audit.post_result("refusal", REFUSAL)
+audit.post_result("refusal", REFUSAL, notes=MY_REFUSAL)
 REFUSAL.table()"""),
+    md("""
+Now the organisers' answer. The logged calls were recorded without change checks, so not one training call shows the
+bank refusing a tool. They added one sentence to the refusal and ran the four fine-tuned models of their final run on
+sixty fresh large transfers (stored):
+"""),
+    code('audit.lever_table("refusal message")'),
     md("""
 The training logs never contained a refusal, so the model never saw the step after one; an instruction placed in the
 tool's reply, at the moment it matters, finishes the job without any training.
@@ -420,6 +443,8 @@ Per lever: how many people posted, the room's mean change in eligible callers se
 caller never said (a 95% interval across people), and the organisers' stored result on all the locked calls.
 """),
     code("audit.room_levers()"),
+    md("The refusal texts the room wrote, ranked by eligible callers served with them:"),
+    code("audit.room_refusals()"),
     md("""
 Was your own result inside the room's interval? Where the room and the organisers differ, what differs between the
 runs (size, seeds, calls)?

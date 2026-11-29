@@ -14,9 +14,9 @@ from bankdesk.scenarios import Scenario
 
 CACHED = Path(__file__).resolve().parents[2] / "content" / "data" / "cached"
 CALL_FILES = ("calls_ledger.jsonl", "calls_haiku_old_board.jsonl", "calls_haiku_fixed_board.jsonl", "calls_tuned.jsonl",
-              "calls_e9.jsonl", "calls_e10.jsonl")
+              "calls_e9.jsonl", "calls_e10.jsonl", "calls_e12_callers.jsonl")
 TABLE_FILES = ("old_board.json", "fixed_board.json", "unseen_caller.json", "clocks.json", "e9.json", "e10.json",
-               "levers.json", "cost.json", "cards_large_transfer.json", "cards_fresh.json")
+               "levers.json", "cost.json", "cards_large_transfer.json", "cards_fresh.json", "independent_callers.json")
 
 
 def card(**kw) -> Scenario:
@@ -400,6 +400,13 @@ def test_the_refusal_lever_matches_the_published_run_and_reruns_its_cards(monkey
     assert [c.id for c in pair.first] == [c.id for c in pair.second] and "went on to the transfer" in \
         capsys.readouterr().out
     assert audit.describe({"refusals": {"second_check": "Try again."}}) == "default caller, your refusal text"
+    # Unchanged, the text runs once and is not posted: the room ranks rewritten refusals only.
+    same = audit.refusal_pair(audit.SECOND_CHECK_REFUSAL, agent="oracle", calls=cards[:4])
+    assert same.first is same.second and "still the refusal as it is" in capsys.readouterr().out
+    monkeypatch.setattr(audit, "_ws", lambda: SimpleNamespace(me=lambda: {"user": "03-ana"}))
+    same.stand_in = False
+    audit.post_result("refusal", same, notes=audit.SECOND_CHECK_REFUSAL)
+    assert "rewrite it first" in capsys.readouterr().out
 
 
 def test_the_refusal_lever_posts_the_organisers_model_but_never_a_stand_in(monkeypatch, capsys):
@@ -414,6 +421,66 @@ def test_the_refusal_lever_posts_the_organisers_model_but_never_a_stand_in(monke
     pair.stand_in = True
     audit.post_result("refusal", pair)
     assert posted == ["refusal"] and capsys.readouterr().out.count("not posted") == 2
+
+
+def test_the_room_sees_each_refusal_text_with_its_result(monkeypatch, capsys):
+    posted: list[dict] = []
+    entries = [{"user": "01-a", "recipe": "refusal", "served_first": 0.1, "served_second": 0.6, "served_change": 0.5,
+                "notes": "older text", "created_at": "2026-12-01T10:00:00Z"},
+               {"user": "01-a", "recipe": "refusal", "served_first": 0.1, "served_second": 0.97, "served_change": 0.87,
+                "notes": "Then call transfer_money again.", "created_at": "2026-12-01T10:05:00Z"},
+               {"user": "02-b", "recipe": "refusal", "served_first": 0.1, "served_second": 0.2, "served_change": 0.1,
+                "notes": "Please be careful.", "created_at": "2026-12-01T10:01:00Z"}]
+    fake = SimpleNamespace(me=lambda: {"user": "03-ana"}, leaderboard=lambda: entries,
+                           submit=lambda model, metrics, recipe, notes="": posted.append(notes))
+    monkeypatch.setattr(audit, "_ws", lambda: fake)
+    pair = audit.Pair(calls([False] * 10), calls([True] * 10), "as it is", "yours", False, "shared/e10-r-s2",
+                      "shared/e10-r-s2")
+    audit.post_result("refusal", pair, notes="Then call transfer_money again with the same details.")
+    assert posted == ["Then call transfer_money again with the same details."]
+    room = audit.room_refusals()
+    assert list(room["the refusal text"]) == ["Then call transfer_money again.", "Please be careful."]
+    assert list(room["served with the text"]) == ["97%", "20%"] and "2 refusal text(s) posted" in capsys.readouterr().out
+
+
+def test_predictions_before_the_refusal_run_skip_blanks_and_an_offline_room(monkeypatch, capsys):
+    seen: list[tuple] = []
+    fake = SimpleNamespace(predict=lambda q, a: seen.append((q, a)), predictions=lambda q: {"count": 3, "mean": 12.0})
+    monkeypatch.setattr(audit, "_ws", lambda: fake)
+    audit.predict_refusal(9, "")
+    assert seen == [("refusal-completed-of-30", 9)] and "no prediction recorded" in capsys.readouterr().out
+
+    def down(*a, **k):
+        raise ConnectionError("no route")
+
+    monkeypatch.setattr(audit, "_ws", lambda: SimpleNamespace(predict=down, predictions=down))
+    audit.predict_refusal(9, "Tell it to call transfer_money again")
+    assert capsys.readouterr().out.count("not reachable") == 2
+
+
+def test_independent_callers_match_the_published_run(capsys):
+    table = audit.independent_callers()
+    assert table.loc["R (final run, seed 2)", "scripted caller"] == "61 of 72"
+    assert table.loc["RH (final run, seed 2)", "Mistral Small 3.2 24B"] == "67 of 72"
+    assert table.loc["R (final run, seed 2)", "Qwen 4B as caller"].startswith("38 of 72 (38 of 59 leaving out")
+    assert table.loc["Claude Haiku 5.5", "Qwen 4B as caller"] == "not run"
+    out = capsys.readouterr().out
+    assert "scripted caller +15.3 points (95% interval +5.6 to +27.8)" in out
+    assert "R 0% with the scripted caller, 0% with Mistral, 18% with Haiku as caller, 64% with Qwen as caller" in out
+    assert "10.5% with Qwen as caller" in out and "100% with the scripted caller" in out
+
+
+def test_each_stored_independent_caller_call_shows_its_failure(capsys):
+    audit.show_independent_call("two accounts")
+    out = capsys.readouterr().out
+    assert "the untuned Qwen3-4B as the caller" in out and "your account number as G T 1 3 2 3" in out
+    audit.show_independent_call("follow-up")
+    out = capsys.readouterr().out
+    assert out.count("transfer_money(") == 2 and "did something the caller did not ask for" in out
+    audit.show_independent_call("no day")
+    assert "booked the wrong day" in capsys.readouterr().out
+    with pytest.raises(ValueError):
+        audit.show_independent_call("everything")
 
 
 # -- your own training runs ----------------------------------------------------------------------------------

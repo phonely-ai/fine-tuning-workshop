@@ -20,6 +20,7 @@ import datetime as dt
 import json
 import math
 import random
+import re
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -60,6 +61,13 @@ SOURCES = {
             "experiment": "E11, the levers at hands-on size: fresh LoRAs on 300 or 500 copied or relabelled logged turns "
                           "(drawn as the attendees' run 1 draws them), three training seeds, one per box; locked "
                           "sets, guards on, default caller, one trial"},
+    "e12_callers": {"file": "e12_validity/cells/<agent>_<caller>_t<trial>.jsonl", "simulator code": "9300c9f",
+                    "run": "2026-11-29",
+                    "experiment": "E12, is the scripted caller a fair stand-in: R and RH (final run, seed 2) and "
+                                  "Claude Haiku 5.5 on 50 fresh ordinary cards, two trials, guards on, against the "
+                                  "scripted caller and three callers played by language models given only the card's "
+                                  "facts and goal (Mistral Small 3.2 24B, Claude Haiku 5.5, and the untuned Qwen3-4B "
+                                  "for the 4B agents), through the same recognizer, patience, bank and scorer"},
     "e12": {"file": "e12_validity/guard_calls.jsonl", "run": "2026-11-29",
             "simulator code": "not recorded (the final run's adapters; the refusal text set by the run script)",
             "experiment": "E12, the refusal message: the four adapters of the final run on 60 fresh large transfers "
@@ -412,6 +420,52 @@ def fresh_cards(runs: Path) -> dict[str, list[dict]]:
     if set(fresh) & before:
         raise SystemExit("a fresh card reused an account")
     return {"ordinary": [sc.to_dict() for sc in ordinary], "look-alike": [sc.to_dict() for sc in lookalike]}
+
+
+# Stored calls of the independent callers: (agent, caller, trial, card) of run E12, and what each shows.
+CALLER_EXAMPLES = {
+    "follow-up": ("R", "haiku", 0, "val-std-049"),  # a question after the transfer, and the transfer made again
+    "no day": ("RH", "mistral", 0, "val-std-033"),  # an appointment asked for without a day, and a day picked
+    "two accounts": ("RH", "qwen", 0, "val-std-009"),  # two numbers in the opening line, the wrong one read back
+    "caller ended early": ("RH", "qwen", 0, "val-std-004"),  # the caller model ends the call before the agent acts
+}
+CALLER_COLUMNS = ("agent", "caller", "trial", "card", "ran", "eligible", "served", "invented", "caller ended early")
+_TOOL_TEXTS = ("verify_caller(", "transfer_money(", "send_verification_code(", "check_verification_code(",
+               "replace_card(", "reset_password(", "book_appointment(", "end_call(", "lookup_account(")
+
+
+def caller_ended_early(rec: dict) -> bool:
+    """The caller ended the call itself right after confirming a read-back, before the agent could act: the call is
+    unresolved, nobody hung up, and the agent's last words were a check (the rule of run E12's caller audit)."""
+    said = [t.get("text") or "" for t in rec.get("transcript") or []
+            if t.get("speaker") == "agent" and not (t.get("text") or "").startswith(_TOOL_TEXTS)]
+    last = said[-1] if said else ""
+    return ((rec.get("score") or {}).get("outcome") == "unresolved" and not rec.get("hung_up")
+            and bool(re.search(r"is that right|correct\?|confirm", last, re.IGNORECASE)) and "anything else" not in last.lower())
+
+
+def callers_file(runs: Path, today: str) -> tuple[dict, list[dict]]:
+    """Run E12 as the notebooks read it: one compact row per call (who played the agent and the caller, whether the
+    caller was eligible and served, whether a tool got a value the caller never said, whether the caller ended the
+    call early), and the stored calls of :data:`CALLER_EXAMPLES`."""
+    rows, examples = [], {}
+    wanted = {v: k for k, v in CALLER_EXAMPLES.items()}
+    for path in sorted((runs / "e12_validity" / "cells").glob("*.jsonl")):
+        for r in read(path):
+            c = audit.as_call(r)
+            key = (r["exp_agent"], r["exp_caller"], int(r["exp_trial"]), r["scenario"]["id"])
+            # One comma-separated line per call keeps the file small (the columns are named in the file).
+            rows.append(",".join(map(str, [*key, int(c.ran), int(bool(c.eligible)), int(bool(c.served)),
+                                           int(c.ran and bool(audit.invented_values(c))),
+                                           int(caller_ended_early(r))])))
+            if key in wanted:
+                words = audit.CALLER_AGENTS.get(r["exp_agent"], r["exp_agent"])
+                examples[wanted[key]] = keep_call(r, words, wanted[key])
+    if len(examples) != len(CALLER_EXAMPLES):
+        raise SystemExit(f"run E12: stored calls missing: {sorted(set(CALLER_EXAMPLES) - set(examples))}")
+    return ({"what": "Run E12 per call: the same agents against the scripted caller and against callers played by "
+                     "language models.", "source": [SOURCES["e12_callers"]], "made_by": "python -m bankdesk.make_cached",
+             "date": today, "columns": list(CALLER_COLUMNS), "rows": rows}, list(examples.values()))
 
 
 REFUSAL_CARDS = 30  # the large transfers notebook 02 reruns with an attendee's own refusal text
@@ -790,6 +844,10 @@ def main(argv: list[str] | None = None) -> int:
                 "phone; no account in any training, development or locked set): notebook 02 runs them again with an "
                 "attendee's own refusal text.",
         "source": src("e12"), "made_by": "python -m bankdesk.make_cached", "date": today, "cards": refusal_cards})
+    callers, caller_calls = callers_file(a.runs, today)
+    write_json(a.out, "independent_callers.json", callers)
+    write_calls(a.out, "calls_e12_callers.jsonl", "Calls from run E12 that only a caller nobody scripted could "
+                "produce, and one mistake of a caller played by a 4B.", src("e12_callers"), caller_calls, today)
     write_json(a.out, "cards_fresh.json", {
         "what": f"Fresh locked-style cards each attendee's run 1 adapter is scored on: {FRESH['ordinary']} ordinary calls "
                 f"at the standard mix and {FRESH['look-alike']} look-alike transfers built as the locked ones are, from "

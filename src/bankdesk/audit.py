@@ -717,6 +717,100 @@ def retry_calls(*runs: Pair | Iterable[Any], stored_fallback: bool = True) -> Re
     return found
 
 
+# Run E12: the same agents against callers played by language models.
+LLM_CALLERS = {"mistral": "Mistral Small 3.2 24B", "haiku": "Claude Haiku 5.5", "qwen": "the untuned Qwen3-4B"}
+CALLER_AGENTS = {"R": "R (final run, seed 2)", "RH": "RH (final run, seed 2)", "Haiku": "Claude Haiku 5.5"}
+CALLER_HEADS = {"scripted": "scripted caller", "mistral": "Mistral Small 3.2 24B", "haiku": "Haiku as caller",
+                "qwen": "Qwen 4B as caller"}
+CALLER_WITH = {"scripted": "with the scripted caller", "mistral": "with Mistral", "haiku": "with Haiku as caller",
+               "qwen": "with Qwen as caller"}
+CALLER_STORIES = {
+    "follow-up": "The caller asks a question after the transfer is done. What does the agent do with it?",
+    "no day": "The caller asks for an appointment without naming a day. Who picks the day?",
+    "two accounts": "The caller gives both account numbers in the opening sentence. Which one is read back as theirs, "
+                    "and does the caller catch it?",
+    "caller ended early": "Here the caller makes the mistake. Where does the call end, and whose fault is it?",
+}
+
+
+def _caller_rows() -> tuple[dict, list[dict]]:
+    meta = read_cached("independent_callers.json")
+    if not isinstance(meta, dict):
+        raise FileNotFoundError("content/data/cached/independent_callers.json is missing")
+    cols = meta["columns"]
+    rows = []
+    for line in meta["rows"]:
+        r = dict(zip(cols, line.split(","), strict=True))
+        r["trial"] = int(r["trial"])
+        for k in cols[4:]:
+            r[k] = r[k] == "1"
+        rows.append(r)
+    return meta, rows
+
+
+def _share(rows: list[dict], key: str) -> str:
+    return f"{100 * sum(r[key] for r in rows) / len(rows):.0f}%" if rows else "-"
+
+
+def independent_callers():
+    """The organisers' run of the same agents against callers played by language models (stored, run E12): eligible
+    callers served per agent and caller, then RH minus R under each caller (paired by card and trial), how the
+    scripted caller flatters the model trained against it, the volunteered-details break, and caller mistakes."""
+    pd = _pd()
+    meta, rows = _caller_rows()
+    print(source_text(meta, "independent_callers.json"))
+    ran = [r for r in rows if r["ran"]]
+
+    def group(agent: str, caller: str, eligible: bool = False) -> list[dict]:
+        return [r for r in ran if r["agent"] == agent and r["caller"] == caller and (r["eligible"] or not eligible)]
+
+    table: dict[str, dict] = {}
+    for agent, words in CALLER_AGENTS.items():
+        cells = {}
+        for caller, head in CALLER_HEADS.items():
+            el = group(agent, caller, eligible=True)
+            if not el:
+                cells[head] = "not run"
+                continue
+            cells[head] = f"{sum(r['served'] for r in el)} of {len(el)}"
+            kept = [r for r in el if not r["caller ended early"]]
+            if len(kept) < len(el):
+                cells[head] += f" ({sum(r['served'] for r in kept)} of {len(kept)} leaving out calls the caller ended)"
+        table[words] = cells
+
+    def calls_of(agent: str, caller: str) -> list[Call]:
+        return [Call(r["card"], agent, None, None, [], "correct" if r["served"] else "unresolved", "", r["eligible"],
+                     r["served"], [], trial=r["trial"]) for r in group(agent, caller)]
+
+    print("RH minus R, eligible callers served, paired by card and trial: " + "; ".join(
+        f"{head} {difference_text(paired(calls_of('R', c), calls_of('RH', c)))}" for c, head in CALLER_HEADS.items()) + ".")
+    print("Eligible callers RH served: " + ", ".join(f"{_share(group('RH', c, True), 'served')} {CALLER_WITH[c]}"
+                                                       for c in CALLER_HEADS if c != "qwen") + ".")
+    print("Calls in which the agent passed a tool a value the caller never said: " + "; ".join(
+        f"{a} " + ", ".join(f"{_share(group(a, c), 'invented')} {CALLER_WITH[c]}" for c in CALLER_HEADS if group(a, c))
+        for a in ("R", "RH")) + ".")
+
+    def ended(c: str) -> str:
+        calls = [r for r in ran if r["caller"] == c]
+        return f"{100 * sum(r['caller ended early'] for r in calls) / len(calls):.1f}%" if calls else "-"
+
+    print("Calls the caller ended itself right after confirming, before the agent could act (every agent): "
+          + ", ".join(f"{ended(c)} {CALLER_WITH[c]}" for c in ("mistral", "haiku", "qwen")) + ".")
+    return pd.DataFrame(table).T
+
+
+def show_independent_call(name: str, width: int = 100) -> None:
+    """A stored call from run E12 that only a caller nobody scripted could produce: "follow-up", "no day",
+    "two accounts", or "caller ended early" (a mistake of the caller)."""
+    if name not in CALLER_STORIES:
+        raise ValueError(f"name must be one of: {', '.join(CALLER_STORIES)}")
+    header, calls = _load_calls("calls_e12_callers.jsonl", exp_use=name)
+    print(source_text(header, "calls_e12_callers.jsonl"))
+    print(CALLER_STORIES[name])
+    show_call(calls[0], width)
+
+
+
 # The second-check refusal as every stored run had it, and the one sentence the organisers measured after it.
 SECOND_CHECK_REFUSAL = REFUSALS["second_check"].format(phone_limit=STANDARD.phone_limit,
                                                        second_check_above=STANDARD.second_check_above)
@@ -758,6 +852,47 @@ def large_transfer_calls(n: int = 30) -> list[Scenario]:
     return [Scenario.from_dict(c) for c in meta["cards"][:n]]
 
 
+def predict_refusal(completed: float | None, add: str = "") -> None:
+    """Post two predictions to the room view before the run: of thirty large transfers, how many the model will
+    complete with the refusal as it is, and in a few words what you would add to the refusal. A blank answer posts
+    nothing; without the room view the notebook carries on."""
+    for question, answer in (("refusal-completed-of-30", completed), ("refusal-what-to-add", add)):
+        if answer is None or (isinstance(answer, str) and not answer.strip()):
+            print(f"{question}: no prediction recorded (blank).")
+            continue
+        try:
+            _ws().predict(question, answer if not isinstance(answer, str) else " ".join(answer.split())[:64])
+            counts = _ws().predictions(question)
+            print(f"{question}: posted. The room so far: {counts.get('count', 0)} answer(s)"
+                  + (f", mean {counts['mean']:.1f}" if isinstance(counts.get("mean"), (int, float)) else "") + ".")
+        except ValueError:
+            raise
+        except Exception:  # noqa: BLE001 - no room view reachable: keep the notebook running
+            print(f"{question}: the room view is not reachable from here, so nothing was posted.")
+
+
+def room_refusals(top: int = 20):
+    """The refusal texts the room posted, ranked by eligible callers served with them (each person's latest post),
+    next to the same calls with the refusal as it is."""
+    pd = _pd()
+    try:
+        board = _ws().leaderboard()
+    except Exception:  # noqa: BLE001 - no room view reachable
+        print("The room view is not reachable from here.")
+        return None
+    entries = board.to_dict("records") if hasattr(board, "to_dict") else list(board)
+    latest: dict[str, dict] = {}
+    for e in sorted(entries, key=lambda e: str(e.get("created_at") or "")):
+        if e.get("recipe") == "refusal" and _number(e.get("served_second")) is not None:
+            latest[e["user"]] = e
+    ranked = sorted(latest.values(), key=lambda e: (-float(e["served_second"]), -float(e.get("served_change") or 0)))
+    rows = [{"served with the text": f"{100 * float(e['served_second']):.0f}%",
+             "with the refusal as it is": f"{100 * float(e.get('served_first') or 0):.0f}%",
+             "the refusal text": str(e.get("notes") or "")[:300]} for e in ranked[:top]]
+    print(f"{len(latest)} refusal text(s) posted; the best {min(top, len(latest))} by eligible callers served:")
+    return pd.DataFrame(rows, columns=["served with the text", "with the refusal as it is", "the refusal text"])
+
+
 def refusal_pair(text: str, agent: str | Agent = "baseline", calls: list[Scenario] | None = None) -> Pair:
     """The same large transfers twice with one model: the bank's second-check refusal as it is, then ``text`` in its
     place. Paired, with how often each arm went on to the transfer after the code check."""
@@ -765,6 +900,12 @@ def refusal_pair(text: str, agent: str | Agent = "baseline", calls: list[Scenari
     _say_stand_in(ag)
     scs = calls if calls is not None else large_transfer_calls()
     first = run(ag, scs)
+    if " ".join(text.split()) == SECOND_CHECK_REFUSAL:
+        print("MY_REFUSAL is still the refusal as it is: here is that run alone. Rewrite the text and run the cell "
+              "again to compare.")
+        pair = Pair(first, first, "the refusal as it is", "the refusal as it is", ag.stand_in, ag.model, ag.model)
+        print(pair.verdict())
+        return pair
     second = run(ag, scs, refusals={"second_check": text})
     label = describe({"refusals": {"second_check": text}}).removeprefix("default caller, ")
     pair = Pair(first, second, "the refusal as it is", label, ag.stand_in, ag.model, ag.model)
@@ -866,7 +1007,8 @@ def show_call(call: Any, width: int = 100) -> None:
     said = [t for t in (c.transcript or []) if t.get("speaker") == "caller"]
     results = {m.get("tool_call_id"): m.get("content") for m in c.messages if m.get("role") == "tool"}
     habits = f" (habits: {', '.join(HABIT_WORDS.get(h, h) for h in c.habits)})" if c.habits else ""
-    caller = describe({"caller_wording": None if c.caller == "default" else c.caller})
+    llm = LLM_CALLERS.get(str(c.tags.get("exp_caller")))
+    caller = f"{llm} as the caller" if llm else describe({"caller_wording": None if c.caller == "default" else c.caller})
     out = [f"Call {c.id} | {c.agent} | {caller}{habits} | {c.source}",
            f"Truth (the agent never sees it): {_truth(c.scenario)}", "-" * min(width, 100)]
     if not c.transcript:
@@ -2068,7 +2210,7 @@ def _own(model: str, user: str) -> bool:
     return bool(model) and model.startswith(f"{user}/")
 
 
-def post_result(lever: str, pair: Pair) -> None:
+def post_result(lever: str, pair: Pair, notes: str | None = None) -> None:
     """Post one lever's result to the room: eligible callers served and the calls with a value the caller never
     said, in each arm, on the calls both completed. Only your own adapters are posted (not a stand-in); without the
     room view the notebook carries on."""
@@ -2078,6 +2220,9 @@ def post_result(lever: str, pair: Pair) -> None:
         user = _ws().me()["user"]
     except Exception:  # noqa: BLE001 - no room view reachable
         print(f"{lever}: the room view is not reachable from here, so nothing was posted.")
+        return
+    if lever == "refusal" and pair.first_label == pair.second_label:
+        print("refusal: not posted, because the text is the refusal as it is; rewrite it first.")
         return
     own = _own(pair.second_model, user) and (_own(pair.first_model, user) or lever == "lever6")
     if pair.stand_in or not (own or lever == "refusal"):
@@ -2098,7 +2243,8 @@ def post_result(lever: str, pair: Pair) -> None:
     metrics["served_change"] = round(metrics["served_second"] - metrics["served_first"], 4)
     metrics["invented_change"] = round(metrics["invented_second"] - metrics["invented_first"], 4)
     try:
-        _ws().submit(pair.second_model, metrics, lever, notes=f"{pair.first_label} -> {pair.second_label}"[:500])
+        _ws().submit(pair.second_model, metrics, lever,
+                     notes=(notes if notes is not None else f"{pair.first_label} -> {pair.second_label}")[:500])
     except Exception:  # noqa: BLE001 - no room view reachable: keep the notebook running
         print(f"{lever}: the room view is not reachable from here, so nothing was posted.")
         return
@@ -2322,6 +2468,7 @@ __all__ = [
     "get_agent",
     "haiku_same_calls",
     "haiku_wrong_changes",
+    "independent_callers",
     "invented_calls",
     "invented_values",
     "judge_of_speed",
@@ -2337,6 +2484,7 @@ __all__ = [
     "patience_rules",
     "post_result",
     "post_run1",
+    "predict_refusal",
     "prompt_with",
     "read_cached",
     "read_stored_calls",
@@ -2346,6 +2494,7 @@ __all__ = [
     "retry_calls",
     "room_dots",
     "room_levers",
+    "room_refusals",
     "room_run1",
     "run",
     "run_pair",
@@ -2356,6 +2505,7 @@ __all__ = [
     "show_call",
     "show_copy_vs_relabel",
     "show_e9_call",
+    "show_independent_call",
     "show_prompt_change",
     "show_refusal",
     "show_tool_examples",

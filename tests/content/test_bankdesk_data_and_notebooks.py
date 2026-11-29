@@ -124,10 +124,12 @@ def test_notebook_02_evaluates_run_1_finds_the_breaks_and_starts_run_2_before_th
                      'audit.lever_table("hands-on size")', "audit.show_copy_vs_relabel()", 'audit.lever_table("selection")',
                      '("R+patch", "default caller"), "E10"', "audit.run_pair(MINE, caller_wording=audit.UNSEEN)",
                      'audit.post_result("lever5"', "audit.seed_note()", "audit.unseen_full_set()",
-                     "audit.invented_calls(UNSEEN)",
-                     "audit.show_tool_examples()", "audit.retry_calls(UNSEEN)", "audit.show_refusal(RETRY.flagged[0])",
-                     'audit.lever_table("refusal message")', "audit.refusal_pair(MY_REFUSAL", 'audit.post_result("refusal"',
-                     "without any training",
+                     "audit.invented_calls(UNSEEN)", "audit.independent_callers()",
+                     'audit.show_independent_call("follow-up")', 'audit.show_independent_call("caller ended early")',
+                     "audit.retry_calls(UNSEEN)", "audit.show_refusal(RETRY.flagged[0])",
+                     "audit.predict_refusal(COMPLETED, ADD)", "MY_REFUSAL = audit.SECOND_CHECK_REFUSAL  #",
+                     "audit.refusal_pair(MY_REFUSAL", 'audit.post_result("refusal", REFUSAL, notes=MY_REFUSAL)',
+                     'audit.lever_table("refusal message")', "without any training",
                      'RUN2 = audit.start_run("run 2")', "arg_check=True", 'show_e9_call("code check")',
                      "tool_examples=False", 'show_e9_call("no examples")', "A habit, not a rule", "RUN2.agent()",
                      'audit.post_result("lever6"', '("RH", "sealed caller")], "E10")', 'show_e9_call("habit callers")'))
@@ -137,7 +139,8 @@ def test_notebook_02_evaluates_run_1_finds_the_breaks_and_starts_run_2_before_th
 
 def test_notebook_03_pools_the_room_then_cost_the_locked_results_and_production():
     nb03 = " ".join(c.source for c in _builder().NB03)
-    _in_order(nb03, ("audit.room_run1()", "audit.room_dots()", "audit.room_levers()", "audit.cost_table()",
+    _in_order(nb03, ("audit.room_run1()", "audit.room_dots()", "audit.room_levers()", "audit.room_refusals()",
+                     "audit.cost_table()",
                      "audit.final_board()",
                      "What changes at production scale", 'audit.vote("first-lever-on-monday"'))
 
