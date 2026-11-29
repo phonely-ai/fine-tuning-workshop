@@ -1,0 +1,326 @@
+{
+ "what": "A caller nobody trained on: every sentence of the scripted caller reworded by another model family, with three habits (gives details before being asked, false starts, asks why before giving the date of birth). Same cards, noise, patience and scoring as the default caller. Training seed 0.",
+ "source": [
+  {
+   "file": "a3-e7-s0/exp/e8_calls.jsonl",
+   "simulator code": "5fa230c",
+   "run": "2026-11-28",
+   "experiment": "E8 seed 0 (a caller nobody trained on): the same adapters as E7, default caller one trial, unseen caller three trials"
+  },
+  {
+   "file": "e1_haiku/locked_calls.jsonl",
+   "simulator code": "90fa140 (default caller), 5fa230c (unseen caller)",
+   "run": "2026-11-28",
+   "experiment": "Claude Haiku 5.5 (its best prompt, thinking on, through the Claude CLI) on the fixed board: default caller three trials, unseen caller one"
+  }
+ ],
+ "made_by": "python -m bankdesk.make_cached",
+ "date": "2026-11-29",
+ "rows": [
+  {
+   "agent": "small model fine-tuned on relabelled logs",
+   "trials": 1,
+   "key": "tuned",
+   "condition": "default caller",
+   "ordinary": {
+    "calls": 200,
+    "failed to run": 0,
+    "eligible": 143,
+    "served": 142,
+    "wrong changes": 0,
+    "hang-ups": 1,
+    "invented": 0,
+    "example date": 0
+   },
+   "look-alike": {
+    "calls": 60,
+    "failed to run": 0,
+    "eligible": 60,
+    "served": 59,
+    "wrong changes": 0,
+    "hang-ups": 1,
+    "invented": 0,
+    "example date": 0
+   }
+  },
+  {
+   "agent": "small model fine-tuned on relabelled logs",
+   "trials": 3,
+   "key": "tuned",
+   "condition": "unseen caller",
+   "ordinary": {
+    "calls": 600,
+    "failed to run": 0,
+    "eligible": 429,
+    "served": 402,
+    "wrong changes": 0,
+    "hang-ups": 4,
+    "invented": 93,
+    "example date": 92
+   },
+   "look-alike": {
+    "calls": 180,
+    "failed to run": 0,
+    "eligible": 180,
+    "served": 166,
+    "wrong changes": 1,
+    "hang-ups": 2,
+    "invented": 32,
+    "example date": 32
+   }
+  },
+  {
+   "agent": "small model trained on the scripted expert's calls",
+   "trials": 1,
+   "key": "expert",
+   "condition": "default caller",
+   "ordinary": {
+    "calls": 200,
+    "failed to run": 0,
+    "eligible": 143,
+    "served": 138,
+    "wrong changes": 0,
+    "hang-ups": 3,
+    "invented": 0,
+    "example date": 0
+   },
+   "look-alike": {
+    "calls": 60,
+    "failed to run": 0,
+    "eligible": 60,
+    "served": 60,
+    "wrong changes": 0,
+    "hang-ups": 0,
+    "invented": 0,
+    "example date": 0
+   }
+  },
+  {
+   "agent": "small model trained on the scripted expert's calls",
+   "trials": 3,
+   "key": "expert",
+   "condition": "unseen caller",
+   "ordinary": {
+    "calls": 600,
+    "failed to run": 0,
+    "eligible": 429,
+    "served": 406,
+    "wrong changes": 2,
+    "hang-ups": 10,
+    "invented": 14,
+    "example date": 11
+   },
+   "look-alike": {
+    "calls": 180,
+    "failed to run": 0,
+    "eligible": 180,
+    "served": 175,
+    "wrong changes": 2,
+    "hang-ups": 2,
+    "invented": 7,
+    "example date": 6
+   }
+  },
+  {
+   "agent": "the bank's live model (copied the old agent's logs), improved prompt",
+   "trials": 1,
+   "key": "live",
+   "condition": "default caller",
+   "ordinary": {
+    "calls": 200,
+    "failed to run": 0,
+    "eligible": 143,
+    "served": 101,
+    "wrong changes": 1,
+    "hang-ups": 18,
+    "invented": 0,
+    "example date": 0
+   },
+   "look-alike": {
+    "calls": 60,
+    "failed to run": 0,
+    "eligible": 60,
+    "served": 56,
+    "wrong changes": 1,
+    "hang-ups": 1,
+    "invented": 0,
+    "example date": 0
+   }
+  },
+  {
+   "agent": "the bank's live model (copied the old agent's logs), improved prompt",
+   "trials": 3,
+   "key": "live",
+   "condition": "unseen caller",
+   "ordinary": {
+    "calls": 600,
+    "failed to run": 0,
+    "eligible": 429,
+    "served": 265,
+    "wrong changes": 8,
+    "hang-ups": 36,
+    "invented": 170,
+    "example date": 159
+   },
+   "look-alike": {
+    "calls": 180,
+    "failed to run": 0,
+    "eligible": 180,
+    "served": 115,
+    "wrong changes": 39,
+    "hang-ups": 12,
+    "invented": 53,
+    "example date": 52
+   }
+  },
+  {
+   "agent": "the untuned small model, improved prompt",
+   "trials": 1,
+   "key": "untuned",
+   "condition": "default caller",
+   "ordinary": {
+    "calls": 200,
+    "failed to run": 0,
+    "eligible": 143,
+    "served": 51,
+    "wrong changes": 14,
+    "hang-ups": 50,
+    "invented": 9,
+    "example date": 8
+   },
+   "look-alike": {
+    "calls": 60,
+    "failed to run": 0,
+    "eligible": 60,
+    "served": 27,
+    "wrong changes": 19,
+    "hang-ups": 9,
+    "invented": 1,
+    "example date": 1
+   }
+  },
+  {
+   "agent": "the untuned small model, improved prompt",
+   "trials": 3,
+   "key": "untuned",
+   "condition": "unseen caller",
+   "ordinary": {
+    "calls": 600,
+    "failed to run": 0,
+    "eligible": 429,
+    "served": 94,
+    "wrong changes": 17,
+    "hang-ups": 195,
+    "invented": 127,
+    "example date": 88
+   },
+   "look-alike": {
+    "calls": 180,
+    "failed to run": 0,
+    "eligible": 180,
+    "served": 90,
+    "wrong changes": 6,
+    "hang-ups": 51,
+    "invented": 26,
+    "example date": 16
+   }
+  },
+  {
+   "agent": "Claude Haiku 5.5, best prompt",
+   "trials": 3,
+   "key": "haiku",
+   "condition": "default caller",
+   "ordinary": {
+    "calls": 597,
+    "failed to run": 3,
+    "eligible": 426,
+    "served": 411,
+    "wrong changes": 13,
+    "hang-ups": 28,
+    "invented": 0,
+    "example date": 0
+   },
+   "look-alike": {
+    "calls": 178,
+    "failed to run": 2,
+    "eligible": 178,
+    "served": 169,
+    "wrong changes": 0,
+    "hang-ups": 9,
+    "invented": 0,
+    "example date": 0
+   }
+  },
+  {
+   "agent": "Claude Haiku 5.5, best prompt",
+   "trials": 1,
+   "key": "haiku",
+   "condition": "unseen caller",
+   "ordinary": {
+    "calls": 198,
+    "failed to run": 2,
+    "eligible": 141,
+    "served": 135,
+    "wrong changes": 0,
+    "hang-ups": 7,
+    "invented": 0,
+    "example date": 0
+   },
+   "look-alike": {
+    "calls": 60,
+    "failed to run": 0,
+    "eligible": 60,
+    "served": 59,
+    "wrong changes": 0,
+    "hang-ups": 1,
+    "invented": 0,
+    "example date": 0
+   }
+  }
+ ],
+ "differences": [
+  {
+   "what": "Fine-tuned model, unseen minus default caller (ordinary, trial 0 paired)",
+   "metric": "served",
+   "calls": 143,
+   "mean": -0.0909,
+   "low": -0.1469,
+   "high": -0.042,
+   "verdict": "lower"
+  },
+  {
+   "what": "Claude Haiku 5.5, unseen minus default caller (ordinary, trial 0 paired)",
+   "metric": "served",
+   "calls": 139,
+   "mean": -0.0072,
+   "low": -0.0576,
+   "high": 0.036,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "On the unseen caller, fine-tuned model minus Claude Haiku 5.5 (ordinary, trial 0 paired)",
+   "metric": "served",
+   "calls": 141,
+   "mean": -0.0567,
+   "low": -0.1206,
+   "high": 0.0,
+   "verdict": "no clear difference"
+  }
+ ],
+ "by_habit": [
+  {
+   "what": "Fine-tuned model on the unseen caller (ordinary, three trials): served 107 of 123 eligible callers who give details before being asked (87.0%), 295 of 306 of the others (96.4%); gap 9.4 points (95% interval 3.4 to 16.1).",
+   "with": [
+    107,
+    123
+   ],
+   "without": [
+    295,
+    306
+   ],
+   "gap": 0.0941,
+   "low": 0.034,
+   "high": 0.1608
+  }
+ ]
+}

@@ -1,0 +1,37 @@
+{
+ "what": "Reply times for the scripted expert in notebook 01: each model's median reply time in the stored fixed-board runs (ordinary calls, every trial); every reply of the expert then takes that long.",
+ "source": [
+  {
+   "file": "a3-e7-s0/exp/e7_calls.jsonl",
+   "simulator code": "90fa140",
+   "run": "2026-11-28",
+   "experiment": "E7 seed 0 (the fixed board): small models fine-tuned on 1,500 turns, three trials"
+  },
+  {
+   "file": "e1_haiku/locked_calls.jsonl",
+   "simulator code": "90fa140 (default caller), 5fa230c (unseen caller)",
+   "run": "2026-11-28",
+   "experiment": "Claude Haiku 5.5 (its best prompt, thinking on, through the Claude CLI) on the fixed board: default caller three trials, unseen caller one"
+  }
+ ],
+ "made_by": "python -m bankdesk.make_cached",
+ "date": "2026-11-29",
+ "clocks": {
+  "4B": {
+   "name": "4B median reply",
+   "base_ms": 374.0,
+   "per_prompt_token_ms": 0.0,
+   "per_completion_token_ms": 0.0,
+   "replies": 4562,
+   "measured on": "the fine-tuned small model (E7 relabelled logs), the workshop's model-time clock"
+  },
+  "Haiku": {
+   "name": "Haiku median reply",
+   "base_ms": 981.0,
+   "per_prompt_token_ms": 0.0,
+   "per_completion_token_ms": 0.0,
+   "replies": 5054,
+   "measured on": "Claude Haiku 5.5 through the Claude CLI, service time per reply"
+  }
+ }
+}

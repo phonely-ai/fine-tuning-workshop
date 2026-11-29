@@ -71,7 +71,7 @@ from the hub URL).
 | Method, path | Body | Returns |
 |---|---|---|
 | `GET /v1/me` | | `{user, table, name}` |
-| `GET /v1/status` | | `{workers: [{id, gpu, healthy, state, loaded_adapters, inflight, max_jobs, running_jobs}], queue_length, running_jobs, base_model, event_calls, claude: {available, backend, cache_entries}}` (`event_calls`: calls per test set every notebook runs) |
+| `GET /v1/status` | | `{workers: [{id, gpu, healthy, state, loaded_adapters, inflight, max_jobs, running_jobs}], queue_length, running_jobs, base_model, event_calls, claude: {available, backend, cache_entries}}` (`event_calls`: calls per test set, as the organisers set it; notebooks 01 and 02 run a fixed 30) |
 | `GET /v1/models` | | OpenAI list of the models this user may use |
 | `POST /v1/chat/completions` | OpenAI chat completion request (non-streaming; `stream: true` returns 400) | OpenAI chat completion response, plus header `x-workshop-latency-ms` and, for Claude, `x-workshop-cache: hit\|miss` |
 | `POST /v1/files` | multipart, field `file` (JSONL, at most 20 MB and 20,000 lines, each a JSON object; 200 MB per person in all) | `{id, filename, bytes, lines, created_at}` |
@@ -214,7 +214,7 @@ The fixes and design tables show requests carried out next to dollars.
 `CLAUDE_MAX_CONCURRENCY`, `JOB_TIMEOUT_S`, `CACHE_TRAINING` (1), `VLLM_STOP_TOKEN_IDS` (default from
 `BASE_MODEL`'s tokenizer), `VLLM_MODEL_MS_BASE` and `VLLM_MODEL_MS_ADAPTER` (`a,b,c`: model time in ms =
 a + b × prompt tokens + c × completion tokens; defaults per model in `config.py`), `EVENT_CALLS`
-(calls per test set the notebooks run: 12 by default, 50 as the hub install writes it),
+(calls per test set reported in `/v1/status`: 12 by default, 50 as the hub install writes it),
 `PREDICTION_QUESTIONS` (optional: when set, only these question ids are accepted). One process
 (uvicorn, asyncio); SQLite in WAL mode under `DATA_DIR`; files under `DATA_DIR/files`, adapters under
 `DATA_DIR/adapters`.
@@ -311,7 +311,23 @@ about the workshop task: `bankdesk` turns logged calls into this format.
     numbers come from (`backend`: real models, or scripted models for laptop mode and the tests, as in
     the sample file in the repo), the event and the base model. `--merge`, `--verify`, `--post-room` and
     `--warm-claude` are the steps `./workshop prepare` runs.
-  - `bankdesk.fixes`: fix one failure. The live model `shared/live`; five failure types (`impostor`,
+  - `bankdesk.audit`: the helpers of notebooks 01 and 02. Live runs use the first 30 calls of the locked
+    ordinary set on the fixed board (guards on, measured-scale patience). `run_pair` runs one agent twice on
+    the same calls (settings before and after) and `compare` two agents; both report the three numbers
+    (eligible callers served, wrong changes, hang-ups) and the calls in which a tool got a value the caller
+    never said, with paired differences and 95% bootstrap intervals over calls. `invented_values` flags such
+    values (a date of birth whose year was never said, a name with words never said, the tool descriptions'
+    example values); `invented_calls` lists a run's lost and flagged calls and falls back to the stored calls
+    of the real model when a scripted stand-in cannot show the break; `show_call` prints a call with the
+    flags, the ledger (the bank's changes next to what the caller wanted) and the three numbers. Stored
+    results are read from `content/data/cached/`. `models.json` there names the organisers' fine-tuned
+    adapter (`get_agent("fine_tuned")`); until it is filled in and available, a scripted stand-in plays it
+    and every cell says so. `train_patch` builds a table's patch (habit-caller logs relabelled by the rule
+    book, seeded by the table) and continues the fine-tuned adapter on it; identical patches share one run.
+  - `bankdesk.make_cached`: writes `content/data/cached/` from the organisers' simulation runs (`--runs`),
+    naming every file's source and date.
+  - `bankdesk.fixes`: fix one failure (the earlier notebook 02; `prepare` and the scenario checks still use
+    it). The live model `shared/live`; five failure types (`impostor`,
     `misheard`, `second-check`, `phone-limit`, `repeats-itself`), each with the score causes it covers,
     30 test calls of its own and the logged calls that belong to it. `mystery_calls` plays some of the
     live model's failed test calls again without saying what went wrong, and `reveal` puts each guess
@@ -327,16 +343,16 @@ about the workshop task: `bankdesk` turns logged calls into this format.
     `post` sends it to the room view with the recipe `fix:<failure>|<sources>`.
   - `bankdesk.mock_policy`: the scripted agents behind dev mode, so that `base`, adapters and `claude`
     behave differently and the notebooks show meaningful numbers without a GPU.
-- `content/notebooks/`: `00_start_here`, `01_what_you_care_about`, `02_fix_one_failure`.
-  `content/held/notebooks/03_the_rule_changes` is held back: the hub installs it next to the live
-  content, and `./workshop release-notebooks` copies it in, after which `ws.update_notebooks()`
-  delivers it. `content/extras/design_your_data` is optional. `content/build_notebooks.py` writes all of
-  them; never edit the `.ipynb` files.
-- Prediction questions the notebooks use: `most-dollars`, `most-accurate`, `best-design`,
-  `<failure>-fix-works`, `<failure>-fix-breaks-ordinary`, `score-<design>-<size>`, `rule-<recipe>` and
-  `fix-<failure cause>`.
-- `content/data/`: the logged calls, generated by `python -m bankdesk.make_data`, and the shipped
-  baselines. All of it is synthetic.
+- `content/notebooks/`: `00_start_here`, `01_audit_the_win`, `02_fix_it_cheaply`. Notebooks held back
+  until `./workshop release-notebooks` would go to `content/held/notebooks/`, optional ones to
+  `content/extras/`; there are none now. `content/build_notebooks.py` writes all of them; never edit the
+  `.ipynb` files.
+- Prediction questions the notebooks use: `sign-the-28-november-board`, `board-you-would-sign`,
+  `where-the-fix-lives`, `which-training-data` and `table-patch`.
+- `content/data/`: the logged calls (`logs.jsonl`, `logs_habits.jsonl`), generated by
+  `python -m bankdesk.make_data`, the caller wordings, the shipped baselines, and `cached/`: the stored
+  results of notebooks 01 and 02 (small: the first 30 locked calls per condition, and summary tables of the
+  full locked sets) and `models.json`. All of it is synthetic.
 
 ## Hub
 

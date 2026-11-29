@@ -1,0 +1,11 @@
+{
+ "what": "The models notebooks 01 and 02 run. The organisers fill in each adapter id after training, as ws.models() lists it (for example shared/relabelled-logs). Until then, and on a laptop, the first stand-in that can run plays the model, and every cell says so.",
+ "date": "2026-11-29",
+ "fine_tuned": {
+  "label": "fine-tuned model",
+  "adapter": null,
+  "fill_in": "the adapter id of the base model fine-tuned on 1,500 relabelled turns of the logged calls (the recipe of run E7, arm 'relabelled logs', and of run E9's baseline 'R'); table patches continue training from it",
+  "stored_calls_from": "the E7 seed-0 adapter of the same recipe (calls_tuned.jsonl)",
+  "laptop_stand_ins": ["shared/all-hindsight-fixed-300-s0", "oracle"]
+ }
+}

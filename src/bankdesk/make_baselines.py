@@ -30,9 +30,9 @@ scoreboard's fields (eligible, served, unverified changes, wrong change; see ``b
 set's summary gets the new numbers next to the old ones. Calls stored without their account changes
 (older files) can be scored only in part; it says how many.
 
-``--warm-claude`` instead runs Claude in each setup notebook 03 runs (long prompt, workflow, code
-checks) on both full test sets and writes nothing: the API caches Claude's temperature-0 answers for
-the whole room, so attendees then get them at once.
+``--warm-claude`` instead runs Claude in each of its three setups (long prompt, workflow, code checks) on
+both full test sets and writes nothing: the API caches Claude's temperature-0 answers for the whole room,
+so later identical requests get them at once.
 """
 
 from __future__ import annotations
@@ -173,10 +173,9 @@ def sets_for(model: str, n: int | None = None) -> dict[str, tuple]:
 
 
 def warm_claude(n: int | None = None, concurrency: int = 8, setups=None) -> dict:
-    """Run Claude in every setup notebook 03 runs, on both test sets, so the API caches the answers.
-
-    Notebook 03 runs ``nb.run_setups("claude", N_CALLS)``: the first N_CALLS calls of each set, which
-    are among the calls run here when ``n`` is None (the full sets). Returns {(setup, set): summary}.
+    """Run Claude in each of its setups on both test sets, so the API caches the answers (any later run of
+    the first calls of a set is then among the calls run here when ``n`` is None, the full sets).
+    Returns {(setup, set): summary}.
     """
     from . import sim
     from .nb import LAB_SETUPS

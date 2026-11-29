@@ -1,4 +1,4 @@
-"""Baselines file, stored calls, leaderboard metrics, honest comparisons, and newest-adapter picking."""
+"""Baselines file, stored calls, honest comparisons, and warming Claude's cache."""
 
 from __future__ import annotations
 
@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from bankdesk import fixes, make_baselines, mock_policy, nb, recipes, scenarios, score, sim
+from bankdesk import fixes, make_baselines, mock_policy, recipes, scenarios, score, sim
+from bankdesk.nb import LAB_SETUPS
 
 CONTENT = Path(__file__).resolve().parents[2] / "content"
 
@@ -72,47 +73,20 @@ def test_too_few_paired_calls_is_insufficient_data_never_worse():
     assert score.paired_difference([], [])["verdict"] == "insufficient data"
 
 
-def test_leaderboard_metrics_lead_with_dollars_per_call():
-    calls_std = scenarios.standard_set(6)
-    calls_rule = scenarios.rule_change_set(6)
-    mine = {
-        "standard": sim.run_eval("07-maria/hindsight", calls_std, chat=mock_policy.chat, progress=False),
-        "rule_change": sim.run_eval("07-maria/hindsight", calls_rule, chat=mock_policy.chat, progress=False),
-    }
-    m = nb.leaderboard_metrics(mine)
-    assert {"dollars_per_call", "dollars_rule_change", "accuracy", "hangup_rate", "latency_ms_p50"} <= set(m)
-    assert m["dollars_per_call"] == round(score.summarize(mine["standard"])["dollars_per_call"], 3)
-
-
-def test_newest_adapter_per_owner_wins():
-    ads = [
-        {"id": "07-ana/all-calls", "owner": "07-ana", "table": 7, "created_at": "2026-12-01T03:10:00Z"},
-        {"id": "07-ana/hindsight-v2", "owner": "07-ana", "table": 7, "created_at": "2026-12-01T03:40:00Z"},
-        {"id": "07-ana/hindsight", "owner": "07-ana", "table": 7, "created_at": "2026-12-01T03:20:00Z"},
-        {"id": "08-bo/hindsight", "owner": "08-bo", "table": 8, "created_at": "2026-12-01T03:50:00Z"},
-        {"id": "shared/hindsight", "owner": "shared", "table": None, "created_at": "2026-12-01T00:00:00Z"},
-    ]
-    newest = nb._newest_per_owner(ads, 7)
-    assert {k: v["id"] for k, v in newest.items()} == {"07-ana": "07-ana/hindsight-v2"}
-
-
-
-def test_warming_the_claude_cache_covers_every_claude_request_of_notebook_03(monkeypatch):
-    """`prepare` runs Claude's notebook-03 setups on the full sets; notebook 03 runs the first N_CALLS.
-    Every request the notebook makes must be one `prepare` already made (the API caches by request)."""
-    seen: dict[str, set[str]] = {"warm": set(), "notebook": set()}
-    phase = ["warm"]
+def test_warming_the_claude_cache_makes_only_requests_the_api_can_cache(monkeypatch):
+    """`prepare` runs Claude in each setup on the full sets so the API caches the answers; it caches only
+    temperature-0 requests, so every warm-up request must be one."""
+    seen: list[dict] = []
 
     def recording_chat(model, messages, tools=None, **kwargs):
-        assert model == "claude" and kwargs.get("temperature") == 0  # only temperature-0 requests are cached
-        seen[phase[0]].add(json.dumps([messages, tools, kwargs], sort_keys=True))
+        assert model == "claude"
+        seen.append(kwargs)
         return mock_policy.chat(model, messages, tools, **kwargs)
 
     monkeypatch.setattr(sim, "default_chat", lambda: recording_chat)
-    make_baselines.warm_claude(n=6, concurrency=4)
-    phase[0] = "notebook"
-    nb.run_setups("claude", 4)
-    assert seen["notebook"] and seen["notebook"] <= seen["warm"]
+    out = make_baselines.warm_claude(n=3, concurrency=3)
+    assert seen and all(k.get("temperature") == 0 for k in seen)
+    assert {setup for setup, _ in out} == set(LAB_SETUPS)
 
 
 def test_the_live_model_is_scored_on_every_failure_type_and_the_room_gets_the_design_space(tmp_path):
@@ -146,7 +120,6 @@ def test_requests_carried_out_sit_next_to_dollars_in_every_summary():
     table = score.compare(res)
     assert list(table.columns[:3]) == ["$ per call", "90% interval", "requests carried out"]
     assert table.loc["approve-everything", "requests carried out"] == "12 of 12"
-    assert nb.leaderboard_metrics({"standard": res["claude"]})["carried_out"] == score.summarize(res["claude"])["carried_out"]
     stored = [score.StoredCall.from_result(r) for r in res["claude"]]
     assert all(c.ended in ("resolved", "declined", "hung_up", "unresolved") for c in stored)
     assert score.summarize(stored)["carried_out"] == score.summarize(res["claude"])["carried_out"]
@@ -215,15 +188,3 @@ def test_verify_names_every_missing_or_incomplete_evaluation(tmp_path):
         make_baselines.main(["--verify", "--mock", "--out", str(out), "--models", "claude"])
     assert exc.value.code == 1
 
-
-def test_notebook_tables_show_the_numbers_and_nothing_about_where_they_came_from(monkeypatch, capsys):
-    content = make_baselines.build(["claude"], n=4, mock=True, concurrency=4)
-    capsys.readouterr()
-    monkeypatch.setattr(nb, "load_baselines", lambda: content)
-    calls = scenarios.standard_set(4)
-    mine = {"standard": sim.run_eval("07-maria/x", calls, chat=mock_policy.chat, progress=False)}
-    verdict = nb.versus_baseline(mine)["verdict"].iloc[0]
-    printed = capsys.readouterr().out
-    for word in ("stand-in", "scripted", "not real"):
-        assert word not in verdict and word not in printed
-    assert set(make_baselines.design_space(content)) == {"designs", "references"}

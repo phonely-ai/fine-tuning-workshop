@@ -61,60 +61,64 @@ def _builder():
     return mod
 
 
+NOTEBOOK_NAMES = ["00_start_here", "01_audit_the_win", "02_fix_it_cheaply"]
+
+
 def test_notebooks_are_up_to_date_and_valid(tmp_path):
     builder = _builder()
     paths = builder.build(tmp_path / "notebooks", tmp_path / "held", extras=tmp_path / "extras")
-    assert [p.stem for p in paths] == [
-        "00_start_here", "01_what_you_care_about", "02_fix_one_failure", "03_the_rule_changes", "design_your_data",
-    ]  # fmt: skip
-    shipped_dirs = {"notebooks": CONTENT / "notebooks", "held": CONTENT / "held" / "notebooks",
-                    "extras": CONTENT / "extras"}
+    assert [p.stem for p in paths] == NOTEBOOK_NAMES
     for p in paths:
-        shipped = shipped_dirs[p.parent.name] / p.name
+        shipped = CONTENT / "notebooks" / p.name
         assert shipped.read_text() == p.read_text(), f"run: python content/build_notebooks.py ({p.name})"
         nbk = nbformat.read(shipped, as_version=4)
         nbformat.validate(nbk)
-        text = " ".join(c.source for c in nbk.cells)
-        # One event sample size, from the API (EVENT_CALLS), never a number written in the notebook.
-        assert "Your turn" in text and "N_CALLS = nb.event_calls()" in text
-        assert "N_CALLS = 12" not in text and "At the event: 50" not in text
-    # Notebook 03 is held back: nothing in the live folder until the organiser releases it.
-    assert sorted(p.name for p in (CONTENT / "notebooks").glob("*.ipynb")) == [
-        "00_start_here.ipynb", "01_what_you_care_about.ipynb", "02_fix_one_failure.ipynb"]
-    assert sorted(p.name for p in (CONTENT / "extras").glob("*.ipynb")) == ["design_your_data.ipynb"]
+        assert "Your turn" in " ".join(c.source for c in nbk.cells)
+    assert sorted(p.stem for p in (CONTENT / "notebooks").glob("*.ipynb")) == NOTEBOOK_NAMES
+    # Nothing is held back or optional any more: the builder leaves those folders without notebooks.
+    assert not list((CONTENT / "held" / "notebooks").glob("*.ipynb")) and not list((CONTENT / "extras").glob("*.ipynb"))
 
 
-def test_notebook_text_names_no_model_size_and_no_results():
-    """The base model comes from ws.status(); measured results come from running cells, not from text."""
+def test_notebook_text_names_no_model_size_and_no_measured_numbers():
+    """The base model comes from ws.status(); every measured number comes from a cell (run live, or read from
+    a stored result whose source the cell prints), never from the text."""
+    import re
+
     builder = _builder()
-    books = {**builder.NOTEBOOKS, **builder.HELD_NOTEBOOKS, **builder.EXTRA_NOTEBOOKS}
-    for name, cells in books.items():
+    for name, cells in builder.NOTEBOOKS.items():
         text = " ".join(c.source for c in cells if c.cell_type == "markdown")
-        for banned in ("4B", "4 billion", "1.7B", "Qwen", "billion parameters", "300 examples"):
+        for banned in ("4B", "4 billion", "1.7B", "Qwen", "billion parameters", "143", "378", "1985-03-03"):
             assert banned not in text, (name, banned)
+        assert not re.search(r"\d+(\.\d+)?\s?%", text.replace("95% interval", "")), name  # no shares in the text
+        assert not re.search(r"\b\d+ of \d+\b", text), name  # no counts in the text
         assert "wins by" not in text.lower(), name
-    # No rule-change evaluation and no word of the coming policy change before notebook 03.
-    for cells in (builder.NB02, builder.EXTRA_DESIGN):
-        text = " ".join(c.source for c in cells)
-        assert "evaluate_mine" not in text and "$500" not in text and '"rule_change"' not in text
-    assert 'sets=("standard",)' in " ".join(c.source for c in builder.EXTRA_DESIGN)
-    # Notebook 02: find the live model's failures before the sorted table, predict, see round 1 (the obvious
-    # fix, trained before the event), then build, train, check and post round 2.
-    nb02 = " ".join(c.source for c in builder.NB02)
-    order = ("fixes.live_table(n=N_CALLS, types=False)", "fixes.mystery_calls(", "fixes.reveal(", "fixes.live_failures()",
-             "fixes.assigned_failure()", "fixes.predict(", "fixes.obvious_fix(FAILURE)", "fixes.obvious_fix_data(FAILURE)",
-             "MY_DATA = fixes.mix(", "fixes.train_fix(MY_DATA", "fixes.check(MY_FIX", "fixes.side_by_side(FIRST, check)",
-             "check.changed_calls()", "fixes.post(check, MY_DATA)")
-    for step in order:
-        assert step in nb02, step
-    assert [nb02.index(s) for s in order] == sorted(nb02.index(s) for s in order)
-    assert "start=MY_FIX" in nb02
-    # The queue is shown before training, and the second round is optional.
-    assert nb02.index("nb.show_queue()") < nb02.index("fixes.train_fix(")
-    assert "GO_AGAIN = False" in nb02 and "Go again if the queue is short" in nb02
-    nb03 = " ".join(c.source for c in builder.NB03)
-    assert "trained weights plus the updated prompt" in nb03
-    assert "lowered the second-check amount from $1,000 to $500" in nb03 and "fixes.LIVE" in nb03
+
+
+def _in_order(text: str, steps: tuple[str, ...]) -> None:
+    for step in steps:
+        assert step in text, step
+    assert [text.index(s) for s in steps] == sorted(text.index(s) for s in steps)
+
+
+def test_notebook_01_audits_the_win_in_the_order_of_the_talk():
+    nb01 = " ".join(c.source for c in _builder().NB01)
+    _in_order(nb01, ("audit.ledger_call()", "audit.show_call(CALL)", "audit.old_board()",
+                     'audit.vote("sign-the-28-november-board"', "audit.judge_of_speed()", "audit.rejudge_haiku()",
+                     "audit.haiku_wrong_changes()", "audit.show_wrong_change(", "caller_wording=audit.UNSEEN",
+                     "audit.stored_tuned_pair()", "audit.haiku_same_calls()", "audit.unseen_full_set()",
+                     "audit.invented_calls(UNSEEN)", "audit.show_call(BREAK.flagged[0])",
+                     "audit.show_call(BREAK.flagged[1])", 'audit.vote("board-you-would-sign"',
+                     'audit.vote("where-the-fix-lives"'))
+
+
+def test_notebook_02_fixes_in_the_cheapest_place_first_and_predicts_before_it_reveals():
+    nb02 = " ".join(c.source for c in _builder().NB02)
+    _in_order(nb02, ("arg_check=True", "tool_examples=False", 'audit.vote("which-training-data"', "audit.e9_table()",
+                     "nb.show_queue()", "audit.train_patch()", "audit.show_corrected_call(PATCH_RUN)",
+                     "PATCH_RUN.wait()", "audit.patch_board(PATCH)", 'audit.vote("table-patch"',
+                     "audit.final_board()"))
+    # Both fixes run on the unseen caller, the same calls as the break.
+    assert nb02.count('base={"caller_wording": audit.UNSEEN}') == 2
 
 
 def test_every_notebook_runs_headless_in_under_two_minutes(tmp_path):
@@ -125,22 +129,7 @@ def test_every_notebook_runs_headless_in_under_two_minutes(tmp_path):
         sys.path.pop(0)
     state = tmp_path / "fake_state.json"
     paths = notebook_paths()
-    assert [p.name for p in paths][-1] == "design_your_data.ipynb" and len(paths) == 5
+    assert [p.stem for p in paths] == NOTEBOOK_NAMES
     for path in paths:
         secs = run(path, timeout=120, state=state)
         assert secs < 120, f"{path.name} took {secs:.0f} s"
-
-
-def test_notebooks_read_the_event_call_count_from_the_api(monkeypatch):
-    from types import SimpleNamespace
-
-    from bankdesk import nb
-
-    monkeypatch.setattr(nb, "_ws", lambda: SimpleNamespace(status=lambda: {"event_calls": 50}))
-    assert nb.event_calls() == 50
-
-    def down():
-        raise RuntimeError("no API")
-
-    monkeypatch.setattr(nb, "_ws", lambda: SimpleNamespace(status=down))
-    assert nb.event_calls() == nb.DEV_CALLS == 12

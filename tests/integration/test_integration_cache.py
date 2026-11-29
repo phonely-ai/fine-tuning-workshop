@@ -89,12 +89,12 @@ def test_twenty_people_four_recipes_four_training_runs(fresh_stack: Stack, login
     assert "Best recipe" in page and "hindsight" in page
 
 
-def test_organisers_pretrain_a_design_and_the_notebook_gets_it_from_the_cache(
+def test_organisers_pretrain_a_design_and_the_same_training_set_comes_from_the_cache(
         stack: Stack, login: Login, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
-    """`./workshop prepare` (make_shared_adapters) then the design notebook's own calls: no second training run."""
+    """`./workshop prepare` (make_shared_adapters), then a person trains the same set: no second training run."""
     from integration_stack import ADMIN_TOKEN
 
-    from bankdesk import data, make_shared_adapters, nb, recipes
+    from bankdesk import data, make_shared_adapters, recipes
 
     monkeypatch.setenv("ADMIN_TOKEN", ADMIN_TOKEN)
     design, size = "all-hindsight-varied", 25
@@ -104,12 +104,10 @@ def test_organisers_pretrain_a_design_and_the_notebook_gets_it_from_the_cache(
     assert f"shared/{design}-{size}-s1" in ws.models()
 
     capsys.readouterr()
-    ts = recipes.training_set(design, size, data.load_logs(), seed=1)  # exactly what notebook 02 runs
-    adapter = nb.train_design(ts)
+    ts = recipes.training_set(design, size, data.load_logs(), seed=1)  # exactly what the organisers trained
+    adapter = ws.train(ts.name, ts.rows, recipe=ts.settings).wait()
     assert adapter == f"12-nia/{design}-{size}-s1"
     assert capsys.readouterr().out.strip().startswith("Ready at once:")
     job = ws.jobs()[0]
-    assert job["cached"] is True and job["status"] == "succeeded"
-    # Training it again reuses the person's own adapter instead of failing on the name.
-    assert nb.train_design(ts) == adapter and len(ws.jobs()) == 1
+    assert job["cached"] is True and job["status"] == "succeeded" and len(ws.jobs()) == 1
     assert ws.chat(adapter, [{"role": "user", "content": "hi"}])["model"] == adapter
