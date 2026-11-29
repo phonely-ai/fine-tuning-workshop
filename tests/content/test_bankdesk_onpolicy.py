@@ -33,7 +33,7 @@ def _tool(name: str, **args) -> dict:
 def test_play_returns_calls_shaped_like_the_logs_in_order(callers, played):
     assert [r["call_id"] for r in played] == [sc.id for sc in callers]
     for r in played:
-        assert set(r) == {"call_id", "scenario", "policy", "system", "tools", "messages"}
+        assert set(r) == {"call_id", "scenario", "policy", "system", "tools", "messages", "caller_notes"}
         assert r["policy"] == STANDARD.to_dict() and r["system"] == system_prompt(STANDARD) and r["tools"] == TOOLS
         assert r["messages"][0]["role"] == "user" and all(m["role"] != "system" for m in r["messages"])
     json.dumps(played)  # can be saved and labelled again later

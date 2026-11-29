@@ -503,11 +503,11 @@ def test_trial_and_switches_are_recorded():
 
 
 def test_logs_of_scripted_agents_run_the_old_way_keep_their_format():
-    """The old keys, plus the patience model every log now records."""
+    """The old keys, plus the patience model and the caller's notes every log now records."""
     log = sim.run_call("oracle", scenarios.standard_set()[0]).to_log()
     assert list(log) == ["call_id", "model", "setup", "policy", "scenario", "messages", "outcome", "score",
-                         "mistakes", "patience"]  # fmt: skip
-    assert log["patience"] == "hazard-central"
+                         "mistakes", "patience", "caller_notes"]  # fmt: skip
+    assert log["patience"] == "hazard-central" and log["caller_notes"]["wording"] == "default"
 
 
 # -- an outside agent through the chat function -------------------------------------------------------

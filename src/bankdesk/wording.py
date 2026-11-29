@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -228,6 +228,10 @@ DEFAULT: dict[str, Kind] = {
 }
 
 _SLOT = re.compile(r"\{(\w+)\}")
+DEFAULT_TEXT = {
+    kind: re.sub(r"\s+([.,?])", r"\1", " ".join(t for _, t in spec.parts)).strip()
+    for kind, spec in DEFAULT.items()
+}
 
 
 def _slot_parts(kind: str) -> dict[str, str]:
@@ -331,12 +335,17 @@ class CallerWording:
 
     def parts(self, kind: str, slots: dict, pick: Callable[[int], int]) -> list[tuple]:
         """The parts of one utterance; ``pick(n)`` chooses among n phrasings (deterministically)."""
+        return self.render(kind, slots, pick)[0]
+
+    def render(self, kind: str, slots: dict, pick: Callable[[int], int]) -> tuple[list[tuple], int | None]:
+        """:meth:`parts`, and which phrasing was used (``None``: the default wording)."""
         if kind not in DEFAULT:
             raise KeyError(f"unknown utterance kind {kind!r}")
         options = self.phrasings.get(kind)
         if not options:
-            return _default_parts(kind, slots)
-        return _phrasing_parts(kind, options[pick(len(options))], slots)
+            return _default_parts(kind, slots), None
+        n = pick(len(options))
+        return _phrasing_parts(kind, options[n], slots), n
 
     def __hash__(self) -> int:
         return hash(self.name)
@@ -381,11 +390,45 @@ def from_dict(d: dict, name: str = "custom") -> CallerWording:
     return CallerWording(d.get("name") or name, phrasings, habits)
 
 
+def slots_of(kind: str) -> list[str]:
+    """The slots a kind's sentences fill in, in order."""
+    return list(_slot_parts(kind))
+
+
+def merge(tables: Iterable[CallerWording], name: str | None = None) -> CallerWording:
+    """One table from several (say, two authors' phrasings for a training mix): every phrasing of every
+    table, each equally likely, with the default wording standing in for a table that has none for a kind;
+    a habit's chance is its mean over the tables."""
+    tables = list(tables)
+    if not tables:
+        raise ValueError("merge needs at least one wording table")
+    phrasings: dict[str, tuple[str, ...]] = {}
+    for kind in DEFAULT:
+        if not any(kind in t.phrasings for t in tables):
+            continue  # nobody rephrased it: the default
+        options: list[str] = []
+        for t in tables:
+            for text in t.phrasings.get(kind) or (DEFAULT_TEXT[kind],):
+                if text not in options:
+                    options.append(text)
+        phrasings[kind] = tuple(options)
+    habits = {h: sum(t.habits.get(h, 0.0) for t in tables) / len(tables) for h in HABITS}
+    return CallerWording(
+        name or "+".join(t.name for t in tables), phrasings, {h: v for h, v in habits.items() if v}
+    )
+
+
 @lru_cache(maxsize=16)
 def load(name_or_path: str) -> CallerWording:
-    """A wording table by name (``caller_wording_<name>.json`` next to the logged calls) or by path."""
+    """A wording table by name (``caller_wording_<name>.json`` next to the logged calls), by path, or
+    several joined by ``+`` (``"alt-dev+alt-locked"``), merged (:func:`merge`). ``"default"`` is the
+    default wording."""
     from .data import REPO_DATA, data_dir
 
+    if "+" in name_or_path:
+        return merge([load(part) for part in name_or_path.split("+")], name=name_or_path)
+    if name_or_path == "default":
+        return DEFAULT_WORDING
     path = Path(name_or_path)
     if path.suffix != ".json":
         file = f"caller_wording_{name_or_path}.json"
@@ -407,7 +450,7 @@ def inventory() -> list[dict]:
     """Every kind with its slots, its default text, an example with the slots filled, and when it is said."""
     out = []
     for kind, spec in DEFAULT.items():
-        default = re.sub(r"\s+([.,?])", r"\1", " ".join(t for _, t in spec.parts)).strip()
+        default = DEFAULT_TEXT[kind]
         types = _slot_parts(kind)
         example = _spoken(_default_parts(kind, EXAMPLE_SLOTS))
         out.append({

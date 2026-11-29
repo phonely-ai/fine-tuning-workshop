@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from . import noise
 from .policy import Policy
 from .scenarios import Scenario, spoken_dob
-from .wording import DEFAULT_WORDING, HABITS, CallerWording
+from .wording import DEFAULT_WORDING, HABITS, CallerWording, slots_of
 
 # Caller patience, set for the simulation. Every hang-up depends on these, including how much a
 # slower model's replies cost.
@@ -571,6 +571,16 @@ def _tidy(text: str) -> str:
     return re.sub(r"\s+([.,?])", r"\1", text).strip()
 
 
+def _item_note(item: dict) -> dict:
+    """The note of one thing the caller said: its kind, its slots and which phrasing (when not the default)."""
+    note = {"kind": item["kind"]}
+    if item["slots"]:
+        note["slots"] = item["slots"]
+    if "p" in item:
+        note["p"] = item["p"]
+    return note
+
+
 @dataclass
 class Utterance:
     """One caller turn: what the caller said and what the recognizer heard."""
@@ -649,33 +659,81 @@ class Caller:
         self._clarifications = 0  # turns the caller spent asking why: they do not count toward the cap
         self._slipped: set[str] = set()
         self._volunteered: dict[str, int] = {}  # numbers given before being asked, and which hearing
+        # One note per utterance: what the wording table rendered (kinds, slots, what the recognizer heard
+        # of each number, the words it dropped), so the turn can be said again in another wording with
+        # the same hearings (see bankdesk.rerender).
+        self.notes: list[dict] = []
+        self._origin: dict[int, tuple] = {}  # id(part) -> (part, item, part number, host item, spelled)
 
     # -- speaking -----------------------------------------------------------------------------
     def _w(self, kind: str, **slots) -> list[tuple]:
         """The parts of one thing the caller says, in its wording (phrasings chosen per call and trial)."""
         self._said[kind] += 1
         n = self._said[kind]
-        return self.wording.parts(
+        parts, phrasing = self.wording.render(
             kind,
             slots,
             lambda options: noise.rng_for("wording", self.sc.seed, self.trial, kind, n).randrange(options),
         )
+        item = {"kind": kind, "slots": {name: slots[name] for name in slots_of(kind)}}
+        if phrasing is not None:
+            item["p"] = phrasing  # which of the table's phrasings
+        for i, part in enumerate(parts):
+            self._origin[id(part)] = (part, item, i, None, False)
+        return parts
+
+    def _derive(self, new: tuple, old: tuple, spelled: bool = False) -> tuple:
+        """``new`` stands for ``old`` (the same number heard again, or spelled out): it keeps its note."""
+        origin = self._origin.get(id(old))
+        if origin is not None and origin[0] is old:
+            self._origin[id(new)] = (new, origin[1], origin[2], origin[3], spelled or origin[4])
+        return new
+
+    def _note(self, items: list[dict], notes: dict[int, dict], part: tuple, dropped: list, value) -> bool:
+        """Add one part to the utterance's note; False if the part has no note (it cannot be said again)."""
+        origin = self._origin.get(id(part))
+        if origin is None or origin[0] is not part:
+            return False
+        _, item, index, host, spelled = origin
+        owner = host if host is not None else item
+        note = notes.get(id(owner))
+        if note is None:
+            note = notes[id(owner)] = _item_note(owner)
+            items.append(note)
+        target = note if host is None else note.setdefault("false_start", _item_note(item))
+        if dropped:
+            target.setdefault("dropped", []).extend([index, i, word] for i, word in dropped)
+        if value is not None:
+            note.setdefault("heard", {})["account" if part[0] == "id" else "amount"] = value
+        if spelled:
+            note["spelled"] = True
+        return True
 
     def _number_seed(self, k: int) -> int:
         """Seed for the k-th hearing of a number: the scenario's own for the first, the trial's after."""
         return self.sc.seed if k == 0 else self.noise_seed
 
     def _say(self, parts: list[tuple]) -> Utterance:
-        """Render segments into what was said and what was heard."""
+        """Render segments into what was said and what was heard, and note what was rendered."""
         lvl, seed = self.sc.asr_noise, self.noise_seed
         said, heard = [], []
+        items: list[dict] = []
+        notes: dict[int, dict] = {}
+        whole = True
         for part in parts:
             kind = part[0]
+            dropped: list[tuple[int, str]] = []
+            value = None
             if kind in ("t", "w"):  # plain text, filler words may drop ("w": another wording's words)
                 said.append(part[1])
                 pos = self.n_utt * 10 + len(heard)
                 keep = part[2] if len(part) > 2 else ()  # the words of a detail: never dropped
-                heard.append(noise.hear_text(part[1], lvl, seed, pos, spare=kind == "w", keep=keep))
+                words = part[1].split(" ")
+                kept = noise.heard_words(part[1], lvl, seed, pos, spare=kind == "w", keep=keep)
+                heard.append(" ".join(w for w, ok in zip(words, kept, strict=True) if ok))
+                dropped = (
+                    [] if self.clean else [(i, w) for i, (w, ok) in enumerate(zip(words, kept)) if not ok]
+                )
             elif kind == "c":  # clean text (names, dates, spelled letters)
                 said.append(part[1])
                 heard.append(part[1])
@@ -683,15 +741,21 @@ class Caller:
                 _, key, acct, *pinned = part
                 k = pinned[0] if pinned else self.k[key]
                 said.append(noise.spoken_id(acct))
-                heard.append(noise.spoken_id(self._hear_id(acct, key, k)))
+                heard_id = self._hear_id(acct, key, k)
+                value = acct if self.clean else heard_id
+                heard.append(noise.spoken_id(heard_id))
                 if not pinned:
                     self.k[key] += 1
             elif kind == "amt":
                 k = self.k["amount"]
                 said.append(f"{part[1]} dollars")
-                heard.append(f"{noise.hear_amount(part[1], lvl, self._number_seed(k), k)} dollars")
+                amount = noise.hear_amount(part[1], lvl, self._number_seed(k), k)
+                value = part[1] if self.clean else amount
+                heard.append(f"{amount} dollars")
                 self.k["amount"] += 1
+            whole = self._note(items, notes, part, dropped, value) and whole
         self.n_utt += 1
+        self.notes.append({"items": items} if whole else {"items": items, "unannotated": True})
         said_text = _tidy(" ".join(said))
         return Utterance(said_text, said_text if self.clean else _tidy(" ".join(heard)))
 
@@ -740,13 +804,18 @@ class Caller:
         hearing = self.k[key]
         if volunteered is not None and not retry:
             hearing = volunteered
-            parts[at] = ("id", key, acct, hearing)  # heard as it was the first time
+            parts[at] = self._derive(("id", key, acct, hearing), parts[at])  # heard as it was the first time
         if "self_correct" in self.habits and key not in self._slipped:  # "B N... sorry, B M 4 8 2 1"
             # The false start is the recognizer's own hearing of the first two letters, so it tells the
             # agent nothing the number itself does not.
             self._slipped.add(key)
             heard = acct if self.clean else self._hear_id(acct, key, hearing)
-            parts[at:at] = self._w("self_correction", slip=" ".join(heard[:2]))
+            false_start = self._w("self_correction", slip=" ".join(heard[:2]))
+            host = self._origin[id(parts[at])][1]
+            for p in false_start:  # noted with the account number it comes before
+                _, item, index, _, _ = self._origin[id(p)]
+                self._origin[id(p)] = (p, item, index, host, False)
+            parts[at:at] = false_start
         return parts
 
     def _hear_id(self, acct: str, key: str, k: int) -> str:
@@ -1027,9 +1096,10 @@ class Caller:
         told = self._w("already_told") if repeat_prefix else []
         parts: list[tuple] = decline + told
         if repeat:
-            again = [p[:3] if p[0] == "id" else p for p in self.last_answer]  # heard afresh
+            again = [self._derive(p[:3], p) if p[0] == "id" else p for p in self.last_answer]  # heard afresh
             if a.spell:  # asked to try again: account numbers spelled out this time
-                again = [("c", noise.spelled_id(p[2])) if p[0] == "id" else p for p in again]
+                again = [self._derive(("c", noise.spelled_id(p[2])), p, spelled=True) if p[0] == "id" else p
+                         for p in again]  # fmt: skip
             return self._say(parts + again)
 
         # Read-backs: confirm or correct each account number and amount the agent read back, against the

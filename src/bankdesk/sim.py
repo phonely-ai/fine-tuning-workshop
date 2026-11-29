@@ -315,6 +315,8 @@ class CallResult:
     unheard_reply: dict | None = None  # a reply with tool calls that came after the caller gave up
     patience: str = DEFAULT_PATIENCE  # how waiting made the caller hang up (see bankdesk.caller)
     caller_habits: list[str] = field(default_factory=list)  # under another wording (see bankdesk.wording)
+    # What the wording table rendered for each caller turn, one per user message (see bankdesk.rerender).
+    caller_notes: dict | None = None
 
     @property
     def latency_ms(self) -> float | None:
@@ -392,6 +394,7 @@ class CallResult:
             "score": {"outcome": self.outcome, "dollars": self.dollars, "cause": self.cause},
             "mistakes": self.mistakes,
             "patience": self.patience,  # absent in logs made before the hazard model: "budget"
+            "caller_notes": self.caller_notes,  # how each caller turn was rendered (see bankdesk.rerender)
         }
         if (
             self.switches is not None
@@ -662,6 +665,7 @@ def _play(
     res.caller_turns = caller.turns + 1
     res.caller_fallbacks = caller.fallbacks
     res.caller_habits = sorted(caller.habits)
+    res.caller_notes = {"wording": caller.wording.name, "turns": caller.notes}
     s = scoring.score_call(scenario, policy, bank.changes, caller.hung_up, caller.hangup_reason)
     res.outcome, res.dollars, res.cause = s["outcome"], s["dollars"], s["cause"]
     if res.error:

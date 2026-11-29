@@ -82,7 +82,7 @@ def runner(model: str, **run_call_kwargs) -> RunOne:
         res = sim.run_call(model, scenario, policy, **run_call_kwargs)
         if res.error:
             raise RuntimeError(res.error)
-        return {"messages": res.messages, "tools": tools_for(setup)}
+        return {"messages": res.messages, "tools": tools_for(setup), "caller_notes": res.caller_notes}
 
     return run_one
 
@@ -136,7 +136,9 @@ def play(run_one: RunOne, scenarios: Iterable[Scenario], policy_for: PolicyFor |
     it was offered (``None`` when ``run_one`` does not say); ``messages`` leave the system prompt out. A
     call that raised has an ``"error"`` and no messages. When ``run_one`` returns a dict (such as a
     logged call, :meth:`bankdesk.sim.CallResult.to_log`), its ``setup`` and ``switches`` are kept too, so
-    :func:`seen_prompt` can rebuild the prompt the model saw when the dict has no system prompt.
+    :func:`seen_prompt` can rebuild the prompt the model saw when the dict has no system prompt, and its
+    ``caller_notes`` (how each caller turn was rendered), so the calls can be said again in another
+    wording (:func:`bankdesk.rerender.rerender`).
 
     ``policy_for(scenario)`` gives each call's rules (default: the standard policy). Callers that share
     an account with a set models are scored on are refused, since training on them would leak the test.
@@ -157,7 +159,7 @@ def play(run_one: RunOne, scenarios: Iterable[Scenario], policy_for: PolicyFor |
         if msgs and msgs[0].get("role") == "system":
             rec["system"] = _text(msgs[0].get("content"))
         if isinstance(out, dict):
-            for key in ("system", "tools", "setup", "switches"):
+            for key in ("system", "tools", "setup", "switches", "caller_notes"):
                 if out.get(key) is not None:
                     rec[key] = list(out[key]) if key == "tools" else out[key]
         rec["messages"] = plain_messages(msgs)
