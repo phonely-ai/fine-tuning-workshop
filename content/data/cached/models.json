@@ -1,11 +1,16 @@
 {
- "what": "The models notebooks 01 and 02 run. The organisers fill in each adapter id after training, as ws.models() lists it (for example shared/relabelled-logs). Until then, and on a laptop, the first stand-in that can run plays the model, and every cell says so.",
+ "what": "The organisers' adapters the notebooks run. Fill in each adapter id after training, as ws.models() lists it (for example shared/e10-r-s0). Until then, and on a laptop, the first stand-in that can run plays the model, and every cell says so.",
  "date": "2026-11-29",
- "fine_tuned": {
-  "label": "fine-tuned model",
+ "baseline": {
+  "label": "baseline R (relabelled logs)",
   "adapter": null,
-  "fill_in": "the adapter id of the base model fine-tuned on 1,500 relabelled turns of the logged calls (the recipe of run E7, arm 'relabelled logs', and of run E9's baseline 'R'); table patches continue training from it",
-  "stored_calls_from": "the E7 seed-0 adapter of the same recipe (calls_tuned.jsonl)",
+  "fill_in": "R: a fresh LoRA on the base model, trained on 1,500 turns of the bank's logged calls with every reply relabelled by the rule book (the recipe of runs E9 and E10, arm R). Notebook 01 runs it on the unseen caller; notebook 02 tries the code and prompt fixes on it, and every table patch continues training from it.",
+  "laptop_stand_ins": ["shared/all-hindsight-fixed-300-s0", "oracle"]
+ },
+ "fix": {
+  "label": "RH (plus callers who give details early)",
+  "adapter": null,
+  "fill_in": "RH: the same, with half of the 1,500 turns from logged calls made with habit callers (who give details before being asked, start again or ask why), relabelled the same way (runs E9 and E10, arm RH). Notebook 02 runs it next to R on the unseen caller.",
   "laptop_stand_ins": ["shared/all-hindsight-fixed-300-s0", "oracle"]
  }
 }

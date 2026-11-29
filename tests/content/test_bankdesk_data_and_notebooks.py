@@ -104,21 +104,26 @@ def test_notebook_01_audits_the_win_in_the_order_of_the_talk():
     nb01 = " ".join(c.source for c in _builder().NB01)
     _in_order(nb01, ("audit.ledger_call()", "audit.show_call(CALL)", "audit.old_board()",
                      'audit.vote("sign-the-28-november-board"', "audit.judge_of_speed()", "audit.rejudge_haiku()",
-                     "audit.haiku_wrong_changes()", "audit.show_wrong_change(", "caller_wording=audit.UNSEEN",
-                     "audit.stored_tuned_pair()", "audit.haiku_same_calls()", "audit.unseen_full_set()",
-                     "audit.invented_calls(UNSEEN)", "audit.show_call(BREAK.flagged[0])",
-                     "audit.show_call(BREAK.flagged[1])", 'audit.vote("board-you-would-sign"',
-                     'audit.vote("where-the-fix-lives"'))
+                     "audit.haiku_wrong_changes()", "audit.show_wrong_change(", "audit.winner_pair()",
+                     "audit.haiku_same_calls()", 'audit.run_pair("baseline", caller_wording=audit.UNSEEN)',
+                     "audit.stored_tuned_pair()", "audit.unseen_full_set()", "audit.invented_calls(UNSEEN)",
+                     "audit.show_call(BREAK.flagged[0])", "audit.show_call(BREAK.flagged[1])",
+                     'audit.vote("board-you-would-sign"', 'audit.vote("where-the-fix-lives"'))
+    # Both fine-tuned models are named: the winner (the expert's calls) and the baseline R (relabelled logs).
+    assert "the 28 November winner" in nb01 and "the baseline R" in nb01
 
 
-def test_notebook_02_fixes_in_the_cheapest_place_first_and_predicts_before_it_reveals():
+def test_notebook_02_tries_the_cheap_fixes_first_then_the_weights_and_predicts_before_it_reveals():
     nb02 = " ".join(c.source for c in _builder().NB02)
-    _in_order(nb02, ("arg_check=True", "tool_examples=False", 'audit.vote("which-training-data"', "audit.e9_table()",
-                     "nb.show_queue()", "audit.train_patch()", "audit.show_corrected_call(PATCH_RUN)",
-                     "PATCH_RUN.wait()", "audit.patch_board(PATCH)", 'audit.vote("table-patch"',
-                     "audit.final_board()"))
-    # Both fixes run on the unseen caller, the same calls as the break.
+    _in_order(nb02, ("audit.train_patch()", "arg_check=True", '("R", "unseen + code check")', 'show_e9_call("code check")',
+                     "tool_examples=False", '("R", "unseen + no examples")', 'show_e9_call("no examples")',
+                     "a habit, not a rule", 'audit.vote("which-training-data"', "audit.fix_table(",
+                     'show_e9_call("habit callers")', 'audit.compare("baseline", "fix"', "PATCH_RUN.status()",
+                     "audit.show_corrected_call(PATCH_RUN)", "PATCH_RUN.wait()", "audit.patch_board(PATCH)",
+                     '("R+patch", "unseen")', 'audit.vote("table-patch"', "audit.final_board()"))
+    # Both cheap fixes run on the unseen caller, the same calls as the break; the patch starts first.
     assert nb02.count('base={"caller_wording": audit.UNSEEN}') == 2
+    assert nb02.index("PATCH_RUN = audit.train_patch()") < nb02.index("arg_check=True")
 
 
 def test_every_notebook_runs_headless_in_under_two_minutes(tmp_path):

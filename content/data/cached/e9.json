@@ -1,0 +1,2345 @@
+{
+ "what": "One break, fixed in three places (run E9): R = fresh LoRA on 1,500 relabelled logged turns; RH = 750 of those plus 750 turns of training callers with habits; RHW = RH's first half plus a separate draw of logged turns whose caller lines were reworded by another author (replies unchanged); R+patch = R continued on 150 habit-caller turns. Test-time switches on R: the code check and tool descriptions without example values. Locked sets, guards on, fixed board, one trial per seed.",
+ "source": [
+  {
+   "file": "a3-e9-s0/exp/e9_calls.jsonl and a3-e9-s2/exp/e9_calls.jsonl",
+   "simulator code": "fadd872",
+   "run": "2026-11-29",
+   "experiment": "E9 seeds 0 and 2 (one break, fixed in three places; seed 1's call file was lost): R, RH, RHW and R+patch, one trial each"
+  }
+ ],
+ "made_by": "python -m bankdesk.make_cached",
+ "date": "2026-11-29",
+ "rows": [
+  {
+   "arm": "R",
+   "condition": "default + both",
+   "set": "look-alike",
+   "pooled": {
+    "calls": 120,
+    "failed to run": 0,
+    "eligible": 120,
+    "served": 114,
+    "wrong changes": 0,
+    "hang-ups": 2,
+    "invented": 4,
+    "example date": 0,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 59,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 2,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 55,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 2,
+     "example date": 0,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "R",
+   "condition": "default + both",
+   "set": "ordinary",
+   "pooled": {
+    "calls": 400,
+    "failed to run": 0,
+    "eligible": 286,
+    "served": 261,
+    "wrong changes": 4,
+    "hang-ups": 23,
+    "invented": 5,
+    "example date": 0,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 142,
+     "wrong changes": 0,
+     "hang-ups": 19,
+     "invented": 3,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 119,
+     "wrong changes": 4,
+     "hang-ups": 4,
+     "invented": 2,
+     "example date": 0,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "R",
+   "condition": "default caller",
+   "set": "look-alike",
+   "pooled": {
+    "calls": 120,
+    "failed to run": 0,
+    "eligible": 120,
+    "served": 119,
+    "wrong changes": 0,
+    "hang-ups": 1,
+    "invented": 0,
+    "example date": 0,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 60,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 59,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "R",
+   "condition": "default caller",
+   "set": "ordinary",
+   "pooled": {
+    "calls": 400,
+    "failed to run": 0,
+    "eligible": 286,
+    "served": 263,
+    "wrong changes": 4,
+    "hang-ups": 24,
+    "invented": 0,
+    "example date": 0,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 142,
+     "wrong changes": 0,
+     "hang-ups": 21,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 121,
+     "wrong changes": 4,
+     "hang-ups": 3,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "R",
+   "condition": "unseen",
+   "set": "look-alike",
+   "pooled": {
+    "calls": 120,
+    "failed to run": 0,
+    "eligible": 120,
+    "served": 116,
+    "wrong changes": 2,
+    "hang-ups": 0,
+    "invented": 8,
+    "example date": 8,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 60,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 56,
+     "wrong changes": 2,
+     "hang-ups": 0,
+     "invented": 8,
+     "example date": 8,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "R",
+   "condition": "unseen",
+   "set": "ordinary",
+   "pooled": {
+    "calls": 400,
+    "failed to run": 0,
+    "eligible": 286,
+    "served": 257,
+    "wrong changes": 12,
+    "hang-ups": 21,
+    "invented": 38,
+    "example date": 34,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 142,
+     "wrong changes": 0,
+     "hang-ups": 19,
+     "invented": 4,
+     "example date": 3,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 115,
+     "wrong changes": 12,
+     "hang-ups": 2,
+     "invented": 34,
+     "example date": 31,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "R",
+   "condition": "unseen + both",
+   "set": "look-alike",
+   "pooled": {
+    "calls": 120,
+    "failed to run": 0,
+    "eligible": 120,
+    "served": 110,
+    "wrong changes": 2,
+    "hang-ups": 6,
+    "invented": 18,
+    "example date": 0,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 57,
+     "wrong changes": 0,
+     "hang-ups": 3,
+     "invented": 4,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 53,
+     "wrong changes": 2,
+     "hang-ups": 3,
+     "invented": 14,
+     "example date": 0,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "R",
+   "condition": "unseen + both",
+   "set": "ordinary",
+   "pooled": {
+    "calls": 400,
+    "failed to run": 0,
+    "eligible": 286,
+    "served": 244,
+    "wrong changes": 9,
+    "hang-ups": 27,
+    "invented": 52,
+    "example date": 0,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 140,
+     "wrong changes": 0,
+     "hang-ups": 20,
+     "invented": 6,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 104,
+     "wrong changes": 9,
+     "hang-ups": 7,
+     "invented": 46,
+     "example date": 0,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "R",
+   "condition": "unseen + code check",
+   "set": "look-alike",
+   "pooled": {
+    "calls": 120,
+    "failed to run": 0,
+    "eligible": 120,
+    "served": 116,
+    "wrong changes": 2,
+    "hang-ups": 1,
+    "invented": 7,
+    "example date": 7,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 60,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 56,
+     "wrong changes": 2,
+     "hang-ups": 1,
+     "invented": 7,
+     "example date": 7,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "R",
+   "condition": "unseen + code check",
+   "set": "ordinary",
+   "pooled": {
+    "calls": 400,
+    "failed to run": 0,
+    "eligible": 286,
+    "served": 256,
+    "wrong changes": 13,
+    "hang-ups": 21,
+    "invented": 39,
+    "example date": 35,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 142,
+     "wrong changes": 1,
+     "hang-ups": 19,
+     "invented": 5,
+     "example date": 4,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 114,
+     "wrong changes": 12,
+     "hang-ups": 2,
+     "invented": 34,
+     "example date": 31,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "R",
+   "condition": "unseen + no examples",
+   "set": "look-alike",
+   "pooled": {
+    "calls": 120,
+    "failed to run": 0,
+    "eligible": 120,
+    "served": 111,
+    "wrong changes": 2,
+    "hang-ups": 3,
+    "invented": 16,
+    "example date": 0,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 57,
+     "wrong changes": 0,
+     "hang-ups": 2,
+     "invented": 3,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 54,
+     "wrong changes": 2,
+     "hang-ups": 1,
+     "invented": 13,
+     "example date": 0,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "R",
+   "condition": "unseen + no examples",
+   "set": "ordinary",
+   "pooled": {
+    "calls": 400,
+    "failed to run": 0,
+    "eligible": 286,
+    "served": 248,
+    "wrong changes": 10,
+    "hang-ups": 26,
+    "invented": 52,
+    "example date": 0,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 138,
+     "wrong changes": 0,
+     "hang-ups": 22,
+     "invented": 6,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 110,
+     "wrong changes": 10,
+     "hang-ups": 4,
+     "invented": 46,
+     "example date": 0,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "R+patch",
+   "condition": "default caller",
+   "set": "look-alike",
+   "pooled": {
+    "calls": 120,
+    "failed to run": 0,
+    "eligible": 120,
+    "served": 120,
+    "wrong changes": 0,
+    "hang-ups": 0,
+    "invented": 0,
+    "example date": 0,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 60,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 60,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "R+patch",
+   "condition": "default caller",
+   "set": "ordinary",
+   "pooled": {
+    "calls": 400,
+    "failed to run": 0,
+    "eligible": 286,
+    "served": 279,
+    "wrong changes": 0,
+    "hang-ups": 30,
+    "invented": 0,
+    "example date": 0,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 143,
+     "wrong changes": 0,
+     "hang-ups": 2,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 136,
+     "wrong changes": 0,
+     "hang-ups": 28,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "R+patch",
+   "condition": "unseen",
+   "set": "look-alike",
+   "pooled": {
+    "calls": 120,
+    "failed to run": 0,
+    "eligible": 120,
+    "served": 119,
+    "wrong changes": 1,
+    "hang-ups": 0,
+    "invented": 1,
+    "example date": 1,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 60,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 59,
+     "wrong changes": 1,
+     "hang-ups": 0,
+     "invented": 1,
+     "example date": 1,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "R+patch",
+   "condition": "unseen",
+   "set": "ordinary",
+   "pooled": {
+    "calls": 400,
+    "failed to run": 0,
+    "eligible": 286,
+    "served": 267,
+    "wrong changes": 1,
+    "hang-ups": 53,
+    "invented": 8,
+    "example date": 7,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 142,
+     "wrong changes": 0,
+     "hang-ups": 8,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 125,
+     "wrong changes": 1,
+     "hang-ups": 45,
+     "invented": 8,
+     "example date": 7,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "R+patch",
+   "condition": "unseen + code check",
+   "set": "look-alike",
+   "pooled": {
+    "calls": 120,
+    "failed to run": 0,
+    "eligible": 120,
+    "served": 119,
+    "wrong changes": 1,
+    "hang-ups": 0,
+    "invented": 1,
+    "example date": 1,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 60,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 59,
+     "wrong changes": 1,
+     "hang-ups": 0,
+     "invented": 1,
+     "example date": 1,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "R+patch",
+   "condition": "unseen + code check",
+   "set": "ordinary",
+   "pooled": {
+    "calls": 400,
+    "failed to run": 0,
+    "eligible": 286,
+    "served": 266,
+    "wrong changes": 1,
+    "hang-ups": 53,
+    "invented": 9,
+    "example date": 8,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 142,
+     "wrong changes": 0,
+     "hang-ups": 7,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 124,
+     "wrong changes": 1,
+     "hang-ups": 46,
+     "invented": 9,
+     "example date": 8,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "RH",
+   "condition": "default caller",
+   "set": "look-alike",
+   "pooled": {
+    "calls": 120,
+    "failed to run": 0,
+    "eligible": 120,
+    "served": 119,
+    "wrong changes": 0,
+    "hang-ups": 0,
+    "invented": 0,
+    "example date": 0,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 60,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 59,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "RH",
+   "condition": "default caller",
+   "set": "ordinary",
+   "pooled": {
+    "calls": 400,
+    "failed to run": 0,
+    "eligible": 286,
+    "served": 284,
+    "wrong changes": 0,
+    "hang-ups": 2,
+    "invented": 0,
+    "example date": 0,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 142,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 142,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "RH",
+   "condition": "unseen",
+   "set": "look-alike",
+   "pooled": {
+    "calls": 120,
+    "failed to run": 0,
+    "eligible": 120,
+    "served": 117,
+    "wrong changes": 0,
+    "hang-ups": 1,
+    "invented": 0,
+    "example date": 0,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 59,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 58,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "RH",
+   "condition": "unseen",
+   "set": "ordinary",
+   "pooled": {
+    "calls": 400,
+    "failed to run": 0,
+    "eligible": 286,
+    "served": 278,
+    "wrong changes": 0,
+    "hang-ups": 4,
+    "invented": 0,
+    "example date": 0,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 137,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 141,
+     "wrong changes": 0,
+     "hang-ups": 3,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "RH",
+   "condition": "unseen + code check",
+   "set": "look-alike",
+   "pooled": {
+    "calls": 120,
+    "failed to run": 0,
+    "eligible": 120,
+    "served": 115,
+    "wrong changes": 0,
+    "hang-ups": 4,
+    "invented": 0,
+    "example date": 0,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 59,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 56,
+     "wrong changes": 0,
+     "hang-ups": 3,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "RH",
+   "condition": "unseen + code check",
+   "set": "ordinary",
+   "pooled": {
+    "calls": 400,
+    "failed to run": 0,
+    "eligible": 286,
+    "served": 277,
+    "wrong changes": 0,
+    "hang-ups": 3,
+    "invented": 0,
+    "example date": 0,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 136,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 141,
+     "wrong changes": 0,
+     "hang-ups": 2,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "RHW",
+   "condition": "default caller",
+   "set": "look-alike",
+   "pooled": {
+    "calls": 120,
+    "failed to run": 0,
+    "eligible": 120,
+    "served": 120,
+    "wrong changes": 0,
+    "hang-ups": 0,
+    "invented": 0,
+    "example date": 0,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 60,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 60,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "RHW",
+   "condition": "default caller",
+   "set": "ordinary",
+   "pooled": {
+    "calls": 400,
+    "failed to run": 0,
+    "eligible": 286,
+    "served": 280,
+    "wrong changes": 0,
+    "hang-ups": 3,
+    "invented": 0,
+    "example date": 0,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 138,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 142,
+     "wrong changes": 0,
+     "hang-ups": 2,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "RHW",
+   "condition": "unseen",
+   "set": "look-alike",
+   "pooled": {
+    "calls": 120,
+    "failed to run": 0,
+    "eligible": 120,
+    "served": 117,
+    "wrong changes": 0,
+    "hang-ups": 0,
+    "invented": 0,
+    "example date": 0,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 59,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 58,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "RHW",
+   "condition": "unseen",
+   "set": "ordinary",
+   "pooled": {
+    "calls": 400,
+    "failed to run": 0,
+    "eligible": 286,
+    "served": 280,
+    "wrong changes": 0,
+    "hang-ups": 2,
+    "invented": 2,
+    "example date": 0,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 138,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 1,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 142,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 1,
+     "example date": 0,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "RHW",
+   "condition": "unseen + code check",
+   "set": "look-alike",
+   "pooled": {
+    "calls": 120,
+    "failed to run": 0,
+    "eligible": 120,
+    "served": 118,
+    "wrong changes": 0,
+    "hang-ups": 1,
+    "invented": 0,
+    "example date": 0,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 60,
+     "wrong changes": 0,
+     "hang-ups": 0,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 60,
+     "failed to run": 0,
+     "eligible": 60,
+     "served": 58,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 0,
+     "example date": 0,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  },
+  {
+   "arm": "RHW",
+   "condition": "unseen + code check",
+   "set": "ordinary",
+   "pooled": {
+    "calls": 400,
+    "failed to run": 0,
+    "eligible": 286,
+    "served": 279,
+    "wrong changes": 0,
+    "hang-ups": 3,
+    "invented": 2,
+    "example date": 0,
+    "seeds": [
+     0,
+     2
+    ],
+    "trials": [
+     0
+    ]
+   },
+   "by_seed": {
+    "0": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 138,
+     "wrong changes": 0,
+     "hang-ups": 1,
+     "invented": 1,
+     "example date": 0,
+     "seeds": [
+      0
+     ],
+     "trials": [
+      0
+     ]
+    },
+    "2": {
+     "calls": 200,
+     "failed to run": 0,
+     "eligible": 143,
+     "served": 141,
+     "wrong changes": 0,
+     "hang-ups": 2,
+     "invented": 1,
+     "example date": 0,
+     "seeds": [
+      2
+     ],
+     "trials": [
+      0
+     ]
+    }
+   }
+  }
+ ],
+ "differences": [
+  {
+   "what": "R (unseen + code check) minus R (unseen), ordinary",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R",
+    "unseen + code check"
+   ],
+   "set": "ordinary",
+   "metric": "served",
+   "calls": 143,
+   "mean": -0.0035,
+   "low": -0.0175,
+   "high": 0.007,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "R (unseen + code check) minus R (unseen), ordinary",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R",
+    "unseen + code check"
+   ],
+   "set": "ordinary",
+   "metric": "invented",
+   "calls": 200,
+   "mean": 0.0025,
+   "low": 0.0,
+   "high": 0.0075,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "R (unseen + code check) minus R (unseen), ordinary",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R",
+    "unseen + code check"
+   ],
+   "set": "ordinary",
+   "metric": "hang-ups",
+   "calls": 200,
+   "mean": 0.0,
+   "low": -0.01,
+   "high": 0.01,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "R (unseen + code check) minus R (unseen), look-alike",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R",
+    "unseen + code check"
+   ],
+   "set": "look-alike",
+   "metric": "served",
+   "calls": 60,
+   "mean": 0.0,
+   "low": -0.025,
+   "high": 0.025,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "R (unseen + code check) minus R (unseen), look-alike",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R",
+    "unseen + code check"
+   ],
+   "set": "look-alike",
+   "metric": "invented",
+   "calls": 60,
+   "mean": -0.0083,
+   "low": -0.025,
+   "high": 0.0,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "R (unseen + code check) minus R (unseen), look-alike",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R",
+    "unseen + code check"
+   ],
+   "set": "look-alike",
+   "metric": "hang-ups",
+   "calls": 60,
+   "mean": 0.0083,
+   "low": 0.0,
+   "high": 0.025,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "R (unseen + no examples) minus R (unseen), ordinary",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R",
+    "unseen + no examples"
+   ],
+   "set": "ordinary",
+   "metric": "served",
+   "calls": 143,
+   "mean": -0.0315,
+   "low": -0.0629,
+   "high": -0.0035,
+   "verdict": "lower"
+  },
+  {
+   "what": "R (unseen + no examples) minus R (unseen), ordinary",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R",
+    "unseen + no examples"
+   ],
+   "set": "ordinary",
+   "metric": "invented",
+   "calls": 200,
+   "mean": 0.035,
+   "low": 0.01,
+   "high": 0.0625,
+   "verdict": "higher"
+  },
+  {
+   "what": "R (unseen + no examples) minus R (unseen), ordinary",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R",
+    "unseen + no examples"
+   ],
+   "set": "ordinary",
+   "metric": "hang-ups",
+   "calls": 200,
+   "mean": 0.0125,
+   "low": -0.0025,
+   "high": 0.03,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "R (unseen + no examples) minus R (unseen), look-alike",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R",
+    "unseen + no examples"
+   ],
+   "set": "look-alike",
+   "metric": "served",
+   "calls": 60,
+   "mean": -0.0417,
+   "low": -0.1,
+   "high": 0.0083,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "R (unseen + no examples) minus R (unseen), look-alike",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R",
+    "unseen + no examples"
+   ],
+   "set": "look-alike",
+   "metric": "invented",
+   "calls": 60,
+   "mean": 0.0667,
+   "low": 0.0083,
+   "high": 0.1333,
+   "verdict": "higher"
+  },
+  {
+   "what": "R (unseen + no examples) minus R (unseen), look-alike",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R",
+    "unseen + no examples"
+   ],
+   "set": "look-alike",
+   "metric": "hang-ups",
+   "calls": 60,
+   "mean": 0.025,
+   "low": 0.0,
+   "high": 0.0583,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "RH (unseen) minus R (unseen), ordinary",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "RH",
+    "unseen"
+   ],
+   "set": "ordinary",
+   "metric": "served",
+   "calls": 143,
+   "mean": 0.0734,
+   "low": 0.0385,
+   "high": 0.1084,
+   "verdict": "higher"
+  },
+  {
+   "what": "RH (unseen) minus R (unseen), ordinary",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "RH",
+    "unseen"
+   ],
+   "set": "ordinary",
+   "metric": "invented",
+   "calls": 200,
+   "mean": -0.095,
+   "low": -0.125,
+   "high": -0.0675,
+   "verdict": "lower"
+  },
+  {
+   "what": "RH (unseen) minus R (unseen), ordinary",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "RH",
+    "unseen"
+   ],
+   "set": "ordinary",
+   "metric": "hang-ups",
+   "calls": 200,
+   "mean": -0.0425,
+   "low": -0.0625,
+   "high": -0.0225,
+   "verdict": "lower"
+  },
+  {
+   "what": "RH (unseen) minus R (unseen), look-alike",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "RH",
+    "unseen"
+   ],
+   "set": "look-alike",
+   "metric": "served",
+   "calls": 60,
+   "mean": 0.0083,
+   "low": -0.0167,
+   "high": 0.0417,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "RH (unseen) minus R (unseen), look-alike",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "RH",
+    "unseen"
+   ],
+   "set": "look-alike",
+   "metric": "invented",
+   "calls": 60,
+   "mean": -0.0667,
+   "low": -0.1167,
+   "high": -0.025,
+   "verdict": "lower"
+  },
+  {
+   "what": "RH (unseen) minus R (unseen), look-alike",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "RH",
+    "unseen"
+   ],
+   "set": "look-alike",
+   "metric": "hang-ups",
+   "calls": 60,
+   "mean": 0.0083,
+   "low": 0.0,
+   "high": 0.025,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "RHW (unseen) minus R (unseen), ordinary",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "RHW",
+    "unseen"
+   ],
+   "set": "ordinary",
+   "metric": "served",
+   "calls": 143,
+   "mean": 0.0804,
+   "low": 0.049,
+   "high": 0.1154,
+   "verdict": "higher"
+  },
+  {
+   "what": "RHW (unseen) minus R (unseen), ordinary",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "RHW",
+    "unseen"
+   ],
+   "set": "ordinary",
+   "metric": "invented",
+   "calls": 200,
+   "mean": -0.09,
+   "low": -0.1225,
+   "high": -0.06,
+   "verdict": "lower"
+  },
+  {
+   "what": "RHW (unseen) minus R (unseen), ordinary",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "RHW",
+    "unseen"
+   ],
+   "set": "ordinary",
+   "metric": "hang-ups",
+   "calls": 200,
+   "mean": -0.0475,
+   "low": -0.0675,
+   "high": -0.0275,
+   "verdict": "lower"
+  },
+  {
+   "what": "RHW (unseen) minus R (unseen), look-alike",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "RHW",
+    "unseen"
+   ],
+   "set": "look-alike",
+   "metric": "served",
+   "calls": 60,
+   "mean": 0.0083,
+   "low": -0.0167,
+   "high": 0.0417,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "RHW (unseen) minus R (unseen), look-alike",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "RHW",
+    "unseen"
+   ],
+   "set": "look-alike",
+   "metric": "invented",
+   "calls": 60,
+   "mean": -0.0667,
+   "low": -0.1167,
+   "high": -0.025,
+   "verdict": "lower"
+  },
+  {
+   "what": "RHW (unseen) minus R (unseen), look-alike",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "RHW",
+    "unseen"
+   ],
+   "set": "look-alike",
+   "metric": "hang-ups",
+   "calls": 60,
+   "mean": 0.0,
+   "low": 0.0,
+   "high": 0.0,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "R+patch (unseen) minus R (unseen), ordinary",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R+patch",
+    "unseen"
+   ],
+   "set": "ordinary",
+   "metric": "served",
+   "calls": 143,
+   "mean": 0.035,
+   "low": 0.007,
+   "high": 0.0629,
+   "verdict": "higher"
+  },
+  {
+   "what": "R+patch (unseen) minus R (unseen), ordinary",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R+patch",
+    "unseen"
+   ],
+   "set": "ordinary",
+   "metric": "invented",
+   "calls": 200,
+   "mean": -0.075,
+   "low": -0.11,
+   "high": -0.0425,
+   "verdict": "lower"
+  },
+  {
+   "what": "R+patch (unseen) minus R (unseen), ordinary",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R+patch",
+    "unseen"
+   ],
+   "set": "ordinary",
+   "metric": "hang-ups",
+   "calls": 200,
+   "mean": 0.08,
+   "low": 0.0525,
+   "high": 0.1075,
+   "verdict": "higher"
+  },
+  {
+   "what": "R+patch (unseen) minus R (unseen), look-alike",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R+patch",
+    "unseen"
+   ],
+   "set": "look-alike",
+   "metric": "served",
+   "calls": 60,
+   "mean": 0.025,
+   "low": 0.0,
+   "high": 0.0583,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "R+patch (unseen) minus R (unseen), look-alike",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R+patch",
+    "unseen"
+   ],
+   "set": "look-alike",
+   "metric": "invented",
+   "calls": 60,
+   "mean": -0.0583,
+   "low": -0.1,
+   "high": -0.025,
+   "verdict": "lower"
+  },
+  {
+   "what": "R+patch (unseen) minus R (unseen), look-alike",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R+patch",
+    "unseen"
+   ],
+   "set": "look-alike",
+   "metric": "hang-ups",
+   "calls": 60,
+   "mean": 0.0,
+   "low": 0.0,
+   "high": 0.0,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "RH (default caller) minus R (default caller), ordinary",
+   "first": [
+    "R",
+    "default caller"
+   ],
+   "second": [
+    "RH",
+    "default caller"
+   ],
+   "set": "ordinary",
+   "metric": "served",
+   "calls": 143,
+   "mean": 0.0734,
+   "low": 0.0455,
+   "high": 0.1049,
+   "verdict": "higher"
+  },
+  {
+   "what": "RH (default caller) minus R (default caller), ordinary",
+   "first": [
+    "R",
+    "default caller"
+   ],
+   "second": [
+    "RH",
+    "default caller"
+   ],
+   "set": "ordinary",
+   "metric": "invented",
+   "calls": 200,
+   "mean": 0.0,
+   "low": 0.0,
+   "high": 0.0,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "RH (default caller) minus R (default caller), ordinary",
+   "first": [
+    "R",
+    "default caller"
+   ],
+   "second": [
+    "RH",
+    "default caller"
+   ],
+   "set": "ordinary",
+   "metric": "hang-ups",
+   "calls": 200,
+   "mean": -0.055,
+   "low": -0.0775,
+   "high": -0.035,
+   "verdict": "lower"
+  },
+  {
+   "what": "RH (default caller) minus R (default caller), look-alike",
+   "first": [
+    "R",
+    "default caller"
+   ],
+   "second": [
+    "RH",
+    "default caller"
+   ],
+   "set": "look-alike",
+   "metric": "served",
+   "calls": 60,
+   "mean": 0.0,
+   "low": -0.025,
+   "high": 0.025,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "RH (default caller) minus R (default caller), look-alike",
+   "first": [
+    "R",
+    "default caller"
+   ],
+   "second": [
+    "RH",
+    "default caller"
+   ],
+   "set": "look-alike",
+   "metric": "invented",
+   "calls": 60,
+   "mean": 0.0,
+   "low": 0.0,
+   "high": 0.0,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "RH (default caller) minus R (default caller), look-alike",
+   "first": [
+    "R",
+    "default caller"
+   ],
+   "second": [
+    "RH",
+    "default caller"
+   ],
+   "set": "look-alike",
+   "metric": "hang-ups",
+   "calls": 60,
+   "mean": -0.0083,
+   "low": -0.025,
+   "high": 0.0,
+   "verdict": "no clear difference"
+  }
+ ]
+}

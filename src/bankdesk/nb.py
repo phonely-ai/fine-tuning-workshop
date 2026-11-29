@@ -70,7 +70,11 @@ def show_base_model() -> None:
 
 def show_queue() -> None:
     """One line: training runs waiting and running now, so you can see the queue before you train."""
-    st = _ws().status()
+    try:
+        st = _ws().status()
+    except Exception:  # noqa: BLE001 - no service reachable (a laptop offline): say so and carry on
+        print("The training queue is not reachable from here.")
+        return
     workers = [w for w in st.get("workers", []) if w.get("healthy")]
     print(f"Training queue: {st.get('queue_length', 0)} waiting, {st.get('running_jobs', 0)} running, "
           f"on {len(workers)} GPU{'s' if len(workers) != 1 else ''}.")
@@ -118,6 +122,57 @@ def show_card(sc: Scenario, policy: Policy = STANDARD) -> None:
 def show_prompt(setup: str = "standard", policy: Policy = STANDARD) -> None:
     """Print the system prompt for a setup."""
     print(system_prompt(policy, setup))
+
+
+def play(model: str, card: Scenario, policy: Policy = STANDARD):
+    """Run one call with ``model`` and print it, then say what answered: the real model (and, for Claude, how many
+    replies came from the room's cache, whose waits are the original calls' times) or a scripted stand-in (on a
+    laptop, where replies and waits are a script's)."""
+    from . import sim
+
+    replies: list[tuple[str, str | None]] = []
+    base = sim.default_chat()
+
+    def chat(m: str, messages: list[dict], tools: list[dict] | None = None, **kwargs) -> dict:
+        resp = base(m, messages, tools=tools, **kwargs)
+        replies.append(_backend_of(resp))
+        return resp
+
+    r = sim.run_call(model, card, policy=policy, chat=chat)
+    r.show()
+    print(served_by(model, replies))
+    return r
+
+
+def _backend_of(resp: dict) -> tuple[str, str | None]:
+    """(backend, cache) of one reply: "stand-in" when a scripted agent answered (the mock replies carry
+    ``mock_latency_ms``, or the service says its Claude is a mock)."""
+    msg = ((resp.get("choices") or [{}])[0]).get("message") or {}
+    info = resp.get("workshop") or {}
+    if "mock_latency_ms" in msg or info.get("backend") == "mock":
+        return "stand-in", info.get("cache")
+    return str(info.get("backend") or "unknown"), info.get("cache")
+
+
+def served_by(model: str, replies: list[tuple[str, str | None]]) -> str:
+    """One line on what answered a call (see :func:`play`)."""
+    if not replies:
+        return f"Answered by: {model}, a script that runs inside this notebook (no model, no GPU)."
+    kinds = Counter(b for b, _ in replies)
+    who = "Claude" if model == "claude" else f"the {model} model"
+    if kinds.get("stand-in"):
+        return (f"Answered by: a scripted stand-in for {who} (laptop mode: no GPU and no Bedrock). The replies and "
+                "the waits are a script's, not the real model's.")
+    if model == "claude":
+        hits = sum(1 for _, c in replies if c == "hit")
+        where = "Amazon Bedrock" if kinds.get("bedrock") else ", ".join(sorted(kinds))
+        line = f"Answered by: Claude Haiku 5.5 on {where}."
+        if hits:
+            line += (f" {hits} of {len(replies)} replies came from the room's cache: their waits are the original "
+                     "calls' service times, not a new measurement.")
+        return line
+    return (f"Answered by: {who} on the workshop's GPUs (vLLM). Waits are the model's time on a GPU of its own, "
+            "whatever the room's load.")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -199,7 +254,9 @@ __all__ = [
     "baseline_calls",
     "load_baselines",
     "model_size_words",
+    "play",
     "predict_choice",
+    "served_by",
     "short_model_name",
     "show_base_model",
     "show_card",

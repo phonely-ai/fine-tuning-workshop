@@ -151,13 +151,15 @@ while it waited fails with "the starting adapter ... changed after this run was 
 **The models and stored results of notebooks 01 and 02.** `prepare` above still trains the assets of the
 earlier notebooks (the live model, the obvious fixes, the design space); notebooks 01 and 02 use none of them.
 They need:
-1. the fine-tuned adapter (the base model fine-tuned on relabelled logs), published so that `ws.models()` lists
-   it, and its id in `content/data/cached/models.json` (`fine_tuned.adapter`). Table patches continue training
-   from it. Until it is filled in, a scripted stand-in plays it and every cell says so;
+1. two adapters, published so that `ws.models()` lists them, with their ids in
+   `content/data/cached/models.json`: `baseline.adapter` (R, trained on relabelled logs; table patches continue
+   training from it) and `fix.adapter` (RH, trained with habit callers). Until they are filled in, a scripted
+   stand-in plays each and every cell says so;
 2. the stored results in `content/data/cached/`, written from the organisers' simulation runs by
-   `.venv/bin/python -m bankdesk.make_cached --runs <runs folder>` (every file names its source and date). The
-   three-seed fix results (`e9_summary.json`) and the sealed caller (`sealed_caller.json`) are added as files
-   when those runs finish; until then the notebooks say "pending".
+   `.venv/bin/python -m bankdesk.make_cached --runs <runs folder>` (every file names its source and date). When
+   the final run is in, add `--e10 a3-e10-s0/exp/e10_calls.jsonl a3-e10-s1/exp/e10_calls.jsonl
+   a3-e10-s2/exp/e10_calls.jsonl --e10-code <commit>`; until then the final board says "pending" for the sealed
+   caller.
 
 Then `./workshop content`. The notebooks read `models.json` from the published content first, so a later fix of
 it reaches everyone at once.
@@ -193,9 +195,12 @@ The speaker sets the times; the notebooks are paced for about 20 and 25 minutes 
 score is its best member's result.
 
 **GPUs for the table patches.** One training run per table: 150 examples drawn with the table's own seed,
-continued from the fine-tuned adapter. Tablemates who start it too follow the same run (the training cache), so
-about 25 tables make about 25 real runs. A 100-example run took about 80 seconds on the event GPU, so a patch
-should take a little under two minutes plus the queue (an estimate, not yet timed).
+continued from R. Tablemates who start it too follow the same run (the training cache), and running the cell again
+reattaches to it, so about 25 tables make about 25 real runs. Notebook 02 starts the patch in its first cells and
+tests it in step 5, after the code, prompt and training-data steps. A 150-turn patch took 87 seconds on an RTX 5090
+(run E9) and a 100-example run about 80 seconds on the event GPU; with 25 tables starting together on 7 GPUs that is
+about four rounds, so the last patch should be ready within about 8 minutes (an estimate, not yet timed at the
+event), well before step 5. With fewer GPUs, ask tables to start the patch as soon as they open the notebook.
 
 **Calls per run.** Notebooks 01 and 02 run the first 30 calls of the locked ordinary set, whatever
 `EVENT_CALLS` says: the stored results they are compared with hold those same calls. Each live comparison is
