@@ -181,7 +181,7 @@ the same start, data and settings hit the cache and different starts never colli
 | `POST /worker/jobs/{id}/complete` | multipart: `worker_id`, `attempt`, `adapter` (tar.gz of the adapter directory), `metrics` (JSON string, optional) | `{ok}` |
 | `POST /worker/jobs/{id}/fail` | `{worker_id, attempt, error, log_tail}` | `{ok}` |
 | `GET /worker/files/{file_id}` | | the JSONL bytes |
-| `GET /worker/adapters/{adapter_id}` | | tar.gz bytes |
+| `GET /worker/adapters/{adapter_id}` | | tar.gz bytes (sent in 1 MB chunks, at most 96 archives at once; the others wait their turn) |
 
 `attempt` is the one the claim returned; a report from an attempt that is no longer current gets 409
 `stale_attempt`. A worker that misses heartbeats for 15 s is unhealthy (no routing); after 60 s it is
