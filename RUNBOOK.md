@@ -229,7 +229,8 @@ about 4 min"), and the notebook's queue line says how long a run started now wou
 few GPUs the wait is the arithmetic: runs ahead ÷ GPUs × run length (150 first runs of 7 minutes on 12 GPUs:
 the last starts after about 80 minutes; on 40 GPUs after about 25). So with fewer GPUs than people, set
 `capacity: one per table` and train each table's runs before doors with
-`python -m bankdesk.pretrain_tables --tables 1-40`; the training cache then returns a table's run in seconds.
+`python -m bankdesk.pretrain_tables --tables 1-40 --run "run 1"`, then the same with `--run "run 2"` (both
+patches for every table, since tables pick one live); the training cache then returns a table's run in seconds.
 
 **Calls per run.** The live comparisons run the first 30 calls of the locked ordinary set (or a lever's
 development set: the 50 development calls, the 30 misheard-number card calls), whatever `EVENT_CALLS` says:
