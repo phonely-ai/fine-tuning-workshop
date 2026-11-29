@@ -143,6 +143,13 @@ archives or the logs.
 Do not republish `shared/live` or the `shared/e10-*` adapters once attendees use them: a run whose starting model
 changed while it waited fails with "the starting adapter ... changed after this run was queued".
 
+**A timed rehearsal.** `.venv/bin/python dev/rehearse_room.py --users 40 --api <API URL> --admin-token-env
+ADMIN_TOKEN` mints 40 attendees (tables of four, from table 81), runs the four notebooks for each in parallel with a
+pause at every text cell (`--read-s`, default 20 s) and the "Your turn" cells filled in, and writes every cell's
+time, every training job's queue wait, the room's posts and whether the hour fits in 60 minutes at the median and
+the 90th percentile attendee (`rehearsal/<time>/summary.json`). It works against a single-machine stack with a
+small `--users`; `--laptop` checks the runner itself with no service at all.
+
 **The models, runs and stored results of the notebooks.** They need:
 1. three adapters, published by `prepare` under the ids in `content/data/cached/models.json`: `shared/live`,
    `shared/e10-r-s2` (R: the final run's seed 2 on relabelled logs) and `shared/e10-rh-s2` (RH: seed 2 with habit

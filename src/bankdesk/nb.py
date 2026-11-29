@@ -63,7 +63,11 @@ def model_size_words(model_id: str) -> str | None:
 
 def show_base_model() -> None:
     """One line: which open model you will train, and how big it is."""
-    full = base_model_id()
+    try:
+        full = base_model_id()
+    except Exception:  # noqa: BLE001 - no service reachable: say so and carry on
+        print("The workshop service is not reachable, so the base model cannot be named here.")
+        return
     size = model_size_words(full)
     print(f"The base model today: {short_model_name(full)} ({full})" + (f", {size}." if size else "."))
 

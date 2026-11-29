@@ -412,7 +412,7 @@ def test_the_refusal_lever_matches_the_published_run_and_reruns_its_cards(monkey
     assert "rewrite it first" in capsys.readouterr().out
 
 
-def test_the_refusal_lever_posts_the_organisers_model_but_never_a_stand_in(monkeypatch, capsys):
+def test_the_refusal_lever_posts_the_organisers_model_but_never_a_stand_in(monkeypatch, capsys, real_backend):
     posted: list[str] = []
     fake = SimpleNamespace(me=lambda: {"user": "03-ana"}, submit=lambda model, metrics, recipe, notes="":
                            posted.append(recipe))
@@ -426,7 +426,7 @@ def test_the_refusal_lever_posts_the_organisers_model_but_never_a_stand_in(monke
     assert posted == ["refusal"] and capsys.readouterr().out.count("not posted") == 2
 
 
-def test_the_room_sees_each_refusal_text_with_its_result(monkeypatch, capsys):
+def test_the_room_sees_each_refusal_text_with_its_result(monkeypatch, capsys, real_backend):
     posted: list[dict] = []
     entries = [{"user": "01-a", "recipe": "refusal", "served_first": 0.1, "served_second": 0.6, "served_change": 0.5,
                 "notes": "older text", "created_at": "2026-12-01T10:00:00Z"},
@@ -480,6 +480,7 @@ def test_each_stored_independent_caller_call_shows_its_failure(capsys):
     audit.show_independent_call("follow-up")
     out = capsys.readouterr().out
     assert out.count("transfer_money(") == 2 and "did something the caller did not ask for" in out
+    assert out.count("<-- not what the caller wanted") == 1  # the second transfer of the same money
     audit.show_independent_call("no day")
     assert "booked the wrong day" in capsys.readouterr().out
     with pytest.raises(ValueError):
@@ -535,6 +536,10 @@ def test_the_patches_are_drawn_as_the_patch_run_draws_them(monkeypatch):
     assert sorted(r["h"] for r in narrow) == list(range(150)) and narrow != list(habits)
     mixed = audit.training_rows("mixed", 300, seed=4)
     assert len(mixed) == 300 and sum("o" in r for r in mixed) == 150
+    small = audit.training_rows("mixed", 100, seed=4)
+    assert len(small) == 100 and sum("o" in r for r in small) == 50
+    with pytest.raises(ValueError):
+        audit.training_rows("narrow", 200)
 
 
 def test_run_2_is_the_tables_pick_continued_from_r(service, monkeypatch):
@@ -546,31 +551,46 @@ def test_run_2_is_the_tables_pick_continued_from_r(service, monkeypatch):
         audit.start_run("run 2", pick="everything")
     run2 = audit.start_run("run 2", pick="mixed")
     run2.agents()
-    assert [t["name"] for t in fake.trained] == ["run-2-mixed-300-from-baseline"]
+    assert [t["name"] for t in fake.trained] == [f"run-2-mixed-300-from-baseline-s{audit._user_seed('03-ana')}"]
     assert fake.trained[0]["recipe"]["init_adapter"] == "shared/e10-r-s2" and fake.trained[0]["rows"] == 300
 
 
-def test_a_tables_run_2_decision_is_posted_with_its_three_numbers_and_the_room_counts_each_run_once(monkeypatch,
-                                                                                                capsys):
+def test_a_tables_run_2_decision_is_posted_with_its_three_numbers_and_the_room_counts_each_run_once(
+        monkeypatch, capsys, real_backend):
     posted: list[dict] = []
     fake = SimpleNamespace(me=lambda: {"user": "03-ana"}, submit=lambda model, metrics, recipe, notes="":
-                           posted.append({"recipe": recipe, "metrics": metrics, "notes": notes}),
-                           leaderboard=lambda: [dict(user=f"03-{n}", table=3, created_at=f"2026-12-01T10:0{i}:00Z",
-                                                     **{"recipe": p["recipe"], **p["metrics"]})
-                                                for i, (n, p) in enumerate(zip(("ana", "bo"), posted * 2))])
+                           posted.append({"recipe": recipe, "metrics": metrics, "notes": notes}))
     monkeypatch.setattr(audit, "_ws", lambda: fake)
     pair = audit.Pair(calls([True] * 5 + [False] * 5), calls([True] * 8 + [False] * 2), "R", "patched", False,
-                      "shared/e10-r-s2", "03-ana/run-2-mixed-300-from-baseline")
+                      "shared/e10-r-s2", "03-ana/run-2-mixed-300-from-baseline-s1")
+    pair.patch = "mixed"  # as evaluate_run2 records it
     audit.post_run2(pair, "maybe", "mixed")
     assert posted == [] and "ship" in capsys.readouterr().out
-    audit.post_run2(pair, "Ship", "mixed")
+    audit.post_run2(pair, "Ship", "narrow")  # PATCH was edited after the evaluation: the evaluated patch is posted
     assert posted[0]["recipe"] == "run2-mixed" and posted[0]["metrics"]["ship"] == 1.0
     assert posted[0]["metrics"]["served_second"] == 0.8 and "hangups_second" in posted[0]["metrics"]
-    monkeypatch.setattr(audit, "training_config", lambda: {"capacity": "one per table"})
-    room = audit.room_run2()
-    assert len(room) == 1 and room.iloc[0]["decision"] == "ship"  # two tablemates' posts, one table, one run
-    monkeypatch.setattr(audit, "training_config", lambda: {"capacity": "everyone"})
+    assert "these numbers are for the mixed patch" in capsys.readouterr().out
+    entry = {"recipe": "run2-mixed", **posted[0]["metrics"], "table": 3}
+    board = [{**entry, "user": "03-ana", "notes": "ship; run of table 03", "created_at": "2026-12-01T10:00:00Z", "id": 1},
+             {**entry, "user": "03-bo", "notes": "ship; run of table 03", "created_at": "2026-12-01T10:00:00Z", "id": 2}]
+    monkeypatch.setattr(audit, "_ws", lambda: SimpleNamespace(leaderboard=lambda: board))
+    assert len(audit.room_run2()) == 1  # two tablemates, one shared run
+    board[1]["notes"] = "ship; run of 03-bo"
     assert len(audit.room_run2()) == 2
+
+
+def test_nothing_reaches_the_room_from_a_script_or_from_calls_that_failed(monkeypatch, capsys):
+    fake = SimpleNamespace(me=lambda: {"user": "03-ana"},
+                           submit=lambda *a, **k: pytest.fail("nothing should be posted"))
+    monkeypatch.setattr(audit, "_ws", lambda: fake)
+    monkeypatch.setattr(audit, "scripted_backend", lambda: False)
+    scripted = audit.Pair(calls([False] * 10), calls([True] * 10), "as it is", "yours", False, "oracle", "oracle")
+    audit.post_result("refusal", scripted)
+    failed = audit.Pair(calls([True] * 10), calls([True] * 10, failed=tuple(range(5))), "as it is", "yours", False,
+                        "shared/e10-r-s2", "shared/e10-r-s2")
+    audit.post_result("refusal", failed)
+    out = capsys.readouterr().out
+    assert "a stand-in played" in out and "5 of 10 calls failed to run" in out
 
 
 def test_the_traffic_decision_and_the_haiku_comparison_read_the_stored_runs(capsys):
@@ -578,6 +598,8 @@ def test_the_traffic_decision_and_the_haiku_comparison_read_the_stored_runs(caps
     out = capsys.readouterr().out
     assert "1 event GPU(s)" in out and "11,850 calls an hour" in out and "per correctly served caller" in out
     assert "thinking on" in out
+    audit.traffic_decision(0)
+    assert "positive number" in capsys.readouterr().out
     audit.haiku_comparison()
     out = capsys.readouterr().out
     assert "-5.8 points (95% interval -9.8 to -2.0)" in out and "137 of 143 (95.8%)" in out and "414 of 428" in out
@@ -649,26 +671,33 @@ def service(monkeypatch):
     return make
 
 
+@pytest.fixture
+def real_backend(monkeypatch):
+    """Posting tests stand for a GPU stack: the service answers with real models, not scripts."""
+    monkeypatch.setattr(audit, "scripted_backend", lambda: False)
+
+
 def test_a_run_trains_its_adapters_one_after_the_other_with_your_own_seed(service, capsys):
     fake = service()
     run = audit.start_run("run 1")
     models = run.agents()
-    assert [t["name"] for t in fake.trained] == ["run-1-copy-10", "run-1-relabel-10"]
     seed = audit._user_seed("03-ana")
+    assert [t["name"] for t in fake.trained] == [f"run-1-copy-10-s{seed}", f"run-1-relabel-10-s{seed}"]
     assert all(t["recipe"] == {**RUNS["settings"], "seed": seed} and t["rows"] == 10 for t in fake.trained)
-    assert models["relabel"] == audit.Agent("03-ana/run-1-relabel-10", "your relabel model")
+    assert models["relabel"] == audit.Agent(f"03-ana/run-1-relabel-10-s{seed}", "your relabel model")
     out = capsys.readouterr().out
     assert "about 3 minutes" in out and "minutes to be measured" in out
     assert audit.start_run("run 1") is run  # the same run in the same notebook
 
 
 def test_the_next_notebook_picks_up_trained_and_training_adapters(service, capsys):
-    running = {"id": "job-2", "name": "run-1-relabel-10", "status": "running"}
-    fake = service(adapters=["03-ana/run-1-copy-10"], jobs=[running])
+    seed = audit._user_seed("03-ana")
+    running = {"id": "job-2", "name": f"run-1-relabel-10-s{seed}", "status": "running"}
+    fake = service(adapters=[f"03-ana/run-1-copy-10-s{seed}"], jobs=[running])
     models = audit.start_run("run 1").agents()
-    assert fake.trained == [] and models["copy"].model == "03-ana/run-1-copy-10"
-    assert models["relabel"].model == "03-ana/run-1-relabel-10"
-    assert "copy: trained (03-ana/run-1-copy-10)" in capsys.readouterr().out
+    assert fake.trained == [] and models["copy"].model == f"03-ana/run-1-copy-10-s{seed}"
+    assert models["relabel"].model == f"03-ana/run-1-relabel-10-s{seed}"
+    assert f"copy: trained (03-ana/run-1-copy-10-s{seed})" in capsys.readouterr().out
 
 
 def test_a_run_submitted_at_the_same_moment_elsewhere_is_looked_at_again_not_failed(service):
@@ -677,7 +706,7 @@ def test_a_run_submitted_at_the_same_moment_elsewhere_is_looked_at_again_not_fai
 
     fake = service(fail=Busy("still running"))
     models = audit.start_run("run 1").agents()
-    assert [t["name"] for t in fake.trained] == ["run-1-copy-10", "run-1-relabel-10"]
+    assert [t["name"].rsplit("-s", 1)[0] for t in fake.trained] == ["run-1-copy-10", "run-1-relabel-10"]
     assert not models["copy"].stand_in
 
 
@@ -794,6 +823,7 @@ def test_the_copy_pool_is_the_live_models_design_shuffled_by_seed():
 def test_adapter_names_carry_the_run_the_arm_and_the_size():
     arm = audit.Arm("relabel + out-of-order", "relabel+habits", 500)
     assert audit.adapter_name("run 2", arm) == "run-2-relabel-out-of-order-500"
+    assert audit.adapter_name("run 1", audit.Arm("copy", "copy", 500), 123456) == "run-1-copy-500-s123456"
     assert audit.adapter_name("run 1", audit.Arm("patch", "relabel", 300, start="live")) == "run-1-patch-300-from-live"
 
 
@@ -835,7 +865,7 @@ def test_the_stored_levers_and_costs_print_their_sources(capsys):
 # -- run 1 on fresh calls, and the room's two halves ----------------------------------------------------------
 
 
-def test_run_1_is_scored_on_fresh_cards_and_posted_with_its_arm(monkeypatch, capsys):
+def test_run_1_is_scored_on_fresh_cards_and_posted_with_its_arm(monkeypatch, capsys, real_backend):
     meta = json.loads((CACHED / "cards_fresh.json").read_text())
     assert (len(meta["ordinary"]), len(meta["look-alike"])) == (30, 20)
     fresh = {a["id"] for kind in ("ordinary", "look-alike") for c in meta[kind] for a in c["accounts"]}
@@ -877,7 +907,7 @@ def test_the_room_puts_both_halves_of_run_1_side_by_side(monkeypatch, capsys):
 # -- the room: each person's run is one repeat ---------------------------------------------------------------
 
 
-def test_a_lever_is_posted_with_both_arms_and_the_room_pools_people(monkeypatch, capsys):
+def test_a_lever_is_posted_with_both_arms_and_the_room_pools_people(monkeypatch, capsys, real_backend):
     posted: list[dict] = []
     entries = [{"user": f"0{i}-p", "recipe": "lever5", "served_change": ch, "invented_change": 0.0,
                 "created_at": f"2026-12-01T10:0{i}:00Z"} for i, ch in enumerate((0.1, 0.2, 0.3, 0.2))]

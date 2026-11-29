@@ -295,3 +295,15 @@ def test_release_without_held_notebooks_says_so(tmp_path, capsys):
     os.symlink("v1", tmp_path / "current")
     assert ops.cmd_release(HubSettings(admin_token="admin", content_dir=str(tmp_path / "current"))) == 1
     assert "Nothing is held back" in capsys.readouterr().out
+
+
+def test_a_model_that_answers_without_a_message_fails_the_check(capsys):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "shared/live"}]})
+        return httpx.Response(200, json={"choices": []})  # HTTP 200, but nothing the simulator can use
+
+    api = ops.Api("http://api", "admin", transport=httpx.MockTransport(handler))
+    assert ops.notebook_models_check(api, "tok", ["shared/live", "shared/e10-r-s2"]) == 2
+    out = capsys.readouterr().out
+    assert "FAIL shared/live: answered without an assistant message" in out and "FAIL shared/e10-r-s2: not listed" in out

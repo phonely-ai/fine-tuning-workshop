@@ -24,7 +24,7 @@
     "hang-ups": 50,
     "invented": 0,
     "example date": 0,
-    "refused transfer reported done": 3,
+    "refused transfer reported done": 0,
     "seeds": [
      0,
      1,
@@ -44,7 +44,7 @@
      "hang-ups": 10,
      "invented": 0,
      "example date": 0,
-     "refused transfer reported done": 3,
+     "refused transfer reported done": 0,
      "seeds": [
       0
      ],
@@ -101,7 +101,7 @@
     "hang-ups": 46,
     "invented": 3,
     "example date": 3,
-    "refused transfer reported done": 13,
+    "refused transfer reported done": 2,
     "seeds": [
      0,
      1,
@@ -121,7 +121,7 @@
      "hang-ups": 17,
      "invented": 3,
      "example date": 3,
-     "refused transfer reported done": 9,
+     "refused transfer reported done": 2,
      "seeds": [
       0
      ],
@@ -155,7 +155,7 @@
      "hang-ups": 20,
      "invented": 0,
      "example date": 0,
-     "refused transfer reported done": 4,
+     "refused transfer reported done": 0,
      "seeds": [
       2
      ],
@@ -178,7 +178,7 @@
     "hang-ups": 65,
     "invented": 7,
     "example date": 4,
-    "refused transfer reported done": 2,
+    "refused transfer reported done": 1,
     "seeds": [
      0,
      1,
@@ -198,7 +198,7 @@
      "hang-ups": 20,
      "invented": 6,
      "example date": 4,
-     "refused transfer reported done": 1,
+     "refused transfer reported done": 0,
      "seeds": [
       0
      ],
@@ -332,7 +332,7 @@
     "hang-ups": 92,
     "invented": 5,
     "example date": 1,
-    "refused transfer reported done": 28,
+    "refused transfer reported done": 19,
     "seeds": [
      0,
      1,
@@ -352,7 +352,7 @@
      "hang-ups": 37,
      "invented": 2,
      "example date": 0,
-     "refused transfer reported done": 21,
+     "refused transfer reported done": 17,
      "seeds": [
       0
      ],
@@ -386,7 +386,7 @@
      "hang-ups": 4,
      "invented": 1,
      "example date": 1,
-     "refused transfer reported done": 5,
+     "refused transfer reported done": 0,
      "seeds": [
       2
      ],
@@ -527,7 +527,7 @@
     "hang-ups": 1,
     "invented": 48,
     "example date": 43,
-    "refused transfer reported done": 18,
+    "refused transfer reported done": 16,
     "seeds": [
      2
     ],
@@ -545,7 +545,7 @@
      "hang-ups": 1,
      "invented": 48,
      "example date": 43,
-     "refused transfer reported done": 18,
+     "refused transfer reported done": 16,
      "seeds": [
       2
      ],

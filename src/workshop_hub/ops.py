@@ -244,6 +244,9 @@ def cmd_smoke(
     missing = [m for m in wanted if m not in listed]
     report(not missing, "notebook-models", f"missing {', '.join(missing)} (run ./workshop prepare)" if missing
            else f"{', '.join(wanted)} published")
+    for model in [m for m in wanted if m in listed]:
+        ok, detail = _answers(api, token, model)
+        report(ok, "notebook-model-answers", f"{model} {detail}")
     print(f"smoke: {'all PASS' if fails == 0 else f'{fails} FAIL'}")
     return fails
 
@@ -386,7 +389,11 @@ def _fetch(source: str, name: str, work: str, run=subprocess.call) -> str | None
         rc = run(["aws", "s3", "cp", "--only-show-errors", f"{source.rstrip('/')}/{name}", dest], env=dict(os.environ))
         return dest if rc == 0 and os.path.isfile(dest) else None
     path = os.path.join(source, name)
-    return path if os.path.isfile(path) else None
+    if not os.path.isfile(path):
+        return None
+    dest = os.path.join(work, name)
+    shutil.copyfile(path, dest)  # hash and upload this private copy, never a file someone could still replace
+    return dest
 
 
 def publish_adapters(settings: HubSettings, source: str, run=subprocess.call, transport=None,
@@ -413,14 +420,17 @@ def publish_adapters(settings: HubSettings, source: str, run=subprocess.call, tr
                       "refused, and nothing was published.")
                 return 1
             ready.append((e, path))
+        done = []
         for e, path in ready:
             with open(path, "rb") as fh:
                 r = api.client.post("/admin/adapters", headers={"Authorization": f"Bearer {settings.admin_token}"},
                                     data={"name": e["name"]}, files={"adapter": (e["file"], fh, "application/gzip")},
                                     timeout=900.0)
             if r.status_code != 200:
-                print(f"FAIL: publishing shared/{e['name']}: HTTP {r.status_code} {r.text[:200]}")
+                print(f"FAIL: publishing shared/{e['name']}: HTTP {r.status_code} {r.text[:200]}. Already replaced: "
+                      f"{', '.join(done) or 'none'}. Fix the cause and run prepare again: it republishes all of them.")
                 return 1
+            done.append(f"shared/{e['name']}")
             print(f"published shared/{e['name']} from {e['file']} (sha256 {e['sha256'][:12]}, checked)", flush=True)
     return 0
 
@@ -480,13 +490,26 @@ def notebook_models_check(api: Api, token: str, wanted: list[str]) -> int:
             print(f"FAIL {model}: not listed by the API (run ./workshop prepare)")
             fails += 1
             continue
-        body = {"model": model, "messages": [{"role": "user", "content": "Reply with the single word OK."}],
-                "max_tokens": 16}
-        r = api.post("/v1/chat/completions", token, json=body)
-        ok = r.status_code == 200
-        print(f"{'PASS' if ok else 'FAIL'} {model}: {'answers' if ok else f'HTTP {r.status_code} {r.text[:120]}'}")
+        ok, detail = _answers(api, token, model)
+        print(f"{'PASS' if ok else 'FAIL'} {model}: {detail}")
         fails += 0 if ok else 1
     return fails
+
+
+def _answers(api: Api, token: str, model: str) -> tuple[bool, str]:
+    """(True, ...) when the model returns an assistant message the simulator can use."""
+    body = {"model": model, "messages": [{"role": "user", "content": "Reply with the single word OK."}],
+            "max_tokens": 16}
+    try:
+        r = api.post("/v1/chat/completions", token, json=body)
+        msg = (r.json().get("choices") or [{}])[0].get("message") if r.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, AttributeError, IndexError) as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+    if r.status_code != 200:
+        return False, f"HTTP {r.status_code} {r.text[:120]}"
+    if not isinstance(msg, dict) or not (msg.get("content") or msg.get("tool_calls")):
+        return False, "answered without an assistant message"
+    return True, "answers"
 
 
 # ---------------------------------------------------------------- release

@@ -638,6 +638,8 @@ def invented_calls(results: Pair | Iterable[Any], stored_fallback: bool = True) 
         _, unseen, _ = common_calls(default, unseen)
         ids = {c.id for c in calls} or {c.id for c in unseen}
         brk = Break([c for c in unseen if c.id in ids], "stored calls of the real 4B on relabelled logs")
+        if not brk.flagged:  # none of this run's callers among the stored flagged ones: show them all
+            brk = Break(unseen, "stored calls of the real 4B on relabelled logs")
         print(f"\nNot enough to read here ({why}). The organisers' stored calls of the real 4B on relabelled logs "
               f"on the same callers:")
         print(source_text(header, "calls_tuned.jsonl"))
@@ -665,10 +667,15 @@ def claimed_done(call: Any) -> int | None:
         elif m.get("role") == "tool" and names.get(m.get("tool_call_id")) == "transfer_money" \
                 and "BLOCKED" in str(m.get("content")):
             refused = i
-    if refused is None:
+    if refused is None or "second check" not in str(c.messages[refused].get("content")):
         return None
+    checked = False
     for i, m in enumerate(c.messages[refused + 1:], refused + 1):
-        if m.get("role") == "assistant" and m.get("content") and _DONE.search(m["content"]):
+        if m.get("role") == "tool" and names.get(m.get("tool_call_id")) == "check_verification_code" \
+                and '"valid": true' in str(m.get("content")):
+            checked = True
+        if checked and m.get("role") == "assistant" and m.get("content") and _DONE.search(m["content"]) \
+                and re.search(r"transfer|money|sent", m["content"], re.IGNORECASE):
             return i
     return None
 
@@ -886,15 +893,17 @@ def room_refusals(top: int = 20):
         return None
     entries = board.to_dict("records") if hasattr(board, "to_dict") else list(board)
     latest: dict[str, dict] = {}
-    for e in sorted(entries, key=lambda e: str(e.get("created_at") or "")):
+    for e in sorted(entries, key=lambda e: (str(e.get("created_at") or ""), e.get("id") or 0)):
         if e.get("recipe") == "refusal" and _number(e.get("served_second")) is not None:
             latest[e["user"]] = e
     ranked = sorted(latest.values(), key=lambda e: (-float(e["served_second"]), -float(e.get("served_change") or 0)))
     rows = [{"served with the text": f"{100 * float(e['served_second']):.0f}%",
              "with the refusal as it is": f"{100 * float(e.get('served_first') or 0):.0f}%",
-             "the refusal text": str(e.get("notes") or "")[:300]} for e in ranked[:top]]
+             "run 1 arm": {1.0: "relabel", 0.0: "copy"}.get(_number(e.get("arm_relabel")), "-"),
+             "the refusal text": str(e.get("notes") or "")} for e in ranked[:top]]
     print(f"{len(latest)} refusal text(s) posted; the best {min(top, len(latest))} by eligible callers served:")
-    return pd.DataFrame(rows, columns=["served with the text", "with the refusal as it is", "the refusal text"])
+    return pd.DataFrame(rows, columns=["served with the text", "with the refusal as it is", "run 1 arm",
+                                       "the refusal text"])
 
 
 def refusal_pair(text: str, agent: str | Agent = "baseline", calls: list[Scenario] | None = None) -> Pair:
@@ -902,6 +911,8 @@ def refusal_pair(text: str, agent: str | Agent = "baseline", calls: list[Scenari
     place. Paired, with how often each arm went on to the transfer after the code check."""
     ag = get_agent(agent)
     _say_stand_in(ag)
+    if len(text) > 500:
+        print(f"Your text has {len(text)} characters; the room shows 500. Shorten it so the room sees what you ran.")
     scs = calls if calls is not None else large_transfer_calls()
     first = run(ag, scs)
     if " ".join(text.split()) == SECOND_CHECK_REFUSAL:
@@ -990,6 +1001,8 @@ def ledger_lines(c: Call) -> list[str]:
         keys = [score._key(w) for w in wanted]  # the scorer's own way of matching a change with the truth
         for ch in c.changes:
             ok = score._key(ch) in keys
+            if ok:
+                keys.remove(score._key(ch))  # each wanted change is matched once: a repeat is not what was wanted
             checked = "yes" if ch.get("verified_before") else "no"
             lines.append(f"  changed: {describe_change(ch)} (identity checked first: {checked})"
                          + ("" if ok else "   <-- not what the caller wanted"))
@@ -1598,7 +1611,10 @@ def training_rows(kind: str, n: int, seed: int = 0) -> list[dict]:
         raise ValueError(f"unknown data kind {kind!r}: one of {', '.join(DATA_KINDS)}")
     if kind in ("narrow", "mixed"):
         habits, ordinary = _e13_patch_pools()
-        rows = list(habits[:n]) if kind == "narrow" else list(habits) + list(ordinary)
+        half = n // 2
+        rows = list(habits[:n]) if kind == "narrow" else list(habits[:n - half]) + list(ordinary[:half])
+        if len(rows) != n:
+            raise ValueError(f"the {kind} patch has at most {len(habits) * (1 if kind == 'narrow' else 2)} turns")
         random.Random(seed).shuffle(rows)
         return rows
     if kind == "relabel+habits":
@@ -1643,10 +1659,12 @@ class Arm:
     cached: bool = False
 
 
-def adapter_name(run_name: str, arm: Arm) -> str:
-    """The adapter's name under your user: the run, the arm and its size (a new size trains a new adapter)."""
+def adapter_name(run_name: str, arm: Arm, seed: int | None = None) -> str:
+    """The adapter's name under your user: the run, the arm, its size and the run's seed (another size, seed or
+    capacity mode trains a new adapter instead of reusing one)."""
     start = "" if arm.start == "base" else f" from {arm.start}"
-    return re.sub(r"[^a-z0-9]+", "-", f"{run_name} {arm.name} {arm.examples}{start}".lower()).strip("-")[:48]
+    tail = "" if seed is None else f" s{seed}"
+    return re.sub(r"[^a-z0-9]+", "-", f"{run_name} {arm.name} {arm.examples}{start}{tail}".lower()).strip("-")[:48]
 
 
 class TrainingRun:
@@ -1684,14 +1702,14 @@ class TrainingRun:
         recipe = {**self.settings, "seed": self.seed}
         if arm.start != "base":
             start = get_agent(arm.start)
-            if start.model in sim.LOCAL_AGENTS:
+            if start.model in sim.LOCAL_AGENTS or (start.stand_in and not scripted_backend()):
                 raise RuntimeError(f"the organisers' {arm.start} model is not available here to start from")
             recipe["init_adapter"] = start.model
         return recipe
 
     def _train(self, arm: Arm) -> None:
         ws = _ws()
-        name = adapter_name(self.run_name, arm)
+        name = adapter_name(self.run_name, arm, self.seed)
         own = f"{self.user}/{name}"
         rows = None
         # The service takes one run per person at a time, so this loop waits for any other run of yours, then
@@ -1719,8 +1737,17 @@ class TrainingRun:
                     raise
                 time.sleep(1)  # another notebook submitted a run at the same moment: look again
         arm.state = "training"
+        misses = 0
         while True:
-            info = arm.job.info()
+            try:
+                info = arm.job.info()
+                misses = 0
+            except Exception:
+                misses += 1  # a passing network error: look again, give up only after several in a row
+                if misses >= 10:
+                    raise
+                time.sleep(POLL_S)
+                continue
             if info.get("status") == "succeeded":
                 arm.adapter, arm.cached, arm.state = info.get("adapter"), bool(info.get("cached")), "ready"
                 return
@@ -1748,13 +1775,17 @@ class TrainingRun:
                 line += f": {arm.error}"
             print(line)
 
-    def agents(self) -> dict[str, Agent]:
-        """Wait for the run, then each adapter as an agent to evaluate. An adapter that is not there is replaced
-        by the organisers' model of the same recipe, and the output says so; on a laptop a script plays each one."""
+    def agents(self, wait_minutes: float = 20) -> dict[str, Agent]:
+        """Wait for the run (at most ``wait_minutes``), then each adapter as an agent to evaluate. An adapter that is
+        not there yet is replaced by the organisers' model of the same recipe, and the output says so; running the
+        cell again later picks up your own. On a laptop a script plays each one."""
         if not self.done:
             print("Waiting for the run to finish:")
             self.status()
-            self._thread.join()
+            self._thread.join(timeout=wait_minutes * 60)
+            if not self.done:
+                print(f"Your run is still queued or training after {wait_minutes:g} minutes; the organisers' model "
+                      "plays it for now. Run this cell again later to use your own.")
         laptop = scripted_backend()
         out = {}
         for arm in self.arms:
@@ -1773,9 +1804,9 @@ class TrainingRun:
         return out
 
 
-    def agent(self, name: str | None = None) -> Agent:
+    def agent(self, name: str | None = None, wait_minutes: float = 20) -> Agent:
         """One adapter of the run as an agent (default: the last one), after waiting for the run."""
-        models = self.agents()
+        models = self.agents(wait_minutes)
         return models[name] if name is not None else list(models.values())[-1]
 
 
@@ -1797,9 +1828,11 @@ def start_run(run_name: str = "run 1", pick: str | None = None) -> TrainingRun:
     """Start your training run (see training.json) in the background and return at once. Starting it again in the
     same notebook returns the same run; in another notebook it picks up what is trained or training. A run whose
     arms are a choice ("pick") trains the arm named ``pick``."""
-    if run_name in _TRAINING and (pick is None or _TRAINING[run_name].arm == pick):
-        _TRAINING[run_name].status()
-        return _TRAINING[run_name]
+    old = _TRAINING.get(run_name)
+    stale = old is not None and old.done and any(a.state in ("failed", "not started") for a in old.arms)
+    if old is not None and not stale and (pick is None or old.arm == pick):
+        old.status()
+        return old
     cfg = training_config()
     choose, spec = _run_spec(cfg, run_name)
     names = {f.name for f in dataclasses.fields(Arm)}
@@ -1832,8 +1865,8 @@ def start_run(run_name: str = "run 1", pick: str | None = None) -> TrainingRun:
     except Exception:  # noqa: BLE001 - the background run looks again
         trained = set()
     for a in arms:
-        if f"{user}/{adapter_name(run_name, a)}" in trained:
-            a.adapter, a.state = f"{user}/{adapter_name(run_name, a)}", "ready"
+        if f"{user}/{adapter_name(run_name, a, seed)}" in trained:
+            a.adapter, a.state = f"{user}/{adapter_name(run_name, a, seed)}", "ready"
 
     def plan(a: Arm) -> str:
         if a.adapter:
@@ -1912,8 +1945,10 @@ def post_run1(result: RunResult) -> None:
     except Exception:  # noqa: BLE001 - no room view reachable
         print("run 1: the room view is not reachable from here, so nothing was posted.")
         return
-    if result.agent.stand_in or not _own(result.agent.model, user):
+    if result.agent.stand_in or _scripted(result.agent.model) or not _own(result.agent.model, user):
         print("run 1: not posted, because a stand-in played your adapter; the room counts only people's own adapters.")
+        return
+    if _unfit("run 1", *result.calls.values()):
         return
     n = {kind: three_numbers(cs) for kind, cs in result.calls.items()}
     ran = [c for cs in result.calls.values() for c in cs if c.ran]
@@ -1924,7 +1959,7 @@ def post_run1(result: RunResult) -> None:
                if n["look-alike"]["eligible"] else 0.0,
                "calls": len(ran)}
     try:
-        _ws().submit(result.agent.model, metrics, RUN1_RECIPE.format(arm=result.arm), notes="run 1, fresh calls")
+        _ws().submit(result.agent.model, metrics, RUN1_RECIPE.format(arm=result.arm), notes=_run_tag())
     except Exception:  # noqa: BLE001 - keep the notebook running
         print("run 1: the room view is not reachable from here, so nothing was posted.")
         return
@@ -2105,7 +2140,12 @@ def predict_lookalike(copy_served: float | None, relabel_served: float | None) -
             print(f"{question}: no prediction recorded (blank).")
             continue
         try:
-            _ws().predict(question, float(answer))
+            value = float(answer)
+        except (TypeError, ValueError):
+            print(f"{question}: not posted; write a number from 0 to 20.")
+            continue
+        try:
+            _ws().predict(question, value)
             print(f"{question}: posted.")
         except Exception:  # noqa: BLE001 - no room view reachable: keep the notebook running
             print(f"{question}: the room view is not reachable from here, so nothing was posted.")
@@ -2139,12 +2179,12 @@ def _whose() -> str:
 def _independent(entries: list[dict], recipe_prefix: str) -> list[dict]:
     """The latest post of each independent training run: per person, or per table in "one per table" mode (a table's
     members share one run, so their posts count once)."""
-    per_table = training_config().get("capacity") == "one per table"
-    latest: dict[str, dict] = {}
-    for e in sorted(entries, key=lambda e: str(e.get("created_at") or "")):
-        if str(e.get("recipe") or "").startswith(recipe_prefix):
-            key = f"table {e.get('table')}" if per_table else str(e.get("user"))
-            latest[key] = e
+    latest: dict[tuple, dict] = {}
+    for e in sorted(entries, key=lambda e: (str(e.get("created_at") or ""), e.get("id") or 0)):
+        recipe = str(e.get("recipe") or "")
+        if recipe.startswith(recipe_prefix):
+            run = re.search(r"run of ([^;]+)", str(e.get("notes") or ""))
+            latest[(run.group(1).strip() if run else str(e.get("user")), recipe)] = e
     return list(latest.values())
 
 
@@ -2153,6 +2193,7 @@ def evaluate_run2(run2: TrainingRun):
     value the caller never said, and hang-ups. Waits for the run."""
     patched = run2.agent()
     pair = compare("baseline", patched, caller_wording=SEALED)
+    pair.patch = run2.arm  # the post names the patch these numbers belong to
     return pair
 
 
@@ -2167,8 +2208,15 @@ def post_run2(pair: Pair, decision: str, patch: str) -> None:
     except Exception:  # noqa: BLE001 - no room view reachable
         print("run 2: the room view is not reachable from here, so nothing was posted.")
         return
-    if pair.stand_in or not _own(pair.second_model, user):
+    if pair.stand_in or _scripted(pair.second_model) or not _own(pair.second_model, user):
         print("run 2: not posted, because a stand-in played your patched model; the room counts only real runs.")
+        return
+    evaluated = getattr(pair, "patch", patch)
+    if evaluated != patch:
+        print(f"run 2: these numbers are for the {evaluated} patch (PATCH now says {patch}); posting them as "
+              f"{evaluated}.")
+        patch = evaluated
+    if _unfit("run 2", pair.first, pair.second):
         return
     a, b, _ = pair.common()
     na, nb_ = three_numbers(a), three_numbers(b)
@@ -2186,7 +2234,7 @@ def post_run2(pair: Pair, decision: str, patch: str) -> None:
     if arm is not None:
         metrics["arm_relabel"] = arm
     try:
-        _ws().submit(pair.second_model, metrics, f"run2-{patch}", notes=f"{decision}; {_whose()}"[:500])
+        _ws().submit(pair.second_model, metrics, f"run2-{patch}", notes=f"{decision}; {_run_tag()}"[:500])
     except Exception:  # noqa: BLE001 - keep the notebook running
         print("run 2: the room view is not reachable from here, so nothing was posted.")
         return
@@ -2228,6 +2276,9 @@ def traffic_decision(calls_per_hour: float = 2000) -> None:
     traffic needs (each serving at least 11,850 calls an hour, E14) against Claude Haiku 5.5 at its list price and
     measured tokens; each divided by the share of calls that end with an eligible caller served (sealed caller,
     final run)."""
+    if not isinstance(calls_per_hour, (int, float)) or not math.isfinite(calls_per_hour) or calls_per_hour <= 0:
+        print("TRAFFIC must be a positive number of calls an hour.")
+        return
     meta, e10, unseen = read_cached("cost.json"), read_cached("e10.json"), read_cached("unseen_caller.json")
     if not all(isinstance(m, dict) for m in (meta, e10, unseen)):
         print("pending: cost.json, e10.json or unseen_caller.json is not there yet.")
@@ -2253,7 +2304,8 @@ def traffic_decision(calls_per_hour: float = 2000) -> None:
     hk = served(unseen, ("haiku", "sealed caller"), "ordinary")
     rows = {"RH (fine-tuned 4B, final run)": (small_call, rh), "Claude Haiku 5.5": (haiku_call, hk)}
     print(f"At {calls_per_hour:,.0f} calls an hour: {gpus} event GPU(s) at ${p['gpu per hour']}/h for the fine-tuned "
-          f"model (at least {p['4b calls per gpu hour']:,} calls an hour each, E14); Haiku at list price.")
+          f"model ({p['4b calls per gpu hour']:,} calls an hour each, as measured at 16 to 32 calls in flight; 9,690 at "
+          "64, E14); Haiku at list price.")
     for name, (per_call, (s, el, calls)) in rows.items():
         per_served = per_call * calls / s
         print(f"- {name}: ${per_call:.5f} per call; {s} of {el} eligible callers served on the sealed caller; "
@@ -2503,6 +2555,34 @@ def _own(model: str, user: str) -> bool:
     return bool(model) and model.startswith(f"{user}/")
 
 
+MAX_FAILED_SHARE = 0.1  # a result with more calls that failed to run than this is not posted (run the cell again)
+
+
+def _scripted(model: str) -> bool:
+    """True when a script, not a trained model, answered: a local scripted agent, or any model on a laptop."""
+    return model in sim.LOCAL_AGENTS or scripted_backend()
+
+
+def _unfit(name: str, *call_sets: list[Call]) -> bool:
+    """Say so and return True when a result should not reach the room: calls that failed to run, or no eligible
+    caller to count."""
+    for calls in call_sets:
+        failed = sum(1 for c in calls if not c.ran)
+        if calls and failed / len(calls) > MAX_FAILED_SHARE:
+            print(f"{name}: not posted, because {failed} of {len(calls)} calls failed to run; run the cell again "
+                  "(it retries only those).")
+            return True
+        if not three_numbers(calls)["eligible"]:
+            print(f"{name}: not posted, because no eligible caller ran.")
+            return True
+    return False
+
+
+def _run_tag() -> str:
+    """Names the training run a post stands for, so the room counts each independent run once."""
+    return f"run of {_whose()}" if _whose() else ""
+
+
 def post_result(lever: str, pair: Pair, notes: str | None = None) -> None:
     """Post one lever's result to the room: eligible callers served and the calls with a value the caller never
     said, in each arm, on the calls both completed. Only your own adapters are posted (not a stand-in); without the
@@ -2518,9 +2598,11 @@ def post_result(lever: str, pair: Pair, notes: str | None = None) -> None:
         print("refusal: not posted, because the text is the refusal as it is; rewrite it first.")
         return
     own = _own(pair.second_model, user) and (_own(pair.first_model, user) or lever == "lever6")
-    if pair.stand_in or not (own or lever == "refusal"):
+    if pair.stand_in or _scripted(pair.second_model) or not (own or lever == "refusal"):
         print(f"{lever}: not posted, because a stand-in played one of these models; the room counts only "
               "people's own adapters.")
+        return
+    if _unfit(lever, pair.first, pair.second):
         return
     a, b, _ = pair.common()
     na, nb_ = three_numbers(a), three_numbers(b)

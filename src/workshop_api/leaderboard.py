@@ -16,6 +16,7 @@ MAX_NOTES = 500
 MAX_METRICS = 20
 # The second score on the room view: dollars per call on the calls after the policy changed.
 RULE_METRIC = "dollars_rule_change"
+EXPERIMENTS = ("run1-", "run2-", "refusal", "lever")  # recipes of the notebooks' experiments
 
 # Curation designs (bankdesk.recipes): recipe strings "<keep>-<labels>-<rules>[-<size>]". Anything else
 # is "custom". The room view groups and colours results by one of GROUP_KEYS.
@@ -258,7 +259,9 @@ class Leaderboard:
         by = by if by in GROUP_KEYS else "design"
         entries = self.entries()
         metric = self.metric
-        scored = [e for e in entries if metric in e["metrics"]]
+        # The notebooks' experiments (run 1, the refusal contest, run 2, the paired levers) post on other calls and
+        # with other metrics; the standard-call views leave them out (notebook 03 shows each one on its own).
+        scored = [e for e in entries if metric in e["metrics"] and not str(e["recipe"]).startswith(EXPERIMENTS)]
 
         def better(new: dict[str, Any], old: dict[str, Any] | None) -> bool:
             return old is None or new["metrics"][metric] > old["metrics"][metric]
