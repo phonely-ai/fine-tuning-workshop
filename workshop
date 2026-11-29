@@ -15,7 +15,7 @@ WAIT_POLL=${WORKSHOP_WAIT_POLL_SECONDS:-30} # seconds between checks while waiti
 HUB_AMI_PARAM=/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
 WORKER_AMI_PARAM=/aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-ubuntu-24.04/latest/ami-id
 HUB_PY=/opt/workshop/hub-venv/bin/python
-MAX_WORKERS=60
+MAX_WORKERS=200  # the Auto Scaling group's MaxSize in infra/workshop.yaml; load-tested with 150
 export AWS_PAGER=""
 
 usage() {
@@ -34,7 +34,7 @@ Setup
 During the event
   status                  stacks, URLs, GPU workers, and the API's view of the pool and queue;
                           exits 1 if fewer healthy workers than WORKER_COUNT (names the missing ones)
-  scale N                 set the number of GPU workers (0-60); takes effect in minutes
+  scale N                 set the number of GPU workers (0-200); takes effect in minutes
   smoke [--quick]         end-to-end check on the hub: user, tiny training run, base, adapter, Claude
   prepare [--sizes 300] [--seeds 0,1,2]
                           before doors: train the live model (shared/live) and score it on every

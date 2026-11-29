@@ -24,6 +24,13 @@ log = logging.getLogger("workshop_api.worker")
 router = APIRouter(prefix="/worker", dependencies=[Depends(require_worker)])
 
 
+class ArchiveResponse(FileResponse):
+    """A file sent in 1 MB chunks rather than 64 KB: an adapter archive is about 120 MB, and every chunk is
+    one trip to a thread and through the ASGI stack on the event loop."""
+
+    chunk_size = 1024 * 1024
+
+
 # Workers without a GPU (dev, CPU tests) report nulls for GPU fields, so those are optional.
 class RegisterRequest(BaseModel):
     worker_id: str
@@ -92,11 +99,13 @@ async def register(req: RegisterRequest, svc: Svc) -> dict[str, Any]:
 @router.post("/heartbeat")
 async def heartbeat(req: HeartbeatRequest, svc: Svc) -> dict[str, Any]:
     worker = _known(svc, req.worker_id)
-    svc.workers.heartbeat(worker, req.model_dump())
+    changed = svc.workers.heartbeat(worker, req.model_dump())
     for job_id in worker.job_ids:
         svc.jobs.expected_cancels(worker, job_id)
+    svc.workers.ensure_loaded(worker, svc.preload_ready())  # PRELOAD_ADAPTERS on every healthy worker
     commands = svc.workers.commands_for(worker)
-    await svc.workers.notify()
+    if changed:  # 150 workers send 75 heartbeats a second: wake waiting requests only when it matters
+        await svc.workers.notify()
     return {"commands": commands}
 
 
@@ -171,4 +180,4 @@ async def get_adapter(adapter_id: str, svc: Svc) -> FileResponse:
     path = Path(row["path"]) if row["path"] else archive_path(svc.settings.adapters_dir, adapter_id)
     if not path.exists():
         raise APIError(404, "adapter_not_found", f"The archive for {adapter_id} is missing.")
-    return FileResponse(path, media_type="application/gzip", filename=path.name)
+    return ArchiveResponse(path, media_type="application/gzip", filename=path.name)

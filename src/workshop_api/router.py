@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import heapq
+import json
 import time
 from collections import defaultdict
 from typing import Any
 
+import aiohttp
 import httpx
 
 from .config import Settings
@@ -17,15 +20,24 @@ from .timing import Timing
 from .workers import Worker, WorkerRegistry
 
 NO_GPU = "no GPU is available right now"
-
-
-# httpx connection pools slow down sharply with hundreds of concurrent requests on one client,
-# so each worker gets a few clients of its own and requests are spread over them.
-CLIENTS_PER_WORKER = 4
+SHARED_PREFIX = "shared/"
+# Spreading a busy shared adapter to more GPUs (Router._spread): when its least busy holder has this many
+# requests in flight and another GPU has at least SPREAD_MARGIN fewer, load it there; at most
+# SPREAD_PARALLEL loads of one adapter at a time, and at most one new load every SPREAD_EVERY_S.
+SPREAD_AT = 8
+SPREAD_MARGIN = 4
+SPREAD_PARALLEL = 16
+SPREAD_EVERY_S = 0.1
 
 
 class Router:
-    """Chooses a worker, enforces the in-flight caps and forwards the request with httpx."""
+    """Chooses a worker, enforces the in-flight caps and forwards the request to its vLLM.
+
+    Requests go out through one aiohttp session: its connection pool hands out an idle connection
+    without scanning the others, and its HTTP parser is compiled. (httpx's pool checked every pooled
+    connection, polling each socket, on every request: under load that was most of the API's CPU.)
+    Tests inject a fake vLLM as an httpx transport (`transport`), which switches to httpx.
+    """
 
     def __init__(self, settings: Settings, db: Database, workers: WorkerRegistry, recent_errors: RecentErrors,
                  transport: httpx.AsyncBaseTransport | None = None) -> None:
@@ -33,32 +45,53 @@ class Router:
         self.db = db
         self.workers = workers
         self.recent_errors = recent_errors
-        self.transport = transport  # tests inject a fake vLLM here
+        self.transport = transport  # tests inject a fake vLLM here (then requests go through httpx)
         self.user_inflight: dict[str, int] = defaultdict(int)
-        self._clients: dict[str, list[httpx.AsyncClient]] = {}
-        self._turn = 0
+        self._session: aiohttp.ClientSession | None = None
+        self._test_client: httpx.AsyncClient | None = None
+        # Waiting requests (see "waiting" below): key -> heap of (arrival, ticket, future).
+        self._waiting: dict[str, list[Any]] = {}
+        self._user_waiting: dict[str, list[Any]] = {}
+        self._arrivals = 0
+        self._ticket = 0
+        self._spread_at: dict[str, float] = {}  # shared adapter -> when it last asked a GPU to load it
+        workers.on_change(self.wake_all)
 
-    def _new_client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
-            timeout=httpx.Timeout(self.settings.vllm_timeout_s, connect=5.0, pool=30.0),
-            limits=httpx.Limits(max_connections=256, max_keepalive_connections=64, keepalive_expiry=30),
-            headers={"Authorization": f"Bearer {self.settings.worker_token}"},
-            transport=self.transport,
-        )
+    def _http(self) -> aiohttp.ClientSession:
+        """The session for every worker's vLLM (created on first use, inside the running event loop)."""
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession(
+                # No pool limit: the router's own caps bound the requests to each worker. Idle connections
+                # are dropped after 4 s, before vLLM's server closes them (5 s), so a request never goes out
+                # on a connection the server is closing.
+                connector=aiohttp.TCPConnector(limit=0, keepalive_timeout=4.0),
+                timeout=aiohttp.ClientTimeout(total=self.settings.vllm_timeout_s, sock_connect=5.0),
+                headers={"Authorization": f"Bearer {self.settings.worker_token}"},
+            )
+        return self._session
 
-    def client_for(self, worker: Worker) -> httpx.AsyncClient:
-        """One of this worker's pooled clients, in turn."""
-        pool = self._clients.get(worker.vllm_url)
-        if pool is None:
-            pool = self._clients[worker.vllm_url] = [self._new_client() for _ in range(CLIENTS_PER_WORKER)]
-        self._turn += 1
-        return pool[self._turn % len(pool)]
+    async def _post(self, url: str, payload: dict[str, Any]) -> tuple[int, bytes]:
+        """POST JSON to a vLLM; returns (status, body). Raises TimeoutError, or aiohttp/httpx errors."""
+        if self.transport is not None:
+            if self._test_client is None or self._test_client._transport is not self.transport:
+                self._test_client = httpx.AsyncClient(
+                    timeout=httpx.Timeout(self.settings.vllm_timeout_s, connect=5.0), transport=self.transport,
+                    headers={"Authorization": f"Bearer {self.settings.worker_token}"})
+            try:
+                resp = await self._test_client.post(url, json=payload)
+            except httpx.TimeoutException as exc:
+                raise TimeoutError(str(exc)) from None
+            return resp.status_code, resp.content
+        async with self._http().post(url, json=payload) as resp:
+            return resp.status, await resp.read()
 
     async def close(self) -> None:
-        for pool in self._clients.values():
-            for client in pool:
-                await client.aclose()
-        self._clients.clear()
+        if self._session is not None:
+            await self._session.close()
+            self._session = None
+        if self._test_client is not None:
+            await self._test_client.aclose()
+            self._test_client = None
 
     # ----- access --------------------------------------------------------------------------
 
@@ -95,11 +128,15 @@ class Router:
         timing = Timing()
         if self.user_inflight[user.username] >= self.settings.user_inflight_cap:
             waited = time.perf_counter()
-            await self._wait_for(lambda: self.user_inflight[user.username] < self.settings.user_inflight_cap,
-                                 self.settings.capacity_wait_s,
-                                 APIError(429, "too_many_requests",
-                                          f"You already have {self.settings.user_inflight_cap} requests in flight. "
-                                          "Wait for some to finish.", retry_after=2))
+            arrival = self._arrival()
+            deadline = time.monotonic() + self.settings.capacity_wait_s
+            while self.user_inflight[user.username] >= self.settings.user_inflight_cap:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise APIError(429, "too_many_requests",
+                                   f"You already have {self.settings.user_inflight_cap} requests in flight. "
+                                   "Wait for some to finish.", retry_after=2)
+                await self._wait(self._user_waiting, user.username, arrival, remaining)
             timing.add_wait(waited)
         self.user_inflight[user.username] += 1
         try:
@@ -127,7 +164,7 @@ class Router:
             self.user_inflight[user.username] -= 1
             if self.user_inflight[user.username] <= 0:
                 del self.user_inflight[user.username]
-            await self.workers.notify()
+            self._wake_key(self._user_waiting, user.username)
 
     def limit_params(self, body: dict[str, Any]) -> dict[str, Any]:
         """Keep one request to one bounded answer: n=1, max_tokens default 512 and at most 1024,
@@ -153,30 +190,32 @@ class Router:
             worker.last_used[model] = time.monotonic()
         sent = time.perf_counter()
         try:
-            resp = await self.client_for(worker).post(f"{worker.vllm_url}/v1/chat/completions", json=payload)
+            status, raw = await self._post(f"{worker.vllm_url}/v1/chat/completions", payload)
             timing.service_ms = int((time.perf_counter() - sent) * 1000)
-        except httpx.TimeoutException:
+        except TimeoutError:
             self.recent_errors.add("router", f"timeout from {worker.id}")
             raise APIError(504, "gpu_timeout", "The GPU took too long to answer.", retry_after=2) from None
-        except httpx.HTTPError as exc:
+        except (aiohttp.ClientError, httpx.HTTPError, OSError) as exc:
             self.recent_errors.add("router", f"{worker.id}: {type(exc).__name__}: {exc}")
             raise _Retryable(type(exc).__name__) from None
         finally:
             worker.inflight -= 1
-        if resp.status_code >= 500:
-            self.recent_errors.add("router", f"{worker.id}: HTTP {resp.status_code}: {resp.text[:200]}")
-            raise _Retryable(f"HTTP {resp.status_code}")
+            # One slot freed: wake the longest-waiting request this worker can serve (not all of them).
+            self._wake_first(self._waiting, lambda m: m == "base" or m in worker.loaded_adapters)
+        if status >= 500:
+            self.recent_errors.add("router", f"{worker.id}: HTTP {status}: {raw[:200].decode(errors='replace')}")
+            raise _Retryable(f"HTTP {status}")
         try:
-            data = resp.json()
+            data = json.loads(raw)
         except ValueError:
             raise _Retryable("invalid JSON from vLLM") from None
-        if resp.status_code >= 400:
-            message = _vllm_message(data) or f"HTTP {resp.status_code}"
-            if resp.status_code == 404 and model != "base":
+        if status >= 400:
+            message = _vllm_message(data) or f"HTTP {status}"
+            if status == 404 and model != "base":
                 # The worker no longer has it (restarted, evicted): forget it so the next call reloads.
                 worker.loaded_adapters.discard(model)
                 raise _Retryable("adapter not loaded", worker_at_fault=False)
-            raise APIError(400 if resp.status_code < 500 else 502, "model_error", f"The model rejected the request: {message}")
+            raise APIError(400, "model_error", f"The model rejected the request: {message}")
         data["model"] = model
         usage = data.get("usage") or {}
         a, b, c = self.settings.vllm_model_ms_base if model == "base" else self.settings.vllm_model_ms_adapter
@@ -194,11 +233,13 @@ class Router:
           as load) is asked to load it, and the request waits for whichever frees up first.
         - 429 only when every healthy worker is full; 503 when no worker is healthy or a needed
           load does not finish in time.
+        - A waiting request keeps its place: requests are woken oldest first (see `_wait`).
         """
         start = time.perf_counter()
         load_deadline = time.monotonic() + self.settings.adapter_load_wait_s
         capacity_deadline = time.monotonic() + self.settings.capacity_wait_s
         cap = self.settings.worker_inflight_cap
+        arrival: int | None = None
         try:
             while True:
                 healthy = [w for w in self.workers.healthy() if w.id not in exclude]
@@ -207,7 +248,10 @@ class Router:
                 candidates = healthy if model == "base" else [w for w in healthy if model in w.loaded_adapters]
                 open_ = [w for w in candidates if w.inflight < cap]
                 if open_:
-                    return min(open_, key=lambda w: (w.inflight, w.id))
+                    chosen = min(open_, key=lambda w: (w.inflight, w.id))
+                    if model.startswith(SHARED_PREFIX) and chosen.inflight >= SPREAD_AT:
+                        self._spread(model, healthy, chosen.inflight)
+                    return chosen
                 now = time.monotonic()
                 if model != "base":
                     lacking = [w for w in healthy if model not in w.loaded_adapters]
@@ -219,7 +263,8 @@ class Router:
                                                               len(w.loaded_adapters), w.id))
                             self.workers.request_load(target, model)
                         if now < load_deadline:
-                            await self._wait(load_deadline - now)
+                            arrival = arrival if arrival is not None else self._arrival()
+                            await self._wait(self._waiting, model, arrival, load_deadline - now)
                             continue
                         if not candidates:
                             raise APIError(
@@ -230,26 +275,91 @@ class Router:
                 if now >= capacity_deadline:
                     raise APIError(429, "gpus_busy", "Every GPU is at capacity right now; retrying shortly.",
                                    retry_after=2)
-                await self._wait(capacity_deadline - now)
+                arrival = arrival if arrival is not None else self._arrival()
+                await self._wait(self._waiting, model, arrival, capacity_deadline - now)
         finally:
             timing.add_wait(start)
 
-    async def _wait(self, timeout: float) -> None:
-        """Sleep until the worker registry changes (heartbeat, finished request) or the timeout."""
-        cond = self.workers.changed
-        async with cond:
-            try:
-                await asyncio.wait_for(cond.wait(), timeout=min(max(timeout, 0.01), 5.0))
-            except TimeoutError:
-                pass
+    def _spread(self, model: str, healthy: list[Worker], busiest: int) -> None:
+        """A shared adapter (everyone evaluates it) whose least busy holder has SPREAD_AT requests or more
+        is loaded on the least busy worker without it, when that worker is clearly less busy: a few loads
+        at a time, at most every SPREAD_EVERY_S. The request itself does not wait for the load. Without
+        this a shared adapter moved to another GPU only when its holders were full (96 requests each), so
+        with a GPU per person the whole room's calls to it piled onto a dozen GPUs while the rest idled.
+        A person's own adapter stays on the GPU that trained it."""
+        now = time.monotonic()
+        if now - self._spread_at.get(model, 0.0) < SPREAD_EVERY_S:
+            return
+        self._spread_at[model] = now
+        pending = 0
+        target: Worker | None = None
+        for w in healthy:
+            if model in w.pending_loads:
+                pending += 1
+            elif model not in w.loaded_adapters and (target is None or (w.inflight + len(w.pending_loads), w.id) <
+                                                      (target.inflight + len(target.pending_loads), target.id)):
+                target = w
+        if target is not None and pending < SPREAD_PARALLEL and target.inflight + SPREAD_MARGIN <= busiest:
+            self.workers.request_load(target, model)
 
-    async def _wait_for(self, predicate: Any, timeout: float, error: APIError) -> None:
-        deadline = time.monotonic() + timeout
-        while not predicate():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise error
-            await self._wait(remaining)
+    # ----- waiting ---------------------------------------------------------------------------
+    # Requests that cannot go yet wait in queues ordered by arrival: `_waiting` per model they need
+    # ("base" or an adapter), `_user_waiting` per person over their in-flight cap. A finished request
+    # wakes the one oldest waiter it made room for; a change to the pool (a worker joins, leaves, loads
+    # an adapter or becomes healthy) wakes them all to look again. Waking every waiter on every finished
+    # request instead costs (waiters x requests per second) wake-ups: with 12 GPUs and a full room that
+    # is more than one event loop can do.
+
+    def _arrival(self) -> int:
+        self._arrivals += 1
+        return self._arrivals
+
+    async def _wait(self, queues: dict[str, list[Any]], key: str, arrival: int, timeout: float) -> None:
+        """Sleep until woken or `timeout` (at most 5 s, so every waiter looks again now and then)."""
+        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._ticket += 1
+        heapq.heappush(queues.setdefault(key, []), (arrival, self._ticket, future))
+        try:
+            await asyncio.wait_for(future, timeout=min(max(timeout, 0.01), 5.0))
+        except TimeoutError:
+            pass
+
+    @staticmethod
+    def _wake_first(queues: dict[str, list[Any]], eligible: Any) -> None:
+        """Wake the oldest live waiter among the queues whose key is `eligible(key)`."""
+        best_key, best = None, None
+        for key in list(queues):
+            heap = queues[key]
+            while heap and heap[0][2].done():  # timed out or already woken
+                heapq.heappop(heap)
+            if not heap:
+                del queues[key]
+                continue
+            if eligible(key) and (best is None or heap[0][:2] < best[:2]):
+                best_key, best = key, heap[0]
+        if best_key is not None:
+            heapq.heappop(queues[best_key])[2].set_result(None)
+
+    @staticmethod
+    def _wake_key(queues: dict[str, list[Any]], key: str) -> None:
+        """Wake the oldest live waiter in one queue."""
+        heap = queues.get(key)
+        while heap:
+            future = heapq.heappop(heap)[2]
+            if not future.done():
+                future.set_result(None)
+                break
+        if heap is not None and not heap:
+            del queues[key]
+
+    def wake_all(self) -> None:
+        """The pool changed: every waiting request looks again (each keeps its place in the order)."""
+        for queues in (self._waiting, self._user_waiting):
+            for heap in queues.values():
+                for _, _, future in heap:
+                    if not future.done():
+                        future.set_result(None)
+            queues.clear()
 
 
 class _Retryable(Exception):

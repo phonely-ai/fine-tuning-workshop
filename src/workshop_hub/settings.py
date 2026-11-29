@@ -77,7 +77,7 @@ class HubSettings:
     cpu_limit: float = 2.0
     concurrent_spawn_limit: int = 200
     max_users: int = 300  # names that may enrol (MAX_USERS, shared with the API)
-    active_server_limit: int = 250  # JupyterLabs running at once
+    active_server_limit: int = 300  # JupyterLabs running at once: one per name that may enrol
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> HubSettings:
@@ -113,5 +113,5 @@ class HubSettings:
             cpu_limit=float(env.get("HUB_CPU_LIMIT", "2")),
             concurrent_spawn_limit=int(env.get("HUB_CONCURRENT_SPAWN_LIMIT", "200")),
             max_users=int(env.get("MAX_USERS", "300")),
-            active_server_limit=int(env.get("HUB_ACTIVE_SERVER_LIMIT", "250")),
+            active_server_limit=int(env.get("HUB_ACTIVE_SERVER_LIMIT", "300")),
         )

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -64,17 +64,24 @@ class Worker:
 
 
 class WorkerRegistry:
-    """Live workers, plus an asyncio Condition that wakes waiters whenever anything changes."""
+    """Live workers, and the listeners to tell when the pool changes (the router's waiting requests)."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.workers: dict[str, Worker] = {}
-        self.changed = asyncio.Condition()
+        self._listeners: list[Callable[[], None]] = []
+        self.pinned: set[str] = set(settings.preload_adapters)  # never unloaded to make room (PRELOAD_ADAPTERS)
+
+    def on_change(self, callback: Callable[[], None]) -> None:
+        """Call `callback` whenever the pool changes (see notify)."""
+        self._listeners.append(callback)
 
     async def notify(self) -> None:
-        """Wake every coroutine waiting for a worker or capacity change."""
-        async with self.changed:
-            self.changed.notify_all()
+        """The pool changed (a worker joined or left, loaded an adapter, became healthy, a run finished):
+        wake every request waiting for a worker. A finished chat request wakes one waiter instead
+        (Router), so this is not called for every request."""
+        for callback in self._listeners:
+            callback()
 
     def register(self, body: dict[str, Any]) -> tuple[Worker, Worker | None]:
         """Add or replace a worker. Returns (new worker, previous record with the same id or None)."""
@@ -98,8 +105,11 @@ class WorkerRegistry:
     def get(self, worker_id: str) -> Worker | None:
         return self.workers.get(worker_id)
 
-    def heartbeat(self, worker: Worker, body: dict[str, Any]) -> None:
-        """Record a heartbeat's reported state."""
+    def heartbeat(self, worker: Worker, body: dict[str, Any]) -> bool:
+        """Record a heartbeat's reported state. Returns True when something a waiting chat request
+        cares about changed: the worker's health or the adapters it has loaded."""
+        was_healthy = worker.is_healthy(self.settings.worker_unhealthy_s)
+        loaded_before = worker.loaded_adapters
         worker.last_seen = time.monotonic()
         worker.state = str(body.get("state") or "idle")
         worker.vllm_healthy = bool(body.get("vllm_healthy"))
@@ -116,6 +126,7 @@ class WorkerRegistry:
                 del worker.pending_loads[adapter]
                 worker.load_requested_at.pop(adapter, None)
         worker.pending_unloads &= worker.loaded_adapters
+        return worker.is_healthy(self.settings.worker_unhealthy_s) != was_healthy or worker.loaded_adapters != loaded_before
 
     def commands_for(self, worker: Worker) -> list[dict[str, Any]]:
         """Drain the commands to send in this heartbeat's response."""
@@ -144,7 +155,8 @@ class WorkerRegistry:
         extra = len(worker.loaded_adapters) - self.settings.max_loaded_adapters
         if extra <= 0:
             return []
-        by_age = sorted(worker.loaded_adapters, key=lambda a: worker.last_used.get(a, 0.0))
+        by_age = sorted((a for a in worker.loaded_adapters if a not in self.pinned),
+                        key=lambda a: worker.last_used.get(a, 0.0))
         victims = by_age[:extra]
         for adapter in victims:
             worker.last_used.pop(adapter, None)
@@ -155,6 +167,14 @@ class WorkerRegistry:
         if adapter not in worker.pending_loads:
             worker.pending_loads[adapter] = 0.0
             worker.load_requested_at[adapter] = time.monotonic()
+
+    def ensure_loaded(self, worker: Worker, adapters: list[str]) -> None:
+        """Ask a healthy worker to load each of `adapters` it neither holds nor is already loading."""
+        if not worker.is_healthy(self.settings.worker_unhealthy_s):
+            return
+        for adapter in adapters:
+            if adapter not in worker.loaded_adapters and adapter not in worker.pending_loads:
+                self.request_load(worker, adapter)
 
     def healthy(self) -> list[Worker]:
         limit = self.settings.worker_unhealthy_s

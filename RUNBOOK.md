@@ -46,9 +46,9 @@ person types their own table number and first name, as printed on the table card
 
 **Limits.** At most `MAX_USERS` names can enrol (default 300; first logins beyond it see "The
 workshop is full", people already enrolled still get in, admins do not count). At most
-`HUB_ACTIVE_SERVER_LIMIT` JupyterLabs run at once (default 250; the next person sees "server
+`HUB_ACTIVE_SERVER_LIMIT` JupyterLabs run at once (default 300; the next person sees "server
 limit reached" and can retry). Both live in `/etc/workshop/hub.env` on the hub; change them there
-and run `sudo systemctl restart jupyterhub workshop-api`.
+and run `sudo systemctl restart jupyterhub workshop-api`. GPU workers: 0 to 200 (`./workshop scale`).
 
 **Admin dashboard.** Open it with `./workshop admin`: it forwards `http://127.0.0.1:8090` on your
 computer to the API on the hub through SSM. Open `http://127.0.0.1:8090/admin` and log in with
@@ -75,7 +75,7 @@ screenshots.
 | `./workshop preflight` | Read-only checks; exits 1 on any FAIL. |
 | `./workshop deploy [--wait-workers [N]]` | Creates or updates everything: bucket, a new release, the main stack. Prints the URLs. `--wait-workers` then waits until N workers (default `WORKER_COUNT`) are healthy. |
 | `./workshop status` | Stacks, URLs, worker instances, and the API's view (workers registered and healthy, queue, Claude). Exits 1 when fewer healthy workers are registered than `WORKER_COUNT`, and names the instances that have not registered. |
-| `./workshop scale N` | Sets the number of GPU workers (0-60) and writes `WORKER_COUNT=N` to `workshop.env`. |
+| `./workshop scale N` | Sets the number of GPU workers (0-200) and writes `WORKER_COUNT=N` to `workshop.env`. It changes the Auto Scaling group directly, within the ceiling the stack was deployed with: a stack deployed before the ceiling went from 60 to 200 needs one `./workshop deploy` before it can scale past 60. |
 | `./workshop smoke [--quick]` | On the hub: mints test user `99-smoke`, trains a tiny adapter, chats with base, the adapter and Claude. PASS/FAIL per step. `--quick` skips training. |
 | `./workshop prepare [--sizes 300] [--seeds 0,1,2]` | Before doors: trains the live model, the obvious fixes and the design space, scores them, publishes the results and warms Claude's cache (see "The day before"). Exits 1 without publishing results if any evaluation is missing. A rerun reuses what is already trained. |
 | `./workshop release-notebooks` | Publishes the held-back notebook (`03_the_rule_changes`) into the live content. Attendees then run `ws.update_notebooks()`. Safe to run twice. |
@@ -187,6 +187,12 @@ with a seed of their own, so with 100 people a round is about 100 real runs: abo
 GPUs, 11 on 14, 7 on 20. A second training run per person would not fit the session on 7 GPUs, so
 going again is optional in the notebook ("go again if the queue is short"), and the notebook shows the
 queue before each training cell. For everyone to go again in time, plan about 14 GPUs or more.
+The queue is fair: everyone's first run goes before anyone's second, so going again never takes a GPU
+from someone who has not trained yet, and nobody holds more than one run at a time. A waiting run
+shows its place and about how long until it starts ("position 7 in the queue, starts in about 4 min"),
+and the notebook's queue line says how long a run started now would wait. With a full room on few
+GPUs the wait is simply the arithmetic: runs ahead ÷ GPUs × run length (150 first runs of 4 minutes
+on 12 GPUs: the last one starts after about 50 minutes; on 40 GPUs after about 15).
 
 **Calls per check.** Every notebook runs `EVENT_CALLS` calls per test set, the same for everyone (50
 on the hub, shown in `ws.status()`). Checking a fix runs 30 calls of its failure type plus 50 ordinary
@@ -288,6 +294,8 @@ sudo bash -c 'set -a; . /etc/workshop/hub.env; set +a; /opt/workshop/hub-venv/bi
 | "Your server is starting" never finishes, or a spawn error | The API is down, or the hub is overloaded | `./workshop logs hub`. The spawn error names the cause ("The workshop service ... is not answering"). |
 | The hub URL returns 502 or 504 | JupyterHub is down | `./workshop logs hub`; `./workshop shell`, then `sudo systemctl restart jupyterhub`. |
 | Notebooks get 503 "no GPU is available right now" | No healthy worker | `./workshop status`; `./workshop scale N`. |
+| Everything slows down; the admin page shows event-loop lag above about 100 ms | The API (one process, so one CPU core) is at its limit: requests wait their turn but nothing fails | Fewer evaluations at once helps (fewer people, or `concurrency=8`, the default, rather than 16). The API's log has one `"event": "requests"` line a minute with counts and latencies per kind of request. |
+| `./workshop scale 150` fails: "above max value 60" | The stack was deployed before the 200-worker ceiling | `./workshop deploy` once (keeps the hub), then scale. |
 | Claude calls fail with 429 | Bedrock throughput, or the API's concurrency limit | Lower load, or raise the Bedrock quota (AWS) or `CLAUDE_MAX_CONCURRENCY` in `/etc/workshop/hub.env`. |
 | The page loads but cells never run | The browser cannot open a WebSocket | Try another network or browser; some corporate proxies block WebSockets. |
 | `smoke` FAIL at `train` | A worker cannot train | `./workshop logs worker <id>`; the job's error is in the smoke output. |

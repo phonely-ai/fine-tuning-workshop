@@ -39,7 +39,7 @@ async def me(user: CurrentUser) -> dict[str, Any]:
 
 @router.get("/status")
 async def status(user: CurrentUser, svc: Svc) -> dict[str, Any]:
-    return svc.status()
+    return svc.status(user.username)
 
 
 @router.get("/models")

@@ -11,7 +11,7 @@ that ties them together, and the workshop notebooks.
   on a tablemate, and someone who only wants to watch can run every cell without coding.
 - **A GPU whenever they need one, without managing one.** Notebooks never touch a GPU directly.
   Training runs go into a queue and run on whichever GPU is free, and every person's fine-tuned
-  model is served right away from a shared pool of one to sixty GPUs.
+  model is served right away from a shared pool of one to two hundred GPUs.
 - **A real fine-tuning loop.** Each person reads calls the bank's live model got wrong and names what
   went wrong, picks one kind of failure, and sees what the obvious fix (correcting the logged calls)
   does to it. Then they build their own training set, train it (about 80 seconds plus the queue), check

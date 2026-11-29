@@ -100,12 +100,25 @@ def event_calls() -> int:
     return max(1, n)
 
 
+def _wait_words(seconds: float | None) -> str:
+    """A queue wait in plain words ("under a minute", "about 4 min"); "" if unknown (as workshop.jobs says it)."""
+    if seconds is None:
+        return ""
+    if seconds < 60:
+        return "under a minute"
+    minutes = round(seconds / 60)
+    return f"about {minutes} min" if minutes < 60 else f"about {minutes // 60} h {minutes % 60:02d} min"
+
+
 def show_queue() -> None:
-    """One line: training runs waiting and running now, so you can see the queue before you train."""
+    """One line: training runs waiting and running now, and about how long a run you start now would wait,
+    so you can see the queue before you train."""
     st = _ws().status()
     workers = [w for w in st.get("workers", []) if w.get("healthy")]
+    wait = _wait_words(st.get("queue_wait_s"))
     print(f"Training queue: {st.get('queue_length', 0)} waiting, {st.get('running_jobs', 0)} running, "
-          f"on {len(workers)} GPU{'s' if len(workers) != 1 else ''}.")
+          f"on {len(workers)} GPU{'s' if len(workers) != 1 else ''}."
+          + (f" A run you start now would start in {wait}." if wait else ""))
 
 
 def show_pool() -> None:
