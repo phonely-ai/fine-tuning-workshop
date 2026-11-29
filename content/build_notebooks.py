@@ -175,8 +175,7 @@ whether to ship it at the end.
 from bankdesk import audit
 
 audit.setup()
-RUN1 = audit.start_run("run 1")
-MINE = audit.working_model(RUN1)"""),
+RUN1 = audit.start_run("run 1")  # finds your run 1 without waiting for it"""),
     code("""
 PATCH = "mixed"  # Your table's decision: "narrow" or "mixed"
 RUN2 = audit.start_run("run 2", pick=PATCH)"""),
@@ -187,6 +186,7 @@ asked, starts again mid-sentence, and asks why before giving its date of birth. 
 and with the unseen caller, on the same calls, paired:
 """),
     code("""
+MINE = audit.working_model(RUN1)  # your relabel run, or R; R plays for now if your run is not ready yet
 UNSEEN = audit.run_pair(MINE, caller_wording=audit.UNSEEN)
 UNSEEN.table()"""),
     md("""

@@ -143,7 +143,9 @@ archives or the logs.
 Do not republish `shared/live` or the `shared/e10-*` adapters once attendees use them: a run whose starting model
 changed while it waited fails with "the starting adapter ... changed after this run was queued".
 
-**A timed rehearsal.** `.venv/bin/python dev/rehearse_room.py --users 40 --api <API URL> --admin-token-env
+**A timed rehearsal.** Tables 80 to 99 are kept for rehearsals: the room view, the room's prediction counts and
+notebook 03 leave them out, so a rehearsal against the event's API never reaches the live room (attendees use tables
+01 to 79). `.venv/bin/python dev/rehearse_room.py --users 40 --api <API URL> --admin-token-env
 ADMIN_TOKEN` mints 40 attendees (tables of four, from table 81), runs the four notebooks for each in parallel with a
 pause at every text cell (`--read-s`, default 20 s) and the "Your turn" cells filled in, and writes every cell's
 time, every training job's queue wait, the room's posts and whether the hour fits in 60 minutes at the median and
@@ -178,12 +180,15 @@ sudo bash -c 'set -a; . /etc/workshop/hub.env; set +a; BANKDESK_DATA=/opt/worksh
   /opt/workshop/hub-venv/bin/python -m bankdesk.pretrain_tables --tables 1-40'
 ```
 
-It builds each table's run exactly as a member's notebook does, trains the tables in parallel and ends
-with one `PASS table NN` line per table (that table's run comes back from the cache). Run it again after
+It trains every run in `training.json` (run 1, and both run 2 patches, since tables pick one live) for every
+table, exactly as a member's notebook would, trains the tables in parallel and ends with one `PASS table NN`
+line per table and run (it comes back from the cache). It refuses unless the published `training.json` says
+`capacity: one per table` (otherwise nobody's notebook asks for these runs): set it and publish the content
+first, or pass `--force`; `--run "run 1"` trains one run only. Run it again after
 an interruption: it picks up what is trained or training. Do not republish `shared/live` afterwards (runs
 that continue it would train again).
 
-Print the hub URL and the login rule (table number and first name, e.g. `07-maria`) on a card
+Print the hub URL and the login rule (table number, 01 to 79, and first name, e.g. `07-maria`) on a card
 for each table. Put the room view URL on the projector machine.
 
 ### The morning of the event
@@ -228,9 +233,9 @@ a time. A waiting run shows its place and about how long until it starts ("posit
 about 4 min"), and the notebook's queue line says how long a run started now would wait. With a full room on
 few GPUs the wait is the arithmetic: runs ahead ÷ GPUs × run length (150 first runs of 7 minutes on 12 GPUs:
 the last starts after about 80 minutes; on 40 GPUs after about 25). So with fewer GPUs than people, set
-`capacity: one per table` and train each table's runs before doors with
-`python -m bankdesk.pretrain_tables --tables 1-40 --run "run 1"`, then the same with `--run "run 2"` (both
-patches for every table, since tables pick one live); the training cache then returns a table's run in seconds.
+`capacity: one per table`, publish the content, and train each table's runs before doors with
+`python -m bankdesk.pretrain_tables --tables 1-40` (every run, both patches for every table, since tables pick one
+live); the training cache then returns a table's run in seconds.
 
 **Calls per run.** The live comparisons run the first 30 calls of the locked ordinary set (or a lever's
 development set: the 50 development calls, the 30 misheard-number card calls), whatever `EVENT_CALLS` says:

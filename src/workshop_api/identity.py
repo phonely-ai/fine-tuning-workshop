@@ -14,6 +14,17 @@ from .timeutil import now_iso
 USERNAME_RE = re.compile(r"^(?P<table>\d{2})-(?P<name>[a-z][a-z0-9]{1,15})$")
 ADAPTER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
 SHARED_OWNER = "shared"
+# Tables 80 to 99 are kept for rehearsals (dev/rehearse_room.py starts at 81): the room view and the room's
+# prediction counts leave them out, so a rehearsal against the event's API never reaches the live room.
+REHEARSAL_TABLES = range(80, 100)
+
+
+def is_rehearsal(username_or_table: str | int | None) -> bool:
+    """True for a rehearsal table (80 to 99), given a table number or a username ("81-r1")."""
+    if isinstance(username_or_table, int):
+        return username_or_table in REHEARSAL_TABLES
+    m = re.match(r"^(\d{2})-", str(username_or_table or ""))
+    return bool(m) and int(m.group(1)) in REHEARSAL_TABLES
 
 
 @dataclass(frozen=True)

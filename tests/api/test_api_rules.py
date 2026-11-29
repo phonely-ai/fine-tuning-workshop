@@ -149,6 +149,26 @@ def test_leaderboard_summary_best_per_person_and_recipe_means(tmp_path) -> None:
     assert "<script" not in html and "<link" not in html
 
 
+def test_the_room_counts_everyone_who_posted_and_never_a_rehearsal_table(tmp_path) -> None:
+    from workshop_api.predictions import Predictions
+
+    db = Database(tmp_path / "db.sqlite")
+    board = Leaderboard(db, "dollars_per_call")
+    maria, ana, rehearsal = User("07-maria", 7, "maria"), User("08-ana", 8, "ana"), User("81-r1", 81, "r1")
+    board.submit(maria, {"model": "base", "recipe": "hindsight", "metrics": {"dollars_per_call": 1.0}})
+    board.submit(ana, {"model": "08-ana/x", "recipe": "run1-relabel", "metrics": {"dollars_per_call": 2.0}})
+    board.submit(rehearsal, {"model": "81-r1/x", "recipe": "hindsight", "metrics": {"dollars_per_call": 9.0}})
+    s = board.summary()
+    # Ana posted only an experiment (no standard score): she still counts; the rehearsal table never does.
+    assert s["people"] == 2 and s["entries"] == 2 and [t["table"] for t in s["tables"]] == [7]
+    assert "No standard-call results yet" not in leaderboard_html(s)
+    preds = Predictions(db)
+    preds.submit(maria, "lookalike-served-copy", 5)
+    preds.submit(rehearsal, "lookalike-served-copy", 15)
+    room = preds.distribution("lookalike-served-copy")
+    assert room["count"] == 1 and room["mean"] == 5.0
+
+
 def test_leaderboard_requires_dollars_per_call_and_never_falls_back(tmp_path) -> None:
     board = Leaderboard(Database(tmp_path / "db.sqlite"), "dollars_per_call")
     with pytest.raises(APIError) as err:

@@ -9,7 +9,7 @@ from typing import Any
 
 from .db import Database, dumps
 from .errors import APIError
-from .identity import User
+from .identity import User, is_rehearsal
 from .timeutil import now_iso
 
 MAX_NOTES = 500
@@ -257,7 +257,7 @@ class Leaderboard:
         for entries with both scores (standard across, rule change up).
         """
         by = by if by in GROUP_KEYS else "design"
-        entries = self.entries()
+        entries = [e for e in self.entries() if not is_rehearsal(e["table"] if e["table"] is not None else e["user"])]
         metric = self.metric
         # The notebooks' experiments (run 1, the refusal contest, run 2, the paired levers) post on other calls and
         # with other metrics; the standard-call views leave them out (notebook 03 shows each one on its own).
@@ -359,7 +359,8 @@ class Leaderboard:
             "strip": strip,
             # The same with both scores: standard across, after the rule change up.
             "points": [point(e, g) for (_, g), e in sorted(best_in_group_both.items())],
-            "people": len(best_by_user),
+            # Everyone who posted anything (an experiment post counts too), not only those with a standard score.
+            "people": len({e["user"] for e in entries}),
             "entries": len(entries),
         }
 
@@ -374,6 +375,8 @@ class Leaderboard:
         metric_of = {"score": self.metric, "rule": RULE_METRIC}
         best: dict[tuple[str, str, str], dict[str, Any]] = {}  # (kind, user, recipe) -> best entry
         for e in self.entries():
+            if is_rehearsal(e["table"] if e["table"] is not None else e["user"]):
+                continue
             # A fix's question names its recipe as a slug (fix:impostor|generated -> fix-impostor-generated).
             recipe = fix_slug(e["recipe"]) if parse_fix(e["recipe"]) else e["recipe"]
             for kind, m in metric_of.items():

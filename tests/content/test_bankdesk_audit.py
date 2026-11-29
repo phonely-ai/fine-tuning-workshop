@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -500,6 +501,47 @@ def test_the_labeller_shows_turns_as_heard_then_both_labels_and_the_ledger(capsy
     assert "you : read the number back" in out and out.count("copy label") == 3
     assert "transfer_money" in out and "I have your account number as W D 7 1 2 1" in out
     assert "sent money to the wrong account (misheard number)" in out and "DM8893" in out
+
+
+def test_a_relabel_run_still_queued_never_holds_up_notebook_02(monkeypatch, capsys):
+    import threading as th
+
+    monkeypatch.setattr(audit, "models_config", lambda: {"baseline": {"label": "baseline R", "adapter": "shared/e10-r-s2"}})
+    monkeypatch.setattr(audit, "_available", lambda: {"shared/e10-r-s2"})
+    monkeypatch.setattr(audit, "scripted_backend", lambda: False)
+    release = th.Event()
+    run1 = audit.TrainingRun("run 1", [audit.Arm("relabel", "relabel", 10)], "03-ana", 1, {})
+    run1._thread = th.Thread(target=release.wait, daemon=True)
+    run1._thread.start()
+    try:
+        started = time.monotonic()
+        mine = audit.working_model(run1, wait_minutes=0.002)
+        assert time.monotonic() - started < 5 and mine.model == "shared/e10-r-s2"
+        assert "plays it for now" in capsys.readouterr().out
+    finally:
+        release.set()
+
+
+def test_a_queued_run_says_when_it_should_start_and_a_new_run_shows_the_queue(service, monkeypatch, capsys):
+    job = SimpleNamespace(info=lambda: {"status": "queued", "position": 7, "eta_s": 240})
+    run = audit.TrainingRun("run 1", [audit.Arm("copy", "copy", 10, state="training", job=job)], "03-ana", 1, {})
+    run.status()
+    assert "queued (position 7, starts in about 4 min)" in capsys.readouterr().out
+    fake = service()
+    fake.status = lambda: {"workers": [{"healthy": True}], "queue_length": 3, "running_jobs": 1, "queue_wait_s": 400}
+    monkeypatch.setattr("bankdesk.nb._ws", lambda: fake)
+    audit.start_run("run 1")
+    assert "Training queue: 3 waiting, 1 running, on 1 GPU. A run you start now would start in about 7 min." in \
+        capsys.readouterr().out
+
+
+def test_the_rooms_views_never_count_a_rehearsal_table(monkeypatch):
+    entries = [{"user": "07-maria", "table": 7, "recipe": "refusal", "served_first": 0.1, "served_second": 0.9,
+                "notes": "Then call transfer_money again.", "created_at": "2026-12-01T10:00:00Z", "id": 1},
+               {"user": "81-r1", "table": 81, "recipe": "refusal", "served_first": 0.1, "served_second": 1.0,
+                "notes": "rehearsal text", "created_at": "2026-12-01T10:01:00Z", "id": 2}]
+    monkeypatch.setattr(audit, "_ws", lambda: SimpleNamespace(leaderboard=lambda: entries))
+    assert list(audit.room_refusals()["the refusal text"]) == ["Then call transfer_money again."]
 
 
 def test_predictions_before_reading_run_1(monkeypatch, capsys):

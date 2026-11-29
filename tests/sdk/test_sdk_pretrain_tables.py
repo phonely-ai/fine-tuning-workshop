@@ -55,7 +55,7 @@ def _fake_audit() -> types.ModuleType:
         {"prompt": [{"role": "user", "content": f"{kind} {seed} {i}"}], "completion": [{"role": "assistant",
                                                                                         "content": "ok"}]}
         for i in range(n)]
-    mod.adapter_name = lambda run, arm: f"run-1-{arm.name}-{arm.examples}"
+    mod.adapter_name = lambda run, arm, seed=None: f"run-1-{arm.name}-{arm.examples}"
     return mod
 
 
@@ -126,6 +126,24 @@ def test_tables_are_pretrained_and_a_members_run_is_ready_at_once(tmp_path: Path
         if ws_http._client is not None:
             ws_http._client.close()
             ws_http._client = None
+
+
+def test_every_run_by_default_and_only_when_the_room_trains_per_table(audit: Any, monkeypatch, capsys) -> None:
+    cfg = audit.training_config()
+    cfg["runs"]["run 2"] = {"choose": "pick", "arms": [{"name": "narrow", "data": "narrow", "examples": 2},
+                                                       {"name": "mixed", "data": "mixed", "examples": 4}]}
+    audit.training_config = lambda: cfg
+    assert pretrain_tables.all_runs() == ["run 1", "run 2"]
+    assert [n for n, _, _ in pretrain_tables.table_runs(5, "run 2")] == ["run-1-narrow-2", "run-1-mixed-4"]
+    monkeypatch.setenv("ADMIN_TOKEN", ADMIN_TOKEN)
+    monkeypatch.setattr(pretrain_tables, "use_content_data", lambda: None)
+    seen = {}
+    monkeypatch.setattr(pretrain_tables, "pretrain", lambda api, token, tables, runs, **kw: seen.update(runs=runs) or 0)
+    cfg["capacity"] = "everyone"
+    assert pretrain_tables.main(["--tables", "1-2"]) == 2 and "one per table" in capsys.readouterr().err
+    assert pretrain_tables.main(["--tables", "1-2", "--force"]) == 0 and seen["runs"] == ["run 1", "run 2"]
+    cfg["capacity"] = "one per table"
+    assert pretrain_tables.main(["--tables", "1-2", "--run", "run 1"]) == 0 and seen["runs"] == ["run 1"]
 
 
 def test_table_numbers() -> None:

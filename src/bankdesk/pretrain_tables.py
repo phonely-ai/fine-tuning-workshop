@@ -13,11 +13,14 @@ table gets a service account of its own (``00-t01``, ``00-t02``, ...: the servic
 at a time), so tables train in parallel on whatever GPUs there are. Then it checks every table: the same
 run submitted again by another account must come back from the cache at once.
 
-Run it after the shared adapters the runs continue from are published (``./workshop prepare``), and do not
-republish those afterwards: a run continued from a republished start is a different run and trains again.
-A second run of this command picks up what is already trained or training.
+By default it trains every run in ``training.json``: run 1 and both run 2 choices (tables pick one live). It
+refuses unless the published ``capacity`` is "one per table" (with "everyone", nobody's notebook would ask for
+these runs); ``--force`` trains them anyway. Run it after the shared adapters the runs continue from are
+published (``./workshop prepare``), and do not republish those afterwards: a run continued from a republished
+start is a different run and trains again. A second run of this command picks up what is already trained or
+training.
 
-    ADMIN_TOKEN=... python -m bankdesk.pretrain_tables --api http://127.0.0.1:8090 --tables 1-40 --run "run 1"
+    ADMIN_TOKEN=... python -m bankdesk.pretrain_tables --api http://127.0.0.1:8090 --tables 1-40
 """
 
 from __future__ import annotations
@@ -62,8 +65,15 @@ def table_runs(table: int, run_name: str) -> list[tuple[str, list[dict[str, Any]
     whose, seed, parity = audit.who_trains(member, "one per table")
     arms = [every[parity % len(every)]] if choose == "parity" else every
     run = audit.TrainingRun(run_name, arms, member, seed, dict(cfg.get("settings") or {}), whose)
-    return [(audit.adapter_name(run_name, arm), audit.training_rows(arm.data, arm.examples, seed), run._recipe(arm))
-            for arm in arms]
+    return [(audit.adapter_name(run_name, arm, seed), audit.training_rows(arm.data, arm.examples, seed),
+             run._recipe(arm)) for arm in arms]
+
+
+def all_runs() -> list[str]:
+    """Every run in training.json, in the order the notebooks start them."""
+    from . import audit
+
+    return list(audit.training_config().get("runs") or {})
 
 
 class _Account:
@@ -95,9 +105,11 @@ def _submit(api_url: str, token: str, name: str, rows: list[dict[str, Any]], rec
     return ws.train(name, rows, recipe=recipe).info()
 
 
-def pretrain(api_url: str, admin_token: str, tables: list[int], run_name: str, *, verify: bool = True,
+def pretrain(api_url: str, admin_token: str, tables: list[int], run_name: str | list[str], *, verify: bool = True,
              poll_s: float = 10.0, timeout_s: float = 3 * 3600, out: Any = sys.stdout) -> int:
-    """Train every table's runs (tables in parallel), then check each is a cache hit. Returns 0 when all are."""
+    """Train every table's runs (tables in parallel), then check each is a cache hit. Returns 0 when all are.
+    ``run_name``: one run in training.json, or several, trained in that order."""
+    run_names = [run_name] if isinstance(run_name, str) else list(run_name)
     client = httpx.Client(base_url=api_url, timeout=120)
     say = lambda text: print(text, file=out, flush=True)
     accounts = []
@@ -106,8 +118,8 @@ def pretrain(api_url: str, admin_token: str, tables: list[int], run_name: str, *
         import workshop as ws
 
         ws.configure(api_url=api_url, token=token)  # the recipe of a continued run names the start through the API
-        accounts.append(_Account(t, token, table_runs(t, run_name)))
-    say(f"{len(accounts)} tables, {sum(len(a.runs) for a in accounts)} runs of {run_name!r}")
+        accounts.append(_Account(t, token, [r for name in run_names for r in table_runs(t, name)]))
+    say(f"{len(accounts)} tables, {sum(len(a.runs) for a in accounts)} runs of {', '.join(map(repr, run_names))}")
     deadline = time.time() + timeout_s
     while not all(a.finished for a in accounts):
         if time.time() > deadline:
@@ -183,7 +195,9 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--api", default=os.environ.get("WORKSHOP_API_URL", "http://127.0.0.1:8090"))
     p.add_argument("--tables", required=True, help='table numbers, e.g. "1-40" or "1,3,5-8"')
-    p.add_argument("--run", default="run 1", help="the run in training.json (default: run 1)")
+    p.add_argument("--run", default="", help="one run in training.json (default: every run, both run 2 choices)")
+    p.add_argument("--force", action="store_true",
+                   help='train even when the published capacity is not "one per table"')
     p.add_argument("--no-verify", action="store_true", help="skip the cache-hit check at the end")
     p.add_argument("--poll-s", type=float, default=10.0)
     args = p.parse_args(argv)
@@ -193,12 +207,19 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     use_content_data()
     try:
-        from . import audit  # noqa: F401
+        from . import audit
     except ImportError:
         print("These notebooks have no per-table runs (bankdesk.audit is missing): nothing to pre-train.",
               file=sys.stderr)
         return 2
-    return pretrain(args.api.rstrip("/"), token, parse_tables(args.tables), args.run, verify=not args.no_verify,
+    capacity = audit.training_config().get("capacity", "everyone")
+    if capacity != "one per table" and not args.force:
+        print(f'The published training.json says capacity "{capacity}": every person trains their own run, so runs '
+              'trained per table would never be asked for. Set capacity to "one per table" and publish the content '
+              "first (./workshop content), or pass --force.", file=sys.stderr)
+        return 2
+    runs = [args.run] if args.run else all_runs()
+    return pretrain(args.api.rstrip("/"), token, parse_tables(args.tables), runs, verify=not args.no_verify,
                     poll_s=args.poll_s)
 
 

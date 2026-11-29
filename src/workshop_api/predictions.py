@@ -14,7 +14,7 @@ from typing import Any
 
 from .db import Database
 from .errors import APIError
-from .identity import User
+from .identity import User, is_rehearsal
 from .timeutil import now_iso
 
 QUESTION_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
@@ -80,7 +80,8 @@ class Predictions:
     def distribution(self, question: str, user: User | None = None) -> dict[str, Any]:
         """The room's answers: count, counts per answer (most common first), mean and median of the numbers,
         and this person's own answer."""
-        rows = self.db.all("SELECT user, answer FROM predictions WHERE question = ?", (question,))
+        rows = [r for r in self.db.all("SELECT user, answer FROM predictions WHERE question = ?", (question,))
+                if not is_rehearsal(r["user"])]  # rehearsal tables never reach the room's counts
         values = [json.loads(r["answer"]) for r in rows]
         counts: dict[str, int] = {}
         for v in values:
@@ -111,7 +112,7 @@ class Predictions:
         """Every person's answer to the questions starting with one of `prefixes` (e.g. ``score-``)."""
         rows = self.db.all("SELECT user, question, answer FROM predictions ORDER BY question, user")
         return [{"user": r["user"], "question": r["question"], "answer": json.loads(r["answer"])}
-                for r in rows if r["question"].startswith(prefixes)]
+                for r in rows if r["question"].startswith(prefixes) and not is_rehearsal(r["user"])]
 
     def all(self, user: User | None = None) -> list[dict[str, Any]]:
         return [self.distribution(q, user) for q in self.questions()]

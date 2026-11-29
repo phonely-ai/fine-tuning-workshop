@@ -882,16 +882,33 @@ def predict_refusal(completed: float | None, add: str = "") -> None:
             print(f"{question}: the room view is not reachable from here, so nothing was posted.")
 
 
+REHEARSAL_TABLES = range(80, 100)  # kept for rehearsals (dev/rehearse_room.py): never part of the live room
+
+
+def _room_entries() -> list[dict]:
+    """Every post in the room, without the rehearsal tables (80 to 99)."""
+    board = _ws().leaderboard()
+    entries = board.to_dict("records") if hasattr(board, "to_dict") else list(board)
+
+    def table(e: dict) -> int | None:
+        t = _number(e.get("table"))
+        if t is None:  # a post without its table: read it from the username (NN-name)
+            m = re.match(r"(\d{2})-", str(e.get("user") or ""))
+            return int(m.group(1)) if m else None
+        return int(t)
+
+    return [e for e in entries if table(e) not in REHEARSAL_TABLES]
+
+
 def room_refusals(top: int = 20):
     """The refusal texts the room posted, ranked by eligible callers served with them (each person's latest post),
     next to the same calls with the refusal as it is."""
     pd = _pd()
     try:
-        board = _ws().leaderboard()
+        entries = _room_entries()
     except Exception:  # noqa: BLE001 - no room view reachable
         print("The room view is not reachable from here.")
         return None
-    entries = board.to_dict("records") if hasattr(board, "to_dict") else list(board)
     latest: dict[str, dict] = {}
     for e in sorted(entries, key=lambda e: (str(e.get("created_at") or ""), e.get("id") or 0)):
         if e.get("recipe") == "refusal" and _number(e.get("served_second")) is not None:
@@ -1766,7 +1783,10 @@ class TrainingRun:
                     info = {}
                 p = info.get("progress") or {}
                 if info.get("status") == "queued":
-                    line += f", queued (position {info.get('position') or '?'})"
+                    from .nb import _wait_words
+
+                    eta = _wait_words(info.get("eta_s"))
+                    line += f", queued (position {info.get('position') or '?'}" + (f", starts in {eta})" if eta else ")")
                 elif p.get("step"):
                     line += f", step {p['step']} of {p.get('total_steps') or '?'}"
             if arm.adapter:
@@ -1891,6 +1911,9 @@ def start_run(run_name: str = "run 1", pick: str | None = None) -> TrainingRun:
         print(f"- {plan(a)}")
     if not all(a.adapter for a in arms):
         print("Carry on with the next cells; status() on this run shows how far it is.")
+        from .nb import show_queue
+
+        show_queue()
     run_ = TrainingRun(run_name, arms, user, seed, dict(cfg.get("settings") or {}), whose).start()
     _TRAINING[run_name] = run_
     return run_
@@ -1983,9 +2006,7 @@ def _boot_diff(a: list[float], b: list[float]) -> tuple[float, float]:
 
 def _room_run1() -> dict[str, list[dict]]:
     """Each person's latest run 1 post, by arm."""
-    board = _ws().leaderboard()
-    entries = board.to_dict("records") if hasattr(board, "to_dict") else list(board)
-    entries = [e for e in entries if _number(e.get("served_lookalike")) is not None]
+    entries = [e for e in _room_entries() if _number(e.get("served_lookalike")) is not None]
     out: dict[str, list[dict]] = {}
     for e in _independent(entries, "run1-"):
         out.setdefault(str(e["recipe"]).removeprefix("run1-"), []).append(e)
@@ -2151,11 +2172,12 @@ def predict_lookalike(copy_served: float | None, relabel_served: float | None) -
             print(f"{question}: the room view is not reachable from here, so nothing was posted.")
 
 
-def working_model(run1: TrainingRun) -> Agent:
+def working_model(run1: TrainingRun, wait_minutes: float = 2) -> Agent:
     """The model you use for the rest of the hour: your relabel adapter, or R (the organisers' relabelled-logs
-    model) when your run 1 copied the logs. Later posts carry your run 1 arm, so the room splits them."""
+    model) when your run 1 copied the logs. A relabel run not ready within ``wait_minutes`` is played by R for now
+    (run the cell again later to use yours). Later posts carry your run 1 arm, so the room splits them."""
     if run1.arm == "relabel":
-        ag = run1.agent()
+        ag = run1.agent(wait_minutes=wait_minutes)
         print(f"Your relabel adapter carries on: {ag.model}" + (" (played by a stand-in here)" if ag.stand_in else ""))
         return ag
     ag = get_agent("baseline")
@@ -2248,11 +2270,10 @@ def room_run2():
     caller, and ship or do not ship; then how many shipped each patch."""
     pd = _pd()
     try:
-        board = _ws().leaderboard()
+        entries = _room_entries()
     except Exception:  # noqa: BLE001 - no room view reachable
         print("The room view is not reachable from here.")
         return None
-    entries = board.to_dict("records") if hasattr(board, "to_dict") else list(board)
     posts = _independent(entries, "run2-")
     rows = []
     for e in posts:
@@ -2667,11 +2688,10 @@ def room_levers():
     in calls with a value never said, with a 95% interval across people, next to the organisers' stored result."""
     pd = _pd()
     try:
-        board = _ws().leaderboard()
+        entries = _room_entries()
     except Exception:  # noqa: BLE001 - no room view reachable
         print("The room view is not reachable from here.")
         return None
-    entries = board.to_dict("records") if hasattr(board, "to_dict") else list(board)
     rows = {}
     for lever, words in LEVERS.items():
         latest: dict[str, dict] = {}

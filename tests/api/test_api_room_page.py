@@ -59,7 +59,7 @@ def test_page_with_no_entries(tmp_path) -> None:
     db = Database(tmp_path / "db.sqlite")
     html = _page(Leaderboard(db, "dollars_per_call"), Predictions(db))
     _no_external(html)
-    assert "No results yet" in html and "<svg viewBox='0 0 800" not in html and _markers(html) == 0
+    assert "No standard-call results yet" in html and "<svg viewBox='0 0 800" not in html and _markers(html) == 0
 
 
 def test_page_with_one_entry_standard_only_then_both_scores(tmp_path) -> None:

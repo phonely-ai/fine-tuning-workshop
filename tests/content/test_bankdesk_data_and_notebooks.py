@@ -120,14 +120,18 @@ def test_notebook_01_is_experiment_1_label_predict_read_the_room():
 
 def test_notebook_02_finds_the_break_runs_the_refusal_contest_and_decides_run_2():
     nb02 = " ".join(c.source for c in _builder().NB02)
-    _in_order(nb02, ("audit.working_model(RUN1)", 'RUN2 = audit.start_run("run 2", pick=PATCH)',
-                     "audit.run_pair(MINE, caller_wording=audit.UNSEEN)", "audit.invented_calls(UNSEEN)",
+    _in_order(nb02, ('RUN1 = audit.start_run("run 1")', 'RUN2 = audit.start_run("run 2", pick=PATCH)',
+                     "MINE = audit.working_model(RUN1)", "audit.run_pair(MINE, caller_wording=audit.UNSEEN)",
+                     "audit.invented_calls(UNSEEN)",
                      "audit.show_tool_examples()", 'audit.vote("code-check-fixes-it"', '("R", "unseen + code check")',
                      '("R", "unseen + no examples")', "audit.retry_calls(UNSEEN)", "audit.show_refusal(RETRY.flagged[0])",
                      "audit.predict_refusal(COMPLETED, ADD)", "MY_REFUSAL = audit.SECOND_CHECK_REFUSAL  #",
                      "audit.refusal_pair(MY_REFUSAL", 'audit.post_result("refusal", REFUSAL, notes=MY_REFUSAL)',
                      'audit.lever_table("refusal message")', "without any training", "audit.evaluate_run2(RUN2)",
                      "audit.post_run2(PATCHED, DECISION, PATCH)", '("mixed", "sealed caller")], "E13")'))
+    # Run 2 starts before anything waits on run 1 (a run 1 still queued must not hold up the table's patch).
+    first_cell = next(c.source for c in _builder().NB02 if c.cell_type == "code")
+    assert "working_model" not in first_cell and ".agent(" not in first_cell
     # The cheap fixes are stored results, never rerun live; the organisers' answer comes after the attendee's own text.
     assert "arg_check=True" not in nb02 and "tool_examples=False" not in nb02
     assert nb02.index("audit.refusal_pair(MY_REFUSAL") < nb02.index('audit.lever_table("refusal message")')
