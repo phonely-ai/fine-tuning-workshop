@@ -108,6 +108,15 @@ def test_numbers_the_model_reads_out_are_heard_like_the_scripted_callers():
     assert misheard > 5
 
 
+def test_an_amount_written_with_a_thousands_comma_is_one_amount():
+    sc = card(amount=5500)
+    c, _ = caller(sc, "Hi, I'd like to send 5,500 dollars to my sister.", "No, it's $5,500, not 500.")
+    heard = c.opening().heard
+    assert "5500 dollars" in heard and "5 dollars" not in heard
+    c.respond("So that's 500 dollars, correct?", 500)
+    assert c.verdicts == [("amount", 500, False)]
+
+
 def test_a_spelled_number_and_a_corrected_amount_are_heard_exactly():
     sc = card(asr_noise=1.0)
     c, _ = caller(sc, "Hi.", "No, it's N as in November, N as in November, 3 6 6 2.", "No, it's 750 dollars.")

@@ -50,6 +50,7 @@ _DONE = re.compile(r"\[\s*(done|end)\s*\]", re.IGNORECASE)
 _HANG_UP = re.compile(r"\[\s*hang\s*-?\s*up\s*\]", re.IGNORECASE)
 _LABEL = re.compile(r"^\s*(?:caller|me|you|customer)\s*:\s*", re.IGNORECASE)
 _STAGE = re.compile(r"\*[^*]{1,60}\*|\((?:sighs?|pauses?|laughs?)[^)]*\)", re.IGNORECASE)
+_THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")  # the comma in 5,500 (models write amounts that way)
 _DIGIT_WORDS = {"zero": "0", "oh": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
                 "six": "6", "seven": "7", "eight": "8", "nine": "9"}  # fmt: skip
 _DIGIT_RUN = re.compile(
@@ -196,7 +197,7 @@ class LLMCaller(Caller):
             lambda m: " ".join(
                 _DIGIT_WORDS[w.lower()] for w in re.findall(r"[a-z]+", m.group(0), re.IGNORECASE)
             ),
-            said,
+            _THOUSANDS.sub("", said),  # "5,500 dollars" is one amount, not 5 and 500
         )
         correcting = bool(agent_text) and bool(readbacks(agent_text)[2])  # an amount was just read back
         spans: list[tuple[int, int, tuple]] = []
