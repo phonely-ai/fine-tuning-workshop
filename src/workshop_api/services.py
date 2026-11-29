@@ -139,7 +139,7 @@ class Services:
         state["users"] = {"count": self.users.count(), "list": self.users.list()}
         state["jobs"] = {
             "counts": self.jobs.counts(),
-            "active": [self.jobs.public(r) for r in self.jobs.active_rows()],
+            "active": self.jobs.active_public(),
         }
         state["claude"].update(
             {

@@ -498,3 +498,16 @@ def test_file_transfers_get_enough_threads(api: ApiHarness) -> None:
         return anyio.to_thread.current_default_thread_limiter().total_tokens
 
     assert api.c.portal.call(tokens) == FILE_THREADS >= 64
+
+
+def test_admin_page_positions_match_each_jobs_own(api: ApiHarness) -> None:
+    """The admin page counts every active job's place in one pass; it must agree with the job's own view."""
+    people = [api.user(f"{1 + i // 4:02d}-q{i}") for i in range(9)]
+    api.register("w1")
+    first = api.train(people[0], "a").json()
+    api.claim("w1")
+    api.complete(first["id"])
+    jobs = [api.train(h, "b").json() for h in people]  # person 0 goes again: behind the first runs
+    listed = {j["id"]: j["position"] for j in api.c.get("/admin/state", headers=ADMIN).json()["jobs"]["active"]}
+    own = {j["id"]: api.c.get(f"/v1/training/jobs/{j['id']}", headers=h).json()["position"] for j, h in zip(jobs, people)}
+    assert listed == own and sorted(own.values()) == list(range(1, 10)) and own[jobs[0]["id"]] == 9

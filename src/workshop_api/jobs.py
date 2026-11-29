@@ -201,8 +201,9 @@ class JobService:
             return elapsed * (total - step) / step + 0.1 * typical
         return max(typical - elapsed, 0.1 * typical)
 
-    def public(self, row: dict[str, Any]) -> dict[str, Any]:
-        """The job object of SPEC.md.
+    def public(self, row: dict[str, Any], positions: dict[str, int] | None = None) -> dict[str, Any]:
+        """The job object of SPEC.md. `positions` (job id -> place in the queue) saves one query per job when
+        listing many (the admin page lists every active job every 5 s).
 
         A run that waits for an identical earlier run shows that run's status, queue position,
         progress and worker, with its own id, name, owner, log and (later) adapter.
@@ -214,7 +215,7 @@ class JobService:
                 live, status = leader, leader["status"]
             else:
                 status = "queued"  # settled at the next housekeeping pass
-        position = self.position(live)
+        position = positions.get(live["id"]) if positions is not None else self.position(live)
         return {
             "id": row["id"],
             "name": row["name"],
@@ -256,6 +257,13 @@ class JobService:
         out = {s: 0 for s in ("queued", "running", "following", "succeeded", "failed", "cancelled")}
         out.update({r["status"]: r["n"] for r in rows})
         return out
+
+    def active_public(self) -> list[dict[str, Any]]:
+        """Every queued and running job, positions counted in one pass over the queue."""
+        rows = self.active_rows()
+        queued = [r for r in rows if r["status"] == "queued"]  # active_rows lists them in claim order
+        positions = {r["id"]: i for i, r in enumerate(queued, start=1)}
+        return [self.public(r, positions) for r in rows]
 
     def active_rows(self) -> list[dict[str, Any]]:
         return self.db.all(
