@@ -179,13 +179,13 @@ workers (see "Changing sizes").
 
 | Time | What | Organiser and room view |
 |---|---|---|
-| | Notebook 00, start here (3 min): one call, the three numbers, cost per call | |
-| | Notebook 01, levers without training (about 12 min): starts run 1, then scoring, code checks, the prompt, a perfect transcript | Watch the jobs (`./workshop admin`): one run 1 per person. |
-| | Notebook 02, levers that need data (about 20 min): run 1 evaluated, selection, the unseen caller and its two breaks, run 2 | Leaderboard posts `lever1`, `lever5`, `lever6`. |
-| | Notebook 03, the room and production (about 8 min) | Room view: `first-lever-on-monday`. |
+| | Notebook 00, start here (about 4 min): starts run 1, the ledger call, four principles | Watch the jobs (`./workshop admin`): one run 1 per person (or per table). |
+| | Notebook 01, the labels (about 12 min): the labeller, a prediction, run 1 read and posted, the room | Leaderboard posts `run1-copy`, `run1-relabel`; predictions `lookalike-served-copy`, `lookalike-served-relabel`. |
+| | Notebook 02, the break and the fix (about 18 min): run 2 started, the break, the refusal contest, ship or not | Posts `refusal` (the text in the notes) and `run2-narrow`, `run2-mixed`; predictions `code-check-fixes-it`, `refusal-completed-of-30`, `refusal-what-to-add`. |
+| | Notebook 03, the room and production (about 8 min) | The speaker projects notebook 03's room cells. |
 | | Close | `./workshop export` after the room empties. |
 
-The speaker sets the times; the notebooks are paced for about 3, 12, 20 and 8 minutes.
+The speaker sets the times; the notebooks are paced for about 4, 12, 18 and 8 minutes.
 
 **The room view** is `<hub URL>/services/workshop/leaderboard`. Add `?by=keep`, `?by=labels`,
 `?by=rules` or `?by=size` to group attendees' design results by one choice (default: by design). A table's

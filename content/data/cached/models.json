@@ -27,5 +27,23 @@
    "shared/all-hindsight-fixed-300-s0",
    "oracle"
   ]
+ },
+ "narrow": {
+  "label": "R + narrow patch (the organisers' run)",
+  "adapter": "shared/e13-narrow-s0",
+  "fill_in": "the patch run E13's narrow patch, seed 0: R continued on 150 habit-caller turns. It plays a table's run 2 when theirs is not there.",
+  "laptop_stand_ins": [
+   "shared/all-hindsight-fixed-300-s0",
+   "oracle"
+  ]
+ },
+ "mixed": {
+  "label": "R + mixed patch (the organisers' run)",
+  "adapter": "shared/e13-mixed-s0",
+  "fill_in": "the patch run E13's mixed patch, seed 0: R continued on 150 habit-caller and 150 ordinary turns. It plays a table's run 2 when theirs is not there.",
+  "laptop_stand_ins": [
+   "shared/all-hindsight-fixed-300-s0",
+   "oracle"
+  ]
  }
 }

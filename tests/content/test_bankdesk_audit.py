@@ -16,7 +16,8 @@ CACHED = Path(__file__).resolve().parents[2] / "content" / "data" / "cached"
 CALL_FILES = ("calls_ledger.jsonl", "calls_haiku_old_board.jsonl", "calls_haiku_fixed_board.jsonl", "calls_tuned.jsonl",
               "calls_e9.jsonl", "calls_e10.jsonl", "calls_e12_callers.jsonl")
 TABLE_FILES = ("old_board.json", "fixed_board.json", "unseen_caller.json", "clocks.json", "e9.json", "e10.json",
-               "levers.json", "cost.json", "cards_large_transfer.json", "cards_fresh.json", "independent_callers.json")
+               "levers.json", "cost.json", "cards_large_transfer.json", "cards_fresh.json", "independent_callers.json",
+               "e13.json")
 
 
 def card(**kw) -> Scenario:
@@ -179,8 +180,10 @@ def test_the_shipped_models_json_names_the_live_model_r_and_rh_with_stand_ins_th
     run1, run2 = training["runs"]["run 1"], training["runs"]["run 2"]
     assert training["capacity"] in audit.CAPACITY and run1["choose"] == "parity"
     assert [(a["name"], a["data"], a["examples"], a["minutes"]) for a in run1["arms"]] == [
-        ("copy", "copy", 500, 7), ("relabel", "relabel", 500, 7)]
-    assert all(a["data"] in audit.DATA_KINDS for a in [*run1["arms"], *run2])
+        ("copy", "copy", 500, 7.1), ("relabel", "relabel", 500, 7.1)]
+    assert run2["choose"] == "pick" and [(a["name"], a["data"], a["examples"], a["start"]) for a in run2["arms"]] == [
+        ("narrow", "narrow", 150, "baseline"), ("mixed", "mixed", 300, "baseline")]
+    assert all(a["data"] in audit.DATA_KINDS for a in [*run1["arms"], *run2["arms"]])
 
 
 # -- the stored results --------------------------------------------------------------------------------
@@ -483,6 +486,113 @@ def test_each_stored_independent_caller_call_shows_its_failure(capsys):
         audit.show_independent_call("everything")
 
 
+# -- v5: the labeller, run 2's patch, the room per experiment, the traffic decision -------------------------------
+
+
+def test_the_labeller_shows_turns_as_heard_then_both_labels_and_the_ledger(capsys):
+    audit.labeller_turns()
+    shown = capsys.readouterr().out
+    assert shown.count("What should the agent do next?") == 3 and "D N 8 8 9 3" in shown
+    audit.reveal_labels({1: "read the number back"})
+    out = " ".join(capsys.readouterr().out.split())
+    assert "you : read the number back" in out and out.count("copy label") == 3
+    assert "transfer_money" in out and "I have your account number as W D 7 1 2 1" in out
+    assert "sent money to the wrong account (misheard number)" in out and "DM8893" in out
+
+
+def test_predictions_before_reading_run_1(monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(audit, "_ws", lambda: SimpleNamespace(predict=lambda q, a: seen.append((q, a))))
+    audit.predict_lookalike(3, None)
+    assert seen == [("lookalike-served-copy", 3.0)] and "no prediction recorded" in capsys.readouterr().out
+
+
+def test_the_copy_arm_carries_on_with_r_and_posts_carry_the_arm(service, monkeypatch, capsys):
+    monkeypatch.setattr(audit, "training_config", lambda: dict(PARITY))
+    monkeypatch.setattr(audit, "models_config", lambda: {"baseline": {"label": "baseline R", "adapter": "shared/e10-r-s2"}})
+    fake = service()
+    fake.models = lambda: ["base", "shared/e10-r-s2", *fake.adapters_]
+    run1 = audit.start_run("run 1")
+    run1.agents()
+    mine = audit.working_model(run1)
+    if run1.arm == "copy":
+        assert mine.model == "shared/e10-r-s2" and "carry on with R" in capsys.readouterr().out
+    else:
+        assert mine.model.startswith("03-ana/run-1-relabel")
+    assert audit._my_arm() == float(run1.arm == "relabel")
+
+
+PATCHES = {"settings": {"epochs": 1, "learning_rate": 0.0002, "batch_size": 8, "lora_rank": 16},
+           "runs": {"run 2": {"choose": "pick", "arms": [
+    {"name": "narrow", "data": "narrow", "examples": 150, "start": "baseline"},
+    {"name": "mixed", "data": "mixed", "examples": 300, "start": "baseline"}]}}}
+
+
+def test_the_patches_are_drawn_as_the_patch_run_draws_them(monkeypatch):
+    habits, ordinary = tuple({"h": i} for i in range(150)), tuple({"o": i} for i in range(150))
+    monkeypatch.setattr(audit, "_e13_patch_pools", lambda: (habits, ordinary))
+    narrow = audit.training_rows("narrow", 150, seed=4)
+    assert sorted(r["h"] for r in narrow) == list(range(150)) and narrow != list(habits)
+    mixed = audit.training_rows("mixed", 300, seed=4)
+    assert len(mixed) == 300 and sum("o" in r for r in mixed) == 150
+
+
+def test_run_2_is_the_tables_pick_continued_from_r(service, monkeypatch):
+    monkeypatch.setattr(audit, "training_config", lambda: dict(PATCHES))
+    monkeypatch.setattr(audit, "models_config", lambda: {"baseline": {"label": "baseline R", "adapter": "shared/e10-r-s2"}})
+    fake = service()
+    fake.models = lambda: ["base", "shared/e10-r-s2", *fake.adapters_]
+    with pytest.raises(ValueError):
+        audit.start_run("run 2", pick="everything")
+    run2 = audit.start_run("run 2", pick="mixed")
+    run2.agents()
+    assert [t["name"] for t in fake.trained] == ["run-2-mixed-300-from-baseline"]
+    assert fake.trained[0]["recipe"]["init_adapter"] == "shared/e10-r-s2" and fake.trained[0]["rows"] == 300
+
+
+def test_a_tables_run_2_decision_is_posted_with_its_three_numbers_and_the_room_counts_each_run_once(monkeypatch,
+                                                                                                capsys):
+    posted: list[dict] = []
+    fake = SimpleNamespace(me=lambda: {"user": "03-ana"}, submit=lambda model, metrics, recipe, notes="":
+                           posted.append({"recipe": recipe, "metrics": metrics, "notes": notes}),
+                           leaderboard=lambda: [dict(user=f"03-{n}", table=3, created_at=f"2026-12-01T10:0{i}:00Z",
+                                                     **{"recipe": p["recipe"], **p["metrics"]})
+                                                for i, (n, p) in enumerate(zip(("ana", "bo"), posted * 2))])
+    monkeypatch.setattr(audit, "_ws", lambda: fake)
+    pair = audit.Pair(calls([True] * 5 + [False] * 5), calls([True] * 8 + [False] * 2), "R", "patched", False,
+                      "shared/e10-r-s2", "03-ana/run-2-mixed-300-from-baseline")
+    audit.post_run2(pair, "maybe", "mixed")
+    assert posted == [] and "ship" in capsys.readouterr().out
+    audit.post_run2(pair, "Ship", "mixed")
+    assert posted[0]["recipe"] == "run2-mixed" and posted[0]["metrics"]["ship"] == 1.0
+    assert posted[0]["metrics"]["served_second"] == 0.8 and "hangups_second" in posted[0]["metrics"]
+    monkeypatch.setattr(audit, "training_config", lambda: {"capacity": "one per table"})
+    room = audit.room_run2()
+    assert len(room) == 1 and room.iloc[0]["decision"] == "ship"  # two tablemates' posts, one table, one run
+    monkeypatch.setattr(audit, "training_config", lambda: {"capacity": "everyone"})
+    assert len(audit.room_run2()) == 2
+
+
+def test_the_traffic_decision_and_the_haiku_comparison_read_the_stored_runs(capsys):
+    audit.traffic_decision(2000)
+    out = capsys.readouterr().out
+    assert "1 event GPU(s)" in out and "11,850 calls an hour" in out and "per correctly served caller" in out
+    assert "thinking on" in out
+    audit.haiku_comparison()
+    out = capsys.readouterr().out
+    assert "-5.8 points (95% interval -9.8 to -2.0)" in out and "137 of 143 (95.8%)" in out and "414 of 428" in out
+
+
+def test_the_stored_patch_run_matches_the_published_one(capsys):
+    audit.fix_differences(("none", "sealed caller"), ("mixed", "sealed caller"), "E13")
+    out = capsys.readouterr().out
+    assert "-23.5 per 100 calls (95% interval -29.5 to -17.7)" in out and "+7.0 points (95% interval +1.4 to +12.8)" in out
+    audit.fix_differences(("narrow", "sealed caller"), ("mixed", "sealed caller"), "E13")
+    assert "-7.7 per 100 calls (95% interval -11.3 to -4.2)" in capsys.readouterr().out
+    table = audit.fix_table([("narrow", "sealed caller")], "E13")
+    assert "4 / 10 of 200" in table.iloc[0]["hang-ups / wrong changes per seed"]  # seed 2: few hang-ups, more wrong
+
+
 # -- your own training runs ----------------------------------------------------------------------------------
 
 RUNS = {"settings": {"epochs": 1, "learning_rate": 0.0002, "batch_size": 8, "lora_rank": 16},
@@ -719,7 +829,7 @@ def test_the_stored_levers_and_costs_print_their_sources(capsys):
     assert costs.loc["Claude Haiku 5.5", "price per call"] == "$0.0022"
     assert audit.starting_point().shape[0] == 4
     out = capsys.readouterr().out
-    assert out.count("Source:") >= 9 and "pending" in out and "13 to 17 times less" in out
+    assert out.count("Source:") >= 9 and "pending" in out and "at least 10 times less" in out
 
 
 # -- run 1 on fresh calls, and the room's two halves ----------------------------------------------------------

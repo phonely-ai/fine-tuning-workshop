@@ -104,16 +104,16 @@ Callers' waits are timed on each model's own speed, not on how crowded its GPU i
 
 The workshop task is a simulated bank phone line: a scripted caller with speech-recognition noise,
 the bank's tools, and a score checked against each call's hidden truth. The notebooks use three numbers:
-eligible callers served, wrong changes and hang-ups. The hour is the biggest needle moves for improving a small
-conversational model, each pulled by the attendee with its measured effect. Everyone trains two runs (or each
-table does, when GPUs are fewer); the room's runs, pooled, give each lever an error bar.
+eligible callers served, wrong changes and hang-ups. The hour is three experiments on improving a small
+conversational model; in each the attendee predicts, runs and reads the room. Everyone trains two runs (or each
+table does, when GPUs are fewer); the room's runs, pooled, give each experiment an error bar.
 
 | Notebook | What |
 |---|---|
-| `00_start_here` | One call scored by the ledger, the three numbers, cost and reply time per call (3 min) |
-| `01_levers_without_training` | Starts training run 1 in the background (copy or relabel the logs, half the room each way); scores the right thing, code checks for anything irreversible, one prompt line, a perfect transcript, all on the live model (about 12 min) |
-| `02_levers_that_need_data` | Evaluates run 1 on fresh calls, what you select, a caller nobody trained on and the two breaks it finds (with the attendee's own refusal text); starts run 2, tries the cheap fixes, evaluates run 2 (about 20 min) |
-| `03_the_room_and_production` | Run 1's two halves side by side (one dot per person), the other levers with error bars across people, cost and speed, the organisers' locked results, what changes at production scale (about 8 min) |
+| `00_start_here` | Starts training run 1 (copy or relabel the logs, half the room each way), one call scored by the ledger, scoring the right thing, four principles (about 4 min) |
+| `01_the_labels` | Experiment 1: label three logged turns yourself, predict, read your run 1 on fresh calls, the room's two clouds; the copy arm then carries on with R (about 12 min) |
+| `02_the_break_and_the_fix` | Starts run 2 (the table's patch for R, narrow or mixed); experiment 2: the break with the unseen caller and the stored cheap fixes; experiment 3: the refusal contest, then ship the patch or not on the sealed caller (about 18 min) |
+| `03_the_room_and_production` | The room per experiment, one traffic decision, one comparison with Haiku, what an independent caller finds, production next steps (about 8 min) |
 
 Results the organisers stored before the event are in `content/data/cached/` (each file names its source and
 date; `python -m bankdesk.make_cached` writes them). `content/data/cached/models.json` names the organisers'

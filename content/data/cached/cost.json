@@ -8,6 +8,12 @@
    "simulator code": "90fa140",
    "run": "2026-11-28",
    "experiment": "tokens and reply times measured on the 200 locked ordinary calls of the fixed board, three trials (Haiku: default caller, calls that failed to run left out; the 4B on relabelled logs, seed 0)"
+  },
+  {
+   "file": "e14_g7_timing",
+   "run": "2026-11-29",
+   "simulator code": "not recorded (the final run's stack)",
+   "experiment": "E14, timings on the event GPU (RTX PRO 4500 Blackwell 32 GB): 500-turn training 426 s; serving the relabel adapter on 400 fresh ordinary calls, 11,855 calls per hour at 16 or 32 in flight and 9,690 at 64 (another limit binds before the GPU)"
   }
  ],
  "measured": {
@@ -36,11 +42,8 @@
   "source of haiku prices": "Anthropic first-party list price for Claude Haiku 5.5, prompts up to 100K tokens; Bedrock is priced separately and was not checked",
   "gpu per hour": 2.52,
   "source of gpu price": "AWS g7.2xlarge (one RTX PRO 4500, 32 GB) on demand in US East, from third-party price trackers, not yet confirmed on the AWS page",
-  "4b calls per gpu hour": [
-   15000,
-   20000
-  ],
-  "source of 4b throughput": "an estimate, to be measured on a G7",
+  "4b calls per gpu hour": 11850,
+  "source of 4b throughput": "measured on the event GPU (E14), serving the relabel adapter on 400 fresh ordinary calls: 11,855 calls per hour at 16 or 32 in flight, 9,690 at 64; 11,850 is used as a floor (another limit binds before the GPU)",
   "low use share": 0.25
  }
 }

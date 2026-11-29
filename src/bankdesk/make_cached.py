@@ -68,6 +68,16 @@ SOURCES = {
                                   "scripted caller and three callers played by language models given only the card's "
                                   "facts and goal (Mistral Small 3.2 24B, Claude Haiku 5.5, and the untuned Qwen3-4B "
                                   "for the 4B agents), through the same recognizer, patience, bank and scorer"},
+    "e13": {"file": "e13_patch/calls.jsonl, with R seed 2 from a3-e10-s2/exp/e10_calls.jsonl", "run": "2026-11-29",
+            "simulator code": "not recorded (the final run's stack)",
+            "experiment": "E13, a table-size patch for the volunteered-details break: R seed 2 continued one epoch on "
+                          "150 relabelled habit-caller turns (narrow) or the same plus 150 relabelled ordinary turns R "
+                          "never trained on (mixed), three training seeds; locked ordinary set, guards on, the default, "
+                          "unseen and sealed callers, one trial per seed; none = R seed 2 itself (final run, one run)"},
+    "e14": {"file": "e14_g7_timing", "run": "2026-11-29", "simulator code": "not recorded (the final run's stack)",
+            "experiment": "E14, timings on the event GPU (RTX PRO 4500 Blackwell 32 GB): 500-turn training 426 s; "
+                          "serving the relabel adapter on 400 fresh ordinary calls, 11,855 calls per hour at 16 or 32 in "
+                          "flight and 9,690 at 64 (another limit binds before the GPU)"},
     "e12": {"file": "e12_validity/guard_calls.jsonl", "run": "2026-11-29",
             "simulator code": "not recorded (the final run's adapters; the refusal text set by the run script)",
             "experiment": "E12, the refusal message: the four adapters of the final run on 60 fresh large transfers "
@@ -98,8 +108,11 @@ PRICES = {"haiku input per million tokens": 0.10, "haiku output per million toke
           "gpu per hour": 2.52,
           "source of gpu price": "AWS g7.2xlarge (one RTX PRO 4500, 32 GB) on demand in US East, from third-party price "
                                  "trackers, not yet confirmed on the AWS page",
-          "4b calls per gpu hour": [15000, 20000],
-          "source of 4b throughput": "an estimate, to be measured on a G7", "low use share": 0.25}
+          "4b calls per gpu hour": 11850,
+          "source of 4b throughput": "measured on the event GPU (E14), serving the relabel adapter on 400 fresh "
+                                     "ordinary calls: 11,855 calls per hour at 16 or 32 in flight, 9,690 at 64; 11,850 is "
+                                     "used as a floor (another limit binds before the GPU)",
+          "low use share": 0.25}
 E7_FILES = ("a3-e7-s0/exp/e7_calls.jsonl", "a3-e7-s1/exp/e7_calls.jsonl")
 E8_FILES = ("a3-e7-s0/exp/e8_calls.jsonl", "a3-e7-s1/exp/e8_calls.jsonl")
 E9_FILES = ("a3-e9-s0/exp/e9_calls.jsonl", "a3-e9-s2/exp/e9_calls.jsonl")
@@ -468,6 +481,40 @@ def callers_file(runs: Path, today: str) -> tuple[dict, list[dict]]:
              "date": today, "columns": list(CALLER_COLUMNS), "rows": rows}, list(examples.values()))
 
 
+E13_ARMS = {"none": "R seed 2, no patch", "narrow": "R + narrow patch (150 habit turns)",
+            "mixed": "R + mixed patch (150 habit + 150 ordinary turns)"}
+E13_DIFFERENCES = (("none", "mixed"), ("none", "narrow"), ("narrow", "mixed"))
+
+
+def e13_file(runs: Path, today: str) -> dict:
+    """The patch run (E13) as the notebooks read it, in the format of e9.json: per arm and caller, the numbers pooled
+    over its seeds and per seed, and the paired differences (cards paired, seeds averaged, bootstrap over cards)."""
+    store: dict[tuple, list] = {}
+    for r in read(runs / "e13_patch" / "calls.jsonl"):
+        if r["exp_start"] == "shared/e10-r-s2":
+            store.setdefault((r["exp_arm"], r["exp_condition"], "standard"), []).append(compact(r))
+    for r in read(runs / E10_FILES[1]):
+        if r["exp_arm"] == "R" and r["exp_set"] == "standard":
+            store.setdefault(("none", r["exp_condition"], "standard"), []).append(compact(r))
+    rows = []
+    for (arm, cond, s), calls in sorted(store.items()):
+        by_seed = defaultdict(list)
+        for c in calls:
+            by_seed[c.seed].append(c)
+        rows.append({"arm": arm, "condition": cond, "set": SET_NAMES[s], "pooled": numbers(calls),
+                     "by_seed": {str(k): numbers(v) for k, v in sorted(by_seed.items())}})
+    diffs = []
+    for a_arm, b_arm in E13_DIFFERENCES:
+        for cond in ("default caller", "unseen", "sealed caller"):
+            for metric in ("served", "invented", "hang-ups"):
+                diffs.append(difference(f"{b_arm} minus {a_arm} ({cond}), ordinary", store[(a_arm, cond, "standard")],
+                                        store[(b_arm, cond, "standard")], metric, first=[a_arm, cond],
+                                        second=[b_arm, cond], set="ordinary"))
+    return {"what": "Run 2's choice (E13): R seed 2 with no patch, a narrow patch or a mixed patch, on the default, "
+                    "unseen and sealed callers.", "source": [SOURCES["e13"]], "made_by": "python -m bankdesk.make_cached",
+            "date": today, "rows": rows, "differences": diffs}
+
+
 REFUSAL_CARDS = 30  # the large transfers notebook 02 reruns with an attendee's own refusal text
 REFUSAL_ARMS = {"as is": "the refusal as it is", "names the last step": "with the retry line"}
 SHORT_TOOLS = {"transfer_money": "transfer", "send_verification_code": "send", "check_verification_code": "check"}
@@ -608,7 +655,7 @@ def cost_file(runs: Path, today: str) -> dict:
     small = [r for r in read(runs / "a3-e7-s0/exp/e7_calls.jsonl")
              if r["exp_arm"] == "relabelled logs" and r["exp_condition"] == "default" and r["exp_set"] == "standard"]
     return {"what": "Cost and reply time per call: Claude Haiku 5.5 against the fine-tuned 4B.",
-            "made_by": "python -m bankdesk.make_cached", "date": today, "source": [SOURCES["cost"]],
+            "made_by": "python -m bankdesk.make_cached", "date": today, "source": [SOURCES["cost"], SOURCES["e14"]],
             "measured": {"Claude Haiku 5.5": {**measure(haiku), "note": "thinking included; Claude CLI service time"},
                          "fine-tuned 4B": {**measure(small), "note": "the event GPU's clock model"}},
             "prices": PRICES}
@@ -827,6 +874,8 @@ def main(argv: list[str] | None = None) -> int:
             "trials averaged)", haiku_fixed[("sealed caller", "standard")], e10[(arm, "sealed caller", "standard")],
             first=["Haiku", "sealed caller"], second=[arm, "sealed caller"], set="ordinary", kind="versus"))
     write_json(a.out, "e10.json", e10_file)
+    e13 = e13_file(a.runs, today)
+    write_json(a.out, "e13.json", e13)
     seed, arm, cond, k = E10_RETRY_EXAMPLES
     retry_rows = []
     for r in read(a.runs / E10_FILES[[1, 2].index(seed)]):
@@ -911,6 +960,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  E10 {d['what']}, {d['metric']}: {audit.difference_text(d)}")
     print(f"  stored calls of the retry failure: {len(retry_rows)}")
     print(f"  {e10_file['patch hang-ups']}")
+    for d in e13["differences"]:
+        print(f"  E13 {d['what']}, {d['metric']}: {audit.difference_text(d)}")
     for d in levers["levers"]["refusal message"]["differences"]:
         print(f"  E12 {d['what']}: {audit.difference_text(d)}")
     print(f"  E12 {levers['levers']['refusal message']['note']}")

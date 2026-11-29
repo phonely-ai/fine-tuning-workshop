@@ -1,10 +1,10 @@
 {
- "what": "The training runs attendees make: run 1 (started in notebook 01: half the room trains copy, half relabel, by parity) and run 2 (notebook 02). Notebook 02 evaluates run 1's adapter and compares run 2's last adapter with the organisers' R.",
+ "what": "The training runs attendees make: run 1 (started in notebook 00: half the room trains copy, half relabel, by parity) and run 2 (notebook 02: the table's choice of patch for R, narrow or mixed).",
  "date": "2026-11-29",
- "status": "run 1 set from the sizing run E11 (copy 500 against relabel 500, three seeds); run 2 is not settled: the organisers are measuring a 300-turn mixed patch continued from shared/e10-r-s2",
+ "status": "run 1 from the sizing run E11 and the event-GPU timing E14; run 2 from the patch run E13 (eval/workshop_v2/e13_patch.py)",
  "capacity": "everyone",
  "capacity rule": "everyone: each person trains their own run (when there are at least about 0.8 GPUs per person). one per table: everyone at a table submits the same examples and settings (the table's seed and arm), so the service trains them once per table and every tablemate gets the adapter (when GPUs are fewer). The environment variable WORKSHOP_CAPACITY overrides it for one session.",
- "minutes": "7 minutes for 500 examples on the event GPU is an estimate: 300 examples took 236 s on an RTX PRO 4500 (28 November) and 500 took 249 s on an RTX 5090 (E11). One training run per GPU at a time (two at once ran out of memory). Not yet timed at 500 on a G7.",
+ "minutes": "Measured on the event GPU (E14): 500 turns took 426 s (7.1 minutes) through the workshop queue. The patches are about 2.5 (150 turns) and 4.3 minutes (300 turns), scaled from that timing. One training run per GPU at a time (two at once ran out of memory).",
  "settings": {
   "epochs": 1,
   "learning_rate": 0.0002,
@@ -20,7 +20,7 @@
      "data": "copy",
      "examples": 500,
      "start": "base",
-     "minutes": 7,
+     "minutes": 7.1,
      "what": "the bank's logged calls, every reply as the old agent said it (mistakes included)"
     },
     {
@@ -28,29 +28,41 @@
      "data": "relabel",
      "examples": 500,
      "start": "base",
-     "minutes": 7,
+     "minutes": 7.1,
      "what": "the same logged calls, every reply relabelled by the rule book from what the agent heard"
     }
    ]
   },
-  "run 2": [
-   {
-    "name": "relabel + out-of-order",
-    "data": "relabel+habits",
-    "examples": 500,
-    "start": "base",
-    "minutes": null,
-    "what": "half relabelled logged turns, half relabelled turns of callers who give details before being asked, start again or ask why"
-   }
-  ]
+  "run 2": {
+   "choose": "pick",
+   "arms": [
+    {
+     "name": "narrow",
+     "data": "narrow",
+     "examples": 150,
+     "start": "baseline",
+     "minutes": 2.5,
+     "what": "150 relabelled turns of habit callers"
+    },
+    {
+     "name": "mixed",
+     "data": "mixed",
+     "examples": 300,
+     "start": "baseline",
+     "minutes": 4.3,
+     "what": "the same 150 habit-caller turns and 150 ordinary relabelled turns R never trained on"
+    }
+   ]
+  }
  },
  "data kinds": {
   "copy": "logged replies as logged (the design all-logged-fixed)",
   "relabel": "logged calls, every reply relabelled by the rule book (bankdesk.onpolicy.label_calls)",
   "relabel+habits": "half relabelled logged calls, half relabelled calls of habit callers (logs_habits.jsonl)",
-  "habits": "relabelled calls of habit callers only (for a patch continued from another adapter)"
+  "habits": "relabelled calls of habit callers only (for a patch continued from another adapter)",
+  "narrow": "the patch run E13's narrow patch: 150 relabelled habit-caller turns (turns 1,500 to 1,650 after its draw)",
+  "mixed": "the patch run E13's mixed patch: the same 150 and 150 relabelled ordinary turns R never trained on"
  },
- "draw": "every kind is drawn as the sizing run (eval/workshop_v2/e11_sizes.py) draws it: the copied turns (recipes.build all-logged-fixed), the relabelled turns (onpolicy.label_calls, select all) and the habit-caller turns, shuffled in that order by one random.Random(4000 + seed); relabel+habits of n takes relabelled turns n to 1.5 n and habit turns 0 to n/2",
- "start": "base: a fresh adapter on the base model; or the name of an organiser adapter in models.json (for example live) to continue training it",
- "patches": "An arm with start set to an organiser model continues that adapter (a patch). Give a patch mixed data (relabel+habits), not habit turns alone: in the final run E10, R continued on 150 habit-caller turns only added 16 to 23 hang-ups per 100 calls, mostly impostors and callers who must be refused (content/data/cached/e10.json): a narrow patch breaks how calls end."
+ "draw": "every kind is drawn as the sizing run (eval/workshop_v2/e11_sizes.py) draws it: the copied turns (recipes.build all-logged-fixed), the relabelled turns (onpolicy.label_calls, select all) and the habit-caller turns, shuffled in that order by one random.Random(4000 + seed); relabel+habits of n takes relabelled turns n to 1.5 n and habit turns 0 to n/2; narrow and mixed are drawn as the patch run (eval/workshop_v2/e13_patch.py) draws them: one random.Random(3002) shuffles the relabelled logged turns, then the habit-caller turns, each patch takes turns 1,500 to 1,650, and the person's (or table's) seed shuffles their order",
+ "start": "base: a fresh adapter on the base model; or the name of an organiser adapter in models.json (for example live) to continue training it"
 }

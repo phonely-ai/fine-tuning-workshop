@@ -50,6 +50,7 @@ from .scenarios import Scenario, expected_changes, should_refuse, standard_locke
 
 CALLS = 30  # live runs: the first 30 calls of the locked ordinary set (the stored results hold the same calls)
 UNSEEN = "alt-locked"  # the caller wording nobody trained on (another author, with habits)
+SEALED = "alt-fresh"  # the caller wording nobody looked at until the final run (another author again)
 BOARD = {"guards": True}  # the fixed board: guards on; the measured patience curve is the simulator's default
 LEVEL = 0.95
 BOOTSTRAP = 4000
@@ -60,7 +61,9 @@ STAND_IN_NOTE = ("STAND-IN: {why}, so a scripted agent plays it. Its numbers sho
                  "organisers' stored results for the real model are shown where they exist.")
 HABIT_WORDS = {"volunteer": "gives details before being asked", "self_correct": "corrects itself",
                "ask_why": "asks why before giving the date of birth"}
-ARM_WORDS = {"R": "baseline R (relabelled logs)", "RH": "RH (plus callers who give details early)",
+ARM_WORDS = {"none": "R seed 2, no patch", "narrow": "R + narrow patch (150 habit turns)",
+             "mixed": "R + mixed patch (150 habit + 150 ordinary turns)",
+             "R": "baseline R (relabelled logs)", "RH": "RH (plus callers who give details early)",
              "RHW": "RHW (plus reworded callers)", "R+patch": "R plus a 150-turn patch"}
 COND_WORDS = {"default caller": "default caller", "unseen": "unseen caller", "unseen + code check":
               "unseen caller, code check", "unseen + no examples": "unseen caller, no example values",
@@ -440,7 +443,8 @@ def describe(switches: dict) -> str:
     sw = dict(switches)
     wording = _wording_name(sw.pop("caller_wording", None))
     parts = ["default caller" if wording == "default" else
-             ("unseen caller" if wording == UNSEEN else f"caller wording {wording}")]
+             ("unseen caller" if wording == UNSEEN else "sealed caller" if wording == SEALED else
+              f"caller wording {wording}")]
     if sw.pop("arg_check", False):
         parts.append("code check")
     if sw.pop("tool_examples", True) is False:
@@ -1407,14 +1411,17 @@ def show_tool_examples() -> None:
 
 
 WEIGHT_CHOICES = ("relabelled logs", "plus callers who give details early", "plus reworded callers")
-FIX_FILES = {"E9": "e9.json", "E10": "e10.json"}
+FIX_FILES = {"E9": "e9.json", "E10": "e10.json", "E13": "e13.json"}
 
 
 def _fix_row(r: dict) -> dict[str, Any]:
     p = r["pooled"]
     calls = p.get("calls") or 0
-    per_seed = " / ".join(f"{s['served']} of {s['eligible']}" for _, s in sorted(r["by_seed"].items()))
+    seeds = [s for _, s in sorted(r["by_seed"].items())]
+    per_seed = " / ".join(f"{s['served']} of {s['eligible']}" for s in seeds)
     return {"eligible callers served": _cell(p), "per seed": per_seed,
+            "hang-ups / wrong changes per seed": " | ".join(f"{s['hang-ups']} / {s['wrong changes']} of {s['calls']}"
+                                                            for s in seeds),
             "calls with a value the caller never said": f"{100 * p['invented'] / calls:.1f}%" if calls else "-",
             "hang-ups per call": round(p["hang-ups"] / calls, 3) if calls else None,
             "wrong changes per call": round(p["wrong changes"] / calls, 3) if calls else None}
@@ -1495,8 +1502,9 @@ def logs_habits() -> list[dict]:
 POLL_S = 20  # how often a run looks at the service while it waits
 ACTIVE = ("queued", "running")
 # The organisers' model of the same recipe, used when your adapter is not there (and on a laptop).
-FALLBACKS = {"copy": "live", "relabel": "baseline", "relabel+habits": "fix", "habits": "fix"}
-DATA_KINDS = ("copy", "relabel", "habits", "relabel+habits")
+FALLBACKS = {"copy": "live", "relabel": "baseline", "relabel+habits": "fix", "habits": "fix", "narrow": "narrow",
+             "mixed": "mixed"}
+DATA_KINDS = ("copy", "relabel", "habits", "relabel+habits", "narrow", "mixed")
 CAPACITY = ("everyone", "one per table")
 POOL_ORDER = ("copy", "relabel", "habits")
 
@@ -1562,12 +1570,37 @@ def _pool(kind: str, seed: int) -> tuple[dict, ...]:
         return have[kind]
 
 
+E13_DRAW = 3000 + 2  # the final run's seed-2 draw, which R was trained from (eval/workshop_v2/e13_patch.py)
+
+
+@functools.lru_cache(maxsize=1)
+def _e13_patch_pools() -> tuple[tuple[dict, ...], tuple[dict, ...]]:
+    """(150 relabelled habit-caller turns, 150 relabelled ordinary turns R never trained on), drawn as the patch run
+    E13 drew them: one random sequence from 3002 shuffles the relabelled logged turns, then the habit-caller turns;
+    R took the first 1,500 logged turns, the patch takes turns 1,500 to 1,650 of each."""
+    from . import onpolicy
+    from .data import load_logs
+
+    rng = random.Random(E13_DRAW)
+    logged = list(onpolicy.label_calls(load_logs(), select="all"))
+    habits = list(onpolicy.label_calls(logs_habits(), select="all"))
+    rng.shuffle(logged)
+    rng.shuffle(habits)
+    return tuple(habits[1500:1650]), tuple(logged[1500:1650])
+
+
 def training_rows(kind: str, n: int, seed: int = 0) -> list[dict]:
-    """``n`` training examples of one kind (as the organisers' sizing run draws them): "copy", "relabel", "habits",
-    or "relabel+habits" (half relabelled logged turns, other than the first ``n`` a relabel run takes, and half
-    relabelled turns of habit callers)."""
+    """``n`` training examples of one kind (as the organisers' runs draw them): "copy", "relabel", "habits",
+    "relabel+habits" (half relabelled logged turns, other than the first ``n`` a relabel run takes, and half
+    relabelled turns of habit callers), or a patch for R: "narrow" (150 habit-caller turns) or "mixed" (the same
+    and 150 ordinary turns), in an order shuffled by ``seed``."""
     if kind not in DATA_KINDS:
         raise ValueError(f"unknown data kind {kind!r}: one of {', '.join(DATA_KINDS)}")
+    if kind in ("narrow", "mixed"):
+        habits, ordinary = _e13_patch_pools()
+        rows = list(habits[:n]) if kind == "narrow" else list(habits) + list(ordinary)
+        random.Random(seed).shuffle(rows)
+        return rows
     if kind == "relabel+habits":
         half = n // 2
         return list(_pool("relabel", seed)[n:2 * n - half]) + list(_pool("habits", seed)[:half])
@@ -1760,10 +1793,11 @@ def _run_spec(cfg: dict, run_name: str) -> tuple[str, list[dict]]:
     raise ValueError(f"training.json has no run called {run_name!r}")
 
 
-def start_run(run_name: str = "run 1") -> TrainingRun:
+def start_run(run_name: str = "run 1", pick: str | None = None) -> TrainingRun:
     """Start your training run (see training.json) in the background and return at once. Starting it again in the
-    same notebook returns the same run; in another notebook it picks up what is trained or training."""
-    if run_name in _TRAINING:
+    same notebook returns the same run; in another notebook it picks up what is trained or training. A run whose
+    arms are a choice ("pick") trains the arm named ``pick``."""
+    if run_name in _TRAINING and (pick is None or _TRAINING[run_name].arm == pick):
         _TRAINING[run_name].status()
         return _TRAINING[run_name]
     cfg = training_config()
@@ -1776,14 +1810,22 @@ def start_run(run_name: str = "run 1") -> TrainingRun:
     except Exception:  # noqa: BLE001 - offline: nothing can train
         print("The workshop service is not reachable from here, so nothing trains; the organisers' models stand in.")
         _, _, parity = who_trains("offline", "everyone")
-        arms = [every[parity % len(every)]] if choose == "parity" else every
+        names = [a.name for a in every]
+        arms = ([every[names.index(pick)]] if choose == "pick" and pick in names else
+                [every[parity % len(every)]] if choose in ("parity", "pick") else every)
         run_ = TrainingRun(run_name, arms, "offline", 0, {})
         for arm in arms:
             arm.state, arm.error = "not started", "the workshop service is not reachable"
         _TRAINING[run_name] = run_
         return run_
     whose, seed, parity = who_trains(user, capacity)
-    arms = [every[parity % len(every)]] if choose == "parity" else every
+    if choose == "pick":
+        names = [a.name for a in every]
+        if pick not in names:
+            raise ValueError(f"{run_name} is your table's choice: pick one of {', '.join(names)}")
+        arms = [every[names.index(pick)]]
+    else:
+        arms = [every[parity % len(every)]] if choose == "parity" else every
 
     try:
         trained = {a.get("id") for a in _ws().adapters()}
@@ -1797,7 +1839,8 @@ def start_run(run_name: str = "run 1") -> TrainingRun:
         if a.adapter:
             return f"{a.name}: trained ({a.adapter})"
         minutes = f"about {a.minutes:g} minutes" if a.minutes else "minutes to be measured"
-        start = "" if a.start == "base" else f", continuing the {a.start} model"
+        label = (models_config().get(a.start) or {}).get("label") or f"the {a.start} model"
+        start = "" if a.start == "base" else f", continuing {_the(label)}"
         return f"{a.name}: {a.examples} examples of {a.what or a.data}{start} ({minutes})"
 
     if choose == "parity":
@@ -1907,12 +1950,9 @@ def _room_run1() -> dict[str, list[dict]]:
     """Each person's latest run 1 post, by arm."""
     board = _ws().leaderboard()
     entries = board.to_dict("records") if hasattr(board, "to_dict") else list(board)
-    latest: dict[str, dict] = {}
-    for e in sorted(entries, key=lambda e: str(e.get("created_at") or "")):
-        if str(e.get("recipe") or "").startswith("run1-") and _number(e.get("served_lookalike")) is not None:
-            latest[e["user"]] = e
+    entries = [e for e in entries if _number(e.get("served_lookalike")) is not None]
     out: dict[str, list[dict]] = {}
-    for e in latest.values():
+    for e in _independent(entries, "run1-"):
         out.setdefault(str(e["recipe"]).removeprefix("run1-"), []).append(e)
     return out
 
@@ -1992,6 +2032,253 @@ def room_dots():
     fig.tight_layout()
     plt.close(fig)  # shown once, as the cell's result
     return fig
+
+
+# ---------------------------------------------------------------------------------------------
+# v5: experiment 1 (the labels), experiment 3 (run 2, the table's patch), the room per experiment, the traffic
+# decision
+# ---------------------------------------------------------------------------------------------
+
+# Three logged turns as the agent heard them: (which logs, call, agent turn) - a misheard look-alike destination,
+# a caller who volunteered a number, and a large transfer with no phone for the one-time code.
+LABELLER_TURNS = (("logs", "train-0018", 5), ("habits", "train-0008", 3), ("logs", "train-0086", 13))
+
+
+def _logged(which: str, call_id: str) -> dict:
+    from .data import load_logs
+
+    for lg in load_logs() if which == "logs" else logs_habits():
+        if lg["call_id"] == call_id:
+            return lg
+    raise KeyError(f"no logged call {call_id} in the {which}")
+
+
+def _labelled_turn(which: str, call_id: str, turn: int) -> tuple[dict, dict, dict]:
+    """(the logged call, the training example of that turn, its labels: the logged action and the rule book's)."""
+    from . import onpolicy
+
+    lg = _logged(which, call_id)
+    ex = onpolicy.label_calls([lg], select="all", name="relabel")
+    for e, m in zip(ex, ex.meta, strict=True):
+        if m["turn"] == turn:
+            return lg, e, m
+    raise KeyError(f"{call_id} has no agent turn {turn}")
+
+
+def labeller_turns(width: int = 100) -> None:
+    """You are the labeller: each logged turn as the agent heard it, up to the moment it must act."""
+    from .nb import _render_msg
+
+    for i, (which, call_id, turn) in enumerate(LABELLER_TURNS, start=1):
+        _, e, _ = _labelled_turn(which, call_id, turn)
+        print(f"Turn {i} (logged call {call_id}). What should the agent do next?")
+        for msg in e["prompt"][-4:]:
+            if msg.get("role") in ("user", "assistant", "tool"):
+                print(textwrap.fill(_render_msg(msg), width, initial_indent="  ", subsequent_indent="      "))
+        print()
+
+
+def reveal_labels(mine: dict[int, str], width: int = 100) -> None:
+    """Your label next to the two labels training can use for each turn: the logged agent's action (what copying
+    the logs teaches) and the rule book's, written from what the agent heard (what relabelling teaches); then what
+    the ledger scored for the logged call, and the truth the agent never saw."""
+    from .nb import _render_msg
+
+    for i, (which, call_id, turn) in enumerate(LABELLER_TURNS, start=1):
+        lg, e, m = _labelled_turn(which, call_id, turn)
+        sc = Scenario.from_dict(lg["scenario"])
+        lines = [f"Turn {i}:", f"you          : {(mine or {}).get(i) or '(blank)'}",
+                 f"copy label   : {m['model_action']}  (what the logged agent did)",
+                 f"relabel label: {_render_msg(e['completion'][0])}  (the rule book, from what was heard)",
+                 (f"the ledger   : the logged call ended {lg['score']['outcome'].replace('_', ' ')} "
+                  f"({lg['score']['cause']})"), f"the truth    : {_truth(sc)}"]
+        for line in lines:
+            print(textwrap.fill(line, width, subsequent_indent="               "))
+        print()
+
+
+def predict_lookalike(copy_served: float | None, relabel_served: float | None) -> None:
+    """Post your prediction before you read run 1: of 20 look-alike calls, how many will a copy adapter serve and how
+    many a relabel adapter? A blank answer posts nothing; without the room view the notebook carries on."""
+    for question, answer in (("lookalike-served-copy", copy_served), ("lookalike-served-relabel", relabel_served)):
+        if answer is None:
+            print(f"{question}: no prediction recorded (blank).")
+            continue
+        try:
+            _ws().predict(question, float(answer))
+            print(f"{question}: posted.")
+        except Exception:  # noqa: BLE001 - no room view reachable: keep the notebook running
+            print(f"{question}: the room view is not reachable from here, so nothing was posted.")
+
+
+def working_model(run1: TrainingRun) -> Agent:
+    """The model you use for the rest of the hour: your relabel adapter, or R (the organisers' relabelled-logs
+    model) when your run 1 copied the logs. Later posts carry your run 1 arm, so the room splits them."""
+    if run1.arm == "relabel":
+        ag = run1.agent()
+        print(f"Your relabel adapter carries on: {ag.model}" + (" (played by a stand-in here)" if ag.stand_in else ""))
+        return ag
+    ag = get_agent("baseline")
+    print(f"Your run 1 copied the logs, so you carry on with R, the organisers' relabelled-logs model: {ag.model}"
+          + (" (played by a stand-in here)" if ag.stand_in else "") + ".")
+    return ag
+
+
+def _my_arm() -> float | None:
+    """1 when your run 1 relabelled the logs, 0 when it copied them, None when no run 1 started here."""
+    run1 = _TRAINING.get("run 1")
+    return None if run1 is None else float(run1.arm == "relabel")
+
+
+def _whose() -> str:
+    """Whose run a post stands for: your table's in "one per table" mode, else yours."""
+    run1 = _TRAINING.get("run 1")
+    return run1.whose if run1 is not None else ""
+
+
+def _independent(entries: list[dict], recipe_prefix: str) -> list[dict]:
+    """The latest post of each independent training run: per person, or per table in "one per table" mode (a table's
+    members share one run, so their posts count once)."""
+    per_table = training_config().get("capacity") == "one per table"
+    latest: dict[str, dict] = {}
+    for e in sorted(entries, key=lambda e: str(e.get("created_at") or "")):
+        if str(e.get("recipe") or "").startswith(recipe_prefix):
+            key = f"table {e.get('table')}" if per_table else str(e.get("user"))
+            latest[key] = e
+    return list(latest.values())
+
+
+def evaluate_run2(run2: TrainingRun):
+    """Run 2 against R on the 30 locked calls with the sealed caller, paired: eligible callers served, calls with a
+    value the caller never said, and hang-ups. Waits for the run."""
+    patched = run2.agent()
+    pair = compare("baseline", patched, caller_wording=SEALED)
+    return pair
+
+
+def post_run2(pair: Pair, decision: str, patch: str) -> None:
+    """Post your table's decision on run 2 with its three numbers (both arms): "ship" or "do not ship"."""
+    decision = " ".join(str(decision or "").split()).lower()
+    if decision not in ("ship", "do not ship"):
+        print('run 2: write "ship" or "do not ship" between the quotes and run the cell again.')
+        return
+    try:
+        user = _ws().me()["user"]
+    except Exception:  # noqa: BLE001 - no room view reachable
+        print("run 2: the room view is not reachable from here, so nothing was posted.")
+        return
+    if pair.stand_in or not _own(pair.second_model, user):
+        print("run 2: not posted, because a stand-in played your patched model; the room counts only real runs.")
+        return
+    a, b, _ = pair.common()
+    na, nb_ = three_numbers(a), three_numbers(b)
+
+    def share(n: dict, k: str, of: str) -> float:
+        return round(n[k] / n[of], 4) if n[of] else 0.0
+
+    ran = [c for c in b if c.ran]
+    metrics = {"dollars_per_call": round(sum(score.PRICES.of(c.outcome) for c in ran) / len(ran), 3) if ran else 0.0,
+               "served_first": share(na, "served", "eligible"), "served_second": share(nb_, "served", "eligible"),
+               "invented_first": share(na, "invented", "ran"), "invented_second": share(nb_, "invented", "ran"),
+               "hangups_first": share(na, "hang-ups", "ran"), "hangups_second": share(nb_, "hang-ups", "ran"),
+               "ship": 1.0 if decision == "ship" else 0.0, "calls": nb_["ran"]}
+    arm = _my_arm()
+    if arm is not None:
+        metrics["arm_relabel"] = arm
+    try:
+        _ws().submit(pair.second_model, metrics, f"run2-{patch}", notes=f"{decision}; {_whose()}"[:500])
+    except Exception:  # noqa: BLE001 - keep the notebook running
+        print("run 2: the room view is not reachable from here, so nothing was posted.")
+        return
+    print(f"Posted run 2 ({patch}, {decision}): served {metrics['served_first']:.0%} -> {metrics['served_second']:.0%}, "
+          f"values never said {metrics['invented_first']:.0%} -> {metrics['invented_second']:.0%}, hang-ups "
+          f"{metrics['hangups_first']:.0%} -> {metrics['hangups_second']:.0%}.")
+
+
+def room_run2():
+    """Run 2 as the room decided it: each table's (or person's) patch, its three numbers against R on the sealed
+    caller, and ship or do not ship; then how many shipped each patch."""
+    pd = _pd()
+    try:
+        board = _ws().leaderboard()
+    except Exception:  # noqa: BLE001 - no room view reachable
+        print("The room view is not reachable from here.")
+        return None
+    entries = board.to_dict("records") if hasattr(board, "to_dict") else list(board)
+    posts = _independent(entries, "run2-")
+    rows = []
+    for e in posts:
+        def pct(k: str, e: dict = e) -> str:
+            v = _number(e.get(k))
+            return f"{100 * v:.0f}%" if v is not None else "-"
+
+        rows.append({"patch": str(e["recipe"]).removeprefix("run2-"), "decision": "ship" if e.get("ship") == 1 else
+                     "do not ship", "served": f"{pct('served_first')} -> {pct('served_second')}",
+                     "values never said": f"{pct('invented_first')} -> {pct('invented_second')}",
+                     "hang-ups": f"{pct('hangups_first')} -> {pct('hangups_second')}",
+                     "run 1 arm": {1.0: "relabel", 0.0: "copy"}.get(_number(e.get("arm_relabel")), "-")})
+    for patch in ("narrow", "mixed"):
+        mine = [r for r in rows if r["patch"] == patch]
+        print(f"{patch}: {len(mine)} run(s), {sum(r['decision'] == 'ship' for r in mine)} shipped")
+    return pd.DataFrame(rows, columns=["patch", "decision", "served", "values never said", "hang-ups", "run 1 arm"])
+
+
+def traffic_decision(calls_per_hour: float = 2000) -> None:
+    """What one correctly served caller costs at a given traffic: the fine-tuned model on as many event GPUs as the
+    traffic needs (each serving at least 11,850 calls an hour, E14) against Claude Haiku 5.5 at its list price and
+    measured tokens; each divided by the share of calls that end with an eligible caller served (sealed caller,
+    final run)."""
+    meta, e10, unseen = read_cached("cost.json"), read_cached("e10.json"), read_cached("unseen_caller.json")
+    if not all(isinstance(m, dict) for m in (meta, e10, unseen)):
+        print("pending: cost.json, e10.json or unseen_caller.json is not there yet.")
+        return
+    print(source_text(meta, "cost.json"))
+    p = meta["prices"]
+    haiku = meta["measured"]["Claude Haiku 5.5"]
+    haiku_call = (haiku["input tokens per call"] * p["haiku input per million tokens"]
+                  + haiku["output tokens per call"] * p["haiku output per million tokens"]) / 1e6
+    gpus = max(1, math.ceil(calls_per_hour / p["4b calls per gpu hour"]))
+    small_call = gpus * p["gpu per hour"] / calls_per_hour
+
+    def served(meta_: dict, key: str, cond: str) -> tuple[int, int, int]:
+        for r in meta_["rows"]:
+            match = (r.get("arm"), r.get("condition"), r.get("set")) == key if "arm" in r else \
+                (r.get("key"), r.get("condition")) == key
+            if match:
+                s = r["pooled"] if "pooled" in r else r[cond]
+                return s["served"], s["eligible"], s["calls"]
+        raise KeyError(key)
+
+    rh = served(e10, ("RH", "sealed caller", "ordinary"), "ordinary")
+    hk = served(unseen, ("haiku", "sealed caller"), "ordinary")
+    rows = {"RH (fine-tuned 4B, final run)": (small_call, rh), "Claude Haiku 5.5": (haiku_call, hk)}
+    print(f"At {calls_per_hour:,.0f} calls an hour: {gpus} event GPU(s) at ${p['gpu per hour']}/h for the fine-tuned "
+          f"model (at least {p['4b calls per gpu hour']:,} calls an hour each, E14); Haiku at list price.")
+    for name, (per_call, (s, el, calls)) in rows.items():
+        per_served = per_call * calls / s
+        print(f"- {name}: ${per_call:.5f} per call; {s} of {el} eligible callers served on the sealed caller; "
+              f"${per_served:.5f} per correctly served caller.")
+    print(f"The fine-tuned model's median reply is {haiku['reply ms median'] / meta['measured']['fine-tuned 4B']['reply ms median']:.1f} "
+          "times faster, against Haiku through the Claude CLI with thinking on (the CLI's service time).")
+
+
+def haiku_comparison() -> None:
+    """One comparison with Claude Haiku 5.5: the sealed caller, pooled over the final run's two seeds, and the best
+    single run."""
+    e10, unseen = read_cached("e10.json"), read_cached("unseen_caller.json")
+    if not isinstance(e10, dict) or not isinstance(unseen, dict):
+        print("pending: e10.json or unseen_caller.json is not there yet.")
+        return
+    print(source_text(e10, "e10.json"))
+    for d in e10.get("differences") or []:
+        if d.get("kind") == "versus" and d.get("second") == ["RH", "sealed caller"]:
+            print(f"- RH minus Claude Haiku 5.5 on the sealed caller, both seeds pooled: {difference_text(d)}")
+    rh = next(r for r in e10["rows"] if (r["arm"], r["condition"], r["set"]) == ("RH", "sealed caller", "ordinary"))
+    best_seed, best = max(rh["by_seed"].items(), key=lambda kv: kv[1]["served"] / kv[1]["eligible"])
+    hk = next(r for r in unseen["rows"] if (r.get("key"), r.get("condition")) == ("haiku", "sealed caller"))["ordinary"]
+    print(f"- The best single run, RH seed {best_seed}: {best['served']} of {best['eligible']} "
+          f"({100 * best['served'] / best['eligible']:.1f}%), against Haiku's {hk['served']} of {hk['eligible']} "
+          f"({100 * hk['served'] / hk['eligible']:.1f}%).")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -2175,7 +2462,9 @@ def cost_table():
     haiku, small = meta["measured"]["Claude Haiku 5.5"], meta["measured"]["fine-tuned 4B"]
     haiku_price = (haiku["input tokens per call"] * p["haiku input per million tokens"]
                    + haiku["output tokens per call"] * p["haiku output per million tokens"]) / 1e6
-    lo_calls, hi_calls = p["4b calls per gpu hour"]
+    # A measured floor (one number) or an estimated range (two): the price per call at full use is at most this.
+    calls = p["4b calls per gpu hour"]
+    lo_calls, hi_calls = (calls, calls) if isinstance(calls, (int, float)) else calls
     full = (p["gpu per hour"] / hi_calls, p["gpu per hour"] / lo_calls)
     share = p["low use share"]
     low = (full[0] / share, full[1] / share)
@@ -2186,12 +2475,16 @@ def cost_table():
                 "reply time, median / slowest tenth": f"{m['reply ms median']:.0f} / {m['reply ms p90']:.0f} ms",
                 "price per call": price}
 
+    def span(a: float, b: float, digits: int) -> str:
+        return f"${a:.{digits}f}" if f"{a:.{digits}f}" == f"{b:.{digits}f}" else f"${a:.{digits}f} to ${b:.{digits}f}"
+
     rows = {"Claude Haiku 5.5": row(haiku, f"${haiku_price:.4f}"),
-            "fine-tuned 4B on one GPU": row(small, f"${full[0]:.5f} to ${full[1]:.5f} at full use; ${low[0]:.4f} to "
-                                                   f"${low[1]:.4f} at {share:.0%} use")}
-    print(f"At full use the 4B costs {haiku_price / full[1]:.0f} to {haiku_price / full[0]:.0f} times less per call; "
-          f"at {share:.0%} use, {haiku_price / low[1]:.0f} to {haiku_price / low[0]:.0f} times less. Its median reply "
-          f"is {haiku['reply ms median'] / small['reply ms median']:.1f} times faster.")
+            "fine-tuned 4B on one GPU": row(small, f"at most {span(*full, 5)} at full use; at most {span(*low, 4)} at "
+                                                   f"{share:.0%} use")}
+    print(f"At full use the 4B costs at least {haiku_price / full[1]:.0f} times less per call; at {share:.0%} use, at "
+          f"least {haiku_price / low[1]:.0f} times less. Its median reply is "
+          f"{haiku['reply ms median'] / small['reply ms median']:.1f} times faster, against Haiku through the Claude CLI "
+          "with thinking on.")
     return pd.DataFrame(rows).T
 
 
@@ -2242,6 +2535,8 @@ def post_result(lever: str, pair: Pair, notes: str | None = None) -> None:
                "calls": nb_["ran"]}
     metrics["served_change"] = round(metrics["served_second"] - metrics["served_first"], 4)
     metrics["invented_change"] = round(metrics["invented_second"] - metrics["invented_first"], 4)
+    if _my_arm() is not None:
+        metrics["arm_relabel"] = _my_arm()
     try:
         _ws().submit(pair.second_model, metrics, lever,
                      notes=(notes if notes is not None else f"{pair.first_label} -> {pair.second_label}")[:500])
@@ -2442,6 +2737,7 @@ __all__ = [
     "RETRY_LINE",
     "RULE_2",
     "RULE_2_READBACK",
+    "SEALED",
     "SECOND_CHECK_REFUSAL",
     "UNSEEN",
     "WEIGHT_CHOICES",
@@ -2462,16 +2758,19 @@ __all__ = [
     "development_calls",
     "difference_text",
     "evaluate_run1",
+    "evaluate_run2",
     "final_board",
     "fix_table",
     "fresh_calls",
     "get_agent",
+    "haiku_comparison",
     "haiku_same_calls",
     "haiku_wrong_changes",
     "independent_callers",
     "invented_calls",
     "invented_values",
     "judge_of_speed",
+    "labeller_turns",
     "large_transfer_calls",
     "ledger_call",
     "lever_table",
@@ -2484,6 +2783,8 @@ __all__ = [
     "patience_rules",
     "post_result",
     "post_run1",
+    "post_run2",
+    "predict_lookalike",
     "predict_refusal",
     "prompt_with",
     "read_cached",
@@ -2492,10 +2793,12 @@ __all__ = [
     "refusal_pair",
     "rejudge_haiku",
     "retry_calls",
+    "reveal_labels",
     "room_dots",
     "room_levers",
     "room_refusals",
     "room_run1",
+    "room_run2",
     "run",
     "run_pair",
     "score_the_right_thing",
@@ -2516,10 +2819,12 @@ __all__ = [
     "stored_tuned_pair",
     "three_numbers",
     "tool_order",
+    "traffic_decision",
     "training_config",
     "training_rows",
     "unseen_full_set",
     "vote",
     "who_trains",
     "winner_pair",
+    "working_model",
 ]
