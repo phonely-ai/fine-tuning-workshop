@@ -3,25 +3,25 @@
   "logs": {
     "calls": 2000,
     "outcomes": {
-      "declined": 206,
-      "hung_up": 74,
-      "resolved": 1720
+      "declined": 208,
+      "hung_up": 63,
+      "resolved": 1729
     },
     "scores": {
-      "correct": 1600,
-      "hang_up": 75,
-      "unresolved": 47,
-      "wrong_change": 278
+      "correct": 1607,
+      "hang_up": 65,
+      "unresolved": 48,
+      "wrong_change": 280
     },
     "mistakes": {
-      "acted after verification failed": 42,
+      "acted after verification failed": 44,
       "approved a request the policy forbids": 16,
-      "asked again for information already given": 289,
+      "asked again for information already given": 291,
       "changed the account before verifying": 529,
-      "kept asking instead of refusing": 55,
+      "kept asking instead of refusing": 59,
       "skipped the second check": 45,
-      "transferred without the second check": 25,
-      "used an account number without reading it back": 950
+      "transferred without the second check": 26,
+      "used an account number without reading it back": 952
     }
   },
   "test_sets": {
@@ -29,7 +29,7 @@
     "rule_change": 50
   },
   "bytes": {
-    "logs.jsonl": 4829394
+    "logs.jsonl": 4894091
   },
-  "total_mb": 4.83
+  "total_mb": 4.89
 }
