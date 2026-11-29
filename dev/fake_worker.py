@@ -144,6 +144,7 @@ class FakeWorker:
         self._stop = asyncio.Event()
         self._registered = asyncio.Event()
         self._tasks: set[asyncio.Task[None]] = set()  # adapter loads in the background (strong references)
+        self._loading: set[str] = set()  # adapters being loaded now
 
     def stop(self) -> None:
         self._stop.set()
@@ -221,9 +222,12 @@ class FakeWorker:
         if op == "cancel_job":
             self.cancelled.add(cmd["job_id"])
         elif op == "load_adapter":  # in the background, like the real agent: heartbeats go on meanwhile
+            if cmd["adapter"] in self._loading:  # the API repeats a load not reported yet; one is enough
+                return
+            self._loading.add(cmd["adapter"])
             task = asyncio.create_task(self._load_adapter(cmd["adapter"]))
             self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
+            task.add_done_callback(lambda t, a=cmd["adapter"]: (self._tasks.discard(t), self._loading.discard(a)))
         elif op == "unload_adapter":
             await self.vllm.post(f"{self.vllm_url}/v1/unload_lora_adapter", json={"lora_name": cmd["adapter"]})
 
@@ -369,8 +373,10 @@ def main() -> None:
             headers = {"Authorization": f"Bearer {args.token}"}
             limits = httpx.Limits(max_connections=None, max_keepalive_connections=None)
             # Several API clients: one httpx pool for hundreds of workers would measure httpx, not the API.
-            api_clients = [httpx.AsyncClient(base_url=args.api.rstrip("/"), headers=headers, timeout=60,
-                                             limits=limits) for _ in range(max(1, args.count // 5))]
+            # The real worker's timeouts: archive downloads may wait their turn at the API (ARCHIVE_SENDS).
+            api_clients = [httpx.AsyncClient(base_url=args.api.rstrip("/"), headers=headers,
+                                             timeout=httpx.Timeout(300.0, connect=5.0), limits=limits)
+                           for _ in range(max(1, args.count // 5))]
             vllm_client = httpx.AsyncClient(headers=headers, timeout=60, limits=limits)
             servers = [u.strip().rstrip("/") for u in args.vllm.split(",") if u.strip()]
             workers = []

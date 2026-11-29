@@ -23,7 +23,8 @@ from .predictions import Predictions
 from .router import Router
 from .workers import WorkerRegistry
 
-ARCHIVE_SENDS = 32  # adapter archives (about 120 MB each) the API sends at once
+ARCHIVE_SENDS = 96  # adapter archives (about 120 MB each) the API sends at once: 150 at once stayed under 0.8 GB,
+# 450 at once grew the API to 9 GB; 32 queued runs' start downloads for up to 90 s at 150 workers
 
 
 class LoopLag:
