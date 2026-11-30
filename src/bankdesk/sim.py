@@ -557,7 +557,9 @@ def run_call(
             response works (see the module docstring).
         temperature: sampling temperature (0 lets the API cache Claude's answers for the room).
         switches: levers set one by one (see :class:`Switches`); they replace ``setup``, which must
-            then stay ``standard``. ``None`` keeps the behaviour of ``setup``.
+            then stay ``standard``, or be ``workflow``: the workflow's step prompts and tools with the
+            switches' other levers (guards, caller, wording...); ``prompt`` must then stay ``standard``.
+            ``None`` keeps the behaviour of ``setup``.
         trial: 0 is the scenario's own line; 1, 2, ... the same caller with fresh recognition errors
             (for reliability over repeated calls, such as pass^3).
     """
@@ -581,11 +583,13 @@ def _play(
     """:func:`run_call` with the chat function already chosen (a replay passes its own)."""
     if setup not in SETUPS:
         raise ValueError(f"unknown setup {setup!r}; choose one of {SETUPS}")
-    if switches is not None and setup != "standard":
+    if switches is not None and setup not in ("standard", "workflow"):
         raise ValueError(
             f"switches replace the setup: leave setup='standard' (Switches.from_setup({setup!r}) gives "
             "the same agent as that setup, where one exists)"
         )
+    if switches is not None and setup == "workflow" and switches.prompt != "standard":
+        raise ValueError("the workflow gives each step its own prompt: leave Switches.prompt at 'standard'")
     policy = policy or STANDARD
     sw = switches
     clock = resolve_clock(sw.clock) if sw is not None and sw.clock is not None else None
@@ -635,7 +639,10 @@ def _play(
         caller_type=sw.caller if sw is not None else "scripted",
         caller_model=sw.caller_model if sw is not None and sw.caller == "llm" else None,
     )
-    prompt = prompt_text(policy, sw.prompt) if sw is not None else system_prompt(policy, setup, step)
+    if sw is not None and setup != "workflow":
+        prompt = prompt_text(policy, sw.prompt)
+    else:
+        prompt = system_prompt(policy, setup, step)
     messages: list[dict] = [{"role": "system", "content": prompt}]
     bank.conversation = messages  # what the agent has heard, for the argument check
     first = caller.opening()
