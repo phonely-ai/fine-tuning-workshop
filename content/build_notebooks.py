@@ -266,9 +266,10 @@ audit.fix_differences(("R", "unseen"), ("R", "unseen + code check"))
 audit.fix_differences(("R", "unseen"), ("R", "unseen + no examples"))
 TABLE"""),
     md("""
-The check refuses the value, but the model does not recover; hiding the example makes it worse. Inventing a value
-when details come out of order is a habit learned from the data, not a rule the model broke: every logged caller gave
-its details when asked. Run 2 changes the data.
+The check refuses the value, but the model does not recover. Without the example the model stops copying its date,
+but passes other values the caller never said and serves fewer callers. Inventing a value when details come out of
+order is a habit learned from the data, not a rule the model broke: every logged caller gave its details when asked.
+Run 2 changes the data.
 
 ## Experiment 3, part one. Tool design: the reply at the moment of decision
 This is the refusal contest. A second break: with the built-in checks on, a transfer above the second-check amount

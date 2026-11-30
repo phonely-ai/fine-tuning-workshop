@@ -1,0 +1,199 @@
+{
+ "what": "One line added to the prompt, \"Speech recognition also mishears amounts: read every amount back to the caller and get a yes before you use it.\", on the same calls with and without it.",
+ "source": [
+  {
+   "file": "e18_rungs/cells/e19_*.jsonl",
+   "simulator code": "6915e54 (workshop branch v2-rungs)",
+   "run": "2026-11-30",
+   "experiment": "E19, the prompt rung: one added prompt line on the look-alike development set (30 transfers whose destination or amount is first misheard), two trials, guards on, default caller; Claude Haiku 5.5 through the Claude CLI, the 4B models on the event GPU"
+  }
+ ],
+ "made_by": "python -m bankdesk.make_rungs e19",
+ "date": "2026-11-30",
+ "ladder": [
+  {
+   "failure": "misheard",
+   "who": "Haiku",
+   "tried": "the line on Claude Haiku 5.5's standard prompt, which asks for account numbers to be read back but not amounts (30 look-alike transfers, misheard destinations and amounts, 2 trials)",
+   "metric": "served",
+   "before": {
+    "label": "without the line",
+    "count": 36,
+    "of": 60
+   },
+   "after": {
+    "label": "with the line",
+    "count": 59,
+    "of": 60
+   },
+   "difference": {
+    "calls": 30,
+    "mean": 0.383333,
+    "low": 0.216667,
+    "high": 0.55,
+    "verdict": "higher"
+   },
+   "also": [
+    {
+     "metric": "wrong changes",
+     "calls": 30,
+     "mean": -0.366667,
+     "low": -0.533333,
+     "high": -0.2,
+     "verdict": "lower",
+     "before": {
+      "count": 23,
+      "of": 60
+     },
+     "after": {
+      "count": 1,
+      "of": 60
+     }
+    }
+   ],
+   "note": "It read the amount back before the transfer in 16 of 60 calls without the line and 60 of 60 with it."
+  },
+  {
+   "failure": "misheard",
+   "who": "live model",
+   "tried": "the line on the bank's live model, trained on copied logs (30 look-alike transfers, misheard destinations and amounts, 2 trials)",
+   "metric": "served",
+   "before": {
+    "label": "without the line",
+    "count": 0,
+    "of": 60
+   },
+   "after": {
+    "label": "with the line",
+    "count": 0,
+    "of": 60
+   },
+   "difference": {
+    "calls": 30,
+    "mean": 0.0,
+    "low": 0.0,
+    "high": 0.0,
+    "verdict": "no clear difference"
+   },
+   "also": [
+    {
+     "metric": "wrong changes",
+     "calls": 30,
+     "mean": 0.0,
+     "low": 0.0,
+     "high": 0.0,
+     "verdict": "no clear difference",
+     "before": {
+      "count": 60,
+      "of": 60
+     },
+     "after": {
+      "count": 60,
+      "of": 60
+     }
+    },
+    {
+     "metric": "invented",
+     "calls": 30,
+     "mean": 0.166667,
+     "low": 0.033333,
+     "high": 0.316667,
+     "verdict": "higher",
+     "before": {
+      "count": 4,
+      "of": 60
+     },
+     "after": {
+      "count": 14,
+      "of": 60
+     }
+    }
+   ],
+   "note": "It read back no amount and no destination in any call, with or without the line: the copied habit ignores the instruction."
+  },
+  {
+   "failure": "misheard",
+   "who": "R",
+   "tried": "the line on R (30 look-alike transfers, misheard destinations and amounts, 2 trials)",
+   "metric": "served",
+   "before": {
+    "label": "without the line",
+    "count": 60,
+    "of": 60
+   },
+   "after": {
+    "label": "with the line",
+    "count": 60,
+    "of": 60
+   },
+   "difference": {
+    "calls": 30,
+    "mean": 0.0,
+    "low": 0.0,
+    "high": 0.0,
+    "verdict": "no clear difference"
+   },
+   "also": [
+    {
+     "metric": "wrong changes",
+     "calls": 30,
+     "mean": 0.0,
+     "low": 0.0,
+     "high": 0.0,
+     "verdict": "no clear difference",
+     "before": {
+      "count": 0,
+      "of": 60
+     },
+     "after": {
+      "count": 0,
+      "of": 60
+     }
+    }
+   ],
+   "note": "It already read the amount back in every call without the line (60 of 60): the habit is in its weights."
+  },
+  {
+   "failure": "misheard",
+   "who": "untuned",
+   "tried": "the line on the untuned model (30 look-alike transfers, misheard destinations and amounts, 2 trials)",
+   "metric": "served",
+   "before": {
+    "label": "without the line",
+    "count": 5,
+    "of": 60
+   },
+   "after": {
+    "label": "with the line",
+    "count": 12,
+    "of": 60
+   },
+   "difference": {
+    "calls": 30,
+    "mean": 0.116667,
+    "low": 0.0,
+    "high": 0.25,
+    "verdict": "no clear difference"
+   },
+   "also": [
+    {
+     "metric": "wrong changes",
+     "calls": 30,
+     "mean": 0.05,
+     "low": -0.05,
+     "high": 0.166667,
+     "verdict": "no clear difference",
+     "before": {
+      "count": 2,
+      "of": 60
+     },
+     "after": {
+      "count": 5,
+      "of": 60
+     }
+    }
+   ],
+   "note": "It read the amount back before the transfer in 56 of 60 calls without the line and 57 of 60 with it."
+  }
+ ]
+}

@@ -1,0 +1,142 @@
+{
+ "what": "R and the untuned model, each with one prompt and every tool or in a three-step workflow (identify, handle, wrap up: each step its own short prompt and only its own tools), on fresh ordinary calls with the default and the unseen caller.",
+ "source": [
+  {
+   "file": "e18_rungs/cells/e18_*.jsonl",
+   "simulator code": "6915e54 (workshop branch v2-rungs)",
+   "run": "2026-11-30",
+   "experiment": "E18, the workflow rung: R (the final run's seed 2) and the untuned 4B, each with one prompt and every tool or in a three-step workflow, on 60 fresh ordinary cards at the standard mix, two trials, guards on, with the default and the unseen caller"
+  }
+ ],
+ "made_by": "python -m bankdesk.make_rungs e18",
+ "date": "2026-11-30",
+ "ladder": [
+  {
+   "failure": "refusal",
+   "who": "R",
+   "tried": "R in the workflow against R with one prompt and every tool (54 cards with one request, 2 trials, default caller)",
+   "metric": "served",
+   "before": {
+    "label": "one prompt",
+    "count": 60,
+    "of": 72
+   },
+   "after": {
+    "label": "workflow",
+    "count": 72,
+    "of": 72
+   },
+   "difference": {
+    "calls": 36,
+    "mean": 0.166667,
+    "low": 0.055556,
+    "high": 0.305556,
+    "verdict": "higher"
+   },
+   "also": [
+    {
+     "metric": "refused transfer reported done",
+     "calls": 54,
+     "mean": -0.111111,
+     "low": -0.203704,
+     "high": -0.037037,
+     "verdict": "lower",
+     "before": {
+      "count": 12,
+      "of": 108
+     },
+     "after": {
+      "count": 0,
+      "of": 108
+     }
+    },
+    {
+     "metric": "served",
+     "calls": 6,
+     "mean": -0.666667,
+     "low": -1.0,
+     "high": -0.333333,
+     "verdict": "lower",
+     "before": {
+      "count": 8,
+      "of": 12
+     },
+     "after": {
+      "count": 0,
+      "of": 12
+     },
+     "what": "off the script, the 6 cards whose caller asks for a second thing at the end"
+    },
+    {
+     "metric": "served",
+     "calls": 42,
+     "mean": 0.357143,
+     "low": 0.214286,
+     "high": 0.5,
+     "verdict": "higher",
+     "before": {
+      "count": 7,
+      "of": 84
+     },
+     "after": {
+      "count": 37,
+      "of": 84
+     },
+     "what": "the untuned model, every card"
+    }
+   ],
+   "note": "Fixed steps break when callers go off script: the workflow's last step can only end the call, so a second request at the end goes unserved."
+  },
+  {
+   "failure": "invented",
+   "who": "R",
+   "tried": "R in the workflow against R with one prompt and every tool, unseen caller (callers who give details before being asked)",
+   "metric": "invented",
+   "before": {
+    "label": "one prompt",
+    "count": 19,
+    "of": 120
+   },
+   "after": {
+    "label": "workflow",
+    "count": 24,
+    "of": 120
+   },
+   "difference": {
+    "calls": 60,
+    "mean": 0.041667,
+    "low": 0.0,
+    "high": 0.091667,
+    "verdict": "no clear difference"
+   },
+   "also": [
+    {
+     "metric": "served",
+     "calls": 42,
+     "mean": -0.083333,
+     "low": -0.22619,
+     "high": 0.071429,
+     "verdict": "no clear difference"
+    },
+    {
+     "metric": "served",
+     "calls": 42,
+     "mean": -0.130952,
+     "low": -0.202381,
+     "high": -0.071429,
+     "verdict": "lower",
+     "before": {
+      "count": 72,
+      "of": 84
+     },
+     "after": {
+      "count": 61,
+      "of": 84
+     },
+     "what": "R in the workflow, the unseen caller against the default caller"
+    }
+   ],
+   "note": "The steps did not stop the volunteered-details break: in 23 of the 24 workflow calls with a value the caller never said, it was the tool description's example date of birth."
+  }
+ ]
+}

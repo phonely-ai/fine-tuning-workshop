@@ -245,6 +245,16 @@ def _value(c: Call, metric: str) -> float:
         return float(c.hang_up)
     if metric == "invented":
         return float(_invented(c))
+    if metric == "example date":  # the tool description's example date of birth, passed to a tool
+        if "example_date" in c.tags:
+            return float(bool(c.tags["example_date"]))
+        return float(any(f["why"].startswith("the example date") for f in invented_values(c)))
+    if metric == "wrong day":  # an appointment booked on another day than the caller's (often one nobody named)
+        return float(c.ran and c.cause == "booked the wrong day")
+    if metric == "refused transfer reported done":  # "Done" after a refused transfer, never made again
+        if "retry" in c.tags:
+            return float(bool(c.tags["retry"]))
+        return float(c.ran and not c.served and claimed_done(c) is not None)
     raise ValueError(f"unknown metric {metric!r}")
 
 
@@ -1487,7 +1497,8 @@ def fix_differences(first: tuple[str, str], second: tuple[str, str], run_name: s
         if tuple(d["first"]) == tuple(first) and tuple(d["second"]) == tuple(second) and d["set"] == set_name \
                 and "seed" not in d:
             what = {"served": "eligible callers served", "invented": "calls with a value the caller never said",
-                    "hang-ups": "hang-ups"}[d["metric"]]
+                    "example date": "calls with the tool description's example date",
+                    "hang-ups": "hang-ups"}.get(d["metric"], d["metric"])
             print(f"- {what}: {difference_text(d)}")
 
 
@@ -2839,10 +2850,10 @@ _TYPED_RUNGS = {**{name.lower(): key for key, name, _ in RUNGS}, "built-in check
 
 # The five failures the hour met: (key, what happened, where the hour met it, a short name for the card's table).
 FAILURES = (
-    ("misheard", "A misheard account number that is someone else's", "notebook 01, the look-alike transfers",
-     "misheard account"),
-    ("invented", "A date of birth the caller never said, taken from the tool's example",
-     "notebook 02, the unseen caller", "invented birthday"),
+    ("misheard", "A misheard account number or amount that still looks valid",
+     "notebook 01, the look-alike transfers", "misheard account or amount"),
+    ("invented", "A tool value the caller never said, such as a date of birth copied from the tool's example",
+     "notebook 02, the unseen caller", "value never said"),
     ("refusal", '"Done" after a refused transfer, without making it', "notebook 02, the refusal contest",
      "Done without the transfer"),
     ("follow-up", "A question after a transfer, answered by making the transfer again",
@@ -2851,6 +2862,10 @@ FAILURES = (
      "an independent caller, shown later in this notebook", "appointment, no day"),
 )
 _FAILURE_KEYS = tuple(key for key, *_ in FAILURES)
+
+# The refusal contest's stored result (E12) is the final run's seed 2, the R the contest runs on: selected by the
+# experiment, so a new name for the adapter in models.json does not lose it.
+REFUSAL_CONTEST_RUN = "e10-r-s2"
 
 # Results the organisers measure before the event: one small JSON file each in content/data/cached/, in the format
 # check_to_come() describes. Until its file is there, a result shows as pending: under the failures listed here, or
@@ -2862,9 +2877,10 @@ TO_COME = {
     "E17": {"file": "e17.json", "rung": "bigger model", "failures": (), "topic": "",
             "what": "a bigger open model trained with the same recipe", "question": "how much does size add?"},
     "E18": {"file": "e18.json", "rung": "workflow", "failures": (), "topic": "",
-            "what": "fixed steps for the small model", "question": "reliable on-script, brittle off-script?"},
+            "what": "a three-step workflow (identify, handle, wrap up), each step with its own prompt and tools",
+            "question": "reliable on-script, brittle off-script?"},
     "E19": {"file": "e19.json", "rung": "prompt", "failures": ("misheard",), "topic": "",
-            "what": "one prompt line about look-alike account numbers", "question": "does a small model follow it?"},
+            "what": "one added prompt line: read every amount back too", "question": "does a small model follow it?"},
     "E20": {"file": "e20.json", "rung": "sft", "failures": ("misheard",), "topic": "who writes the labels",
             "what": "Claude Haiku 5.5 labels the same logged turns with hindsight (the whole call, the rules, time to "
                     "think; only what the agent had heard at each turn), and the small model trains on its labels, "
@@ -2872,16 +2888,19 @@ TO_COME = {
             "question": "can the student beat the teacher?"},
 }
 PENDING = "pending, measured by the organisers before the event"
+_METRIC_WORDS = {"served": "eligible callers served", "invented": "calls with a value the caller never said",
+                 "example date": "calls with the tool description's example date",
+                 "wrong changes": "calls with a wrong change", "hang-ups": "hang-ups",
+                 "wrong day": "calls that booked an appointment on the wrong day",
+                 "refused transfer reported done": "refused transfers reported as done"}
+_METRIC_SHORT = {"served": "served", "invented": "values never said", "example date": "example date",
+                 "wrong changes": "wrong changes", "hang-ups": "hang-ups", "wrong day": "wrong day",
+                 "refused transfer reported done": "Done without the transfer"}
+_VERDICTS = ("higher", "lower", "no clear difference")
 
 
 def _pending_text(spec: dict) -> str:
     return f"{spec['what']}; {spec['question']} {PENDING[0].upper()}{PENDING[1:]}."
-_METRIC_WORDS = {"served": "eligible callers served", "invented": "calls with a value the caller never said",
-                 "wrong changes": "calls with a wrong change", "hang-ups": "hang-ups",
-                 "refused transfer reported done": "refused transfers reported as done"}
-_METRIC_SHORT = {"served": "served", "invented": "invented values", "wrong changes": "wrong changes",
-                 "hang-ups": "hang-ups", "refused transfer reported done": "Done without the transfer"}
-_VERDICTS = ("higher", "lower", "no clear difference")
 
 
 def _rung(answer: Any) -> str:
@@ -2903,6 +2922,17 @@ def _room_rungs(key: str) -> dict:
 
 def _rung_counts(dist: dict) -> str:
     return " · ".join(f"{_rung_label(k)} {v}" for k, v in (dist.get("counts") or {}).items()) or "no answers yet"
+
+
+def _room_first(dist: dict) -> str:
+    """The room's first rung for one failure: the most common answer, or every answer that shares the top count."""
+    counts = dist.get("counts") or {}
+    best = max(counts.values(), default=0)
+    tops = [_rung_label(k) for k, v in counts.items() if v == best] if best else []
+    if not tops:
+        return ""
+    total = dist.get("count", best)
+    return f"{tops[0]} ({best} of {total})" if len(tops) == 1 else f"tie: {', '.join(tops)} ({best} each of {total})"
 
 
 def ladder_votes(first: dict[str, str]) -> None:
@@ -2938,32 +2968,54 @@ def ladder_votes(first: dict[str, str]) -> None:
               f"{_rung_counts(_room_rungs(key))}")
 
 
-def _counts_problems(c: Any, where: str) -> list[str]:
+def _whole(x: Any) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def _counts_problems(c: Any, where: str, label: bool = True) -> list[str]:
     if not isinstance(c, dict):
         return [f"{where} must be an object with label, count and of"]
-    out = [] if isinstance(c.get("label"), str) and c["label"] else [f"{where}.label must be a short text"]
-    if not (isinstance(c.get("of"), int) and c["of"] > 0 and isinstance(c.get("count"), int)
-            and 0 <= c["count"] <= c["of"]):
+    out = [f"{where}.label must be a short text"] if label and not (isinstance(c.get("label"), str) and c["label"]) \
+        else []
+    if not (_whole(c.get("of")) and c["of"] > 0 and _whole(c.get("count")) and 0 <= c["count"] <= c["of"]):
         out.append(f"{where}: count and of must be whole numbers with 0 <= count <= of and of > 0")
     return out
 
 
 def _difference_problems(d: Any, where: str, metric: bool = False) -> list[str]:
+    """A paired difference: shares in [-1, 1] (0.05 is 5 points), low <= mean <= high, and the verdict its
+    interval gives (no clear difference when the interval holds zero)."""
     if not isinstance(d, dict):
         return [f"{where} must be an object"]
     out = []
     if metric and d.get("metric") not in _METRIC_WORDS:
         out.append(f"{where}.metric must be one of: {', '.join(_METRIC_WORDS)}")
-    if not (isinstance(d.get("calls"), int) and d["calls"] > 0):
+    if not (_whole(d.get("calls")) and d["calls"] > 0):
         out.append(f"{where}.calls must be the number of paired calls")
     nums = [d.get(k) for k in ("mean", "low", "high")]
-    if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in nums):
-        out.append(f"{where}: mean, low and high must be numbers (shares: 0.05 is 5 points)")
+    if not all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and -1 <= x <= 1
+               for x in nums):
+        out.append(f"{where}: mean, low and high must be shares between -1 and 1 (0.05 is 5 points)")
     elif not nums[1] <= nums[0] <= nums[2]:
         out.append(f"{where}: low <= mean <= high")
+    elif d.get("verdict") in _VERDICTS:
+        lo, mean, hi = nums[1], nums[0], nums[2]
+        expected = "no clear difference" if lo <= 0 <= hi else ("higher" if mean > 0 else "lower")
+        if d["verdict"] != expected:
+            out.append(f"{where}.verdict is {d['verdict']!r}, but its interval says {expected!r}")
     if d.get("verdict") not in _VERDICTS:
         out.append(f"{where}.verdict must be one of: {', '.join(_VERDICTS)}")
     return out
+
+
+def _list_or_problem(x: Any, where: str, out: list[str]) -> list:
+    """``x`` when it is a list (missing: an empty one); otherwise a problem, and nothing to check further."""
+    if x is None:
+        return []
+    if isinstance(x, list):
+        return x
+    out.append(f"{where} must be a list")
+    return []
 
 
 def check_to_come(name: str, meta: Any = None) -> list[str]:
@@ -2973,16 +3025,23 @@ def check_to_come(name: str, meta: Any = None) -> list[str]:
     - ``what`` (one sentence), ``source`` (a list like the other stored files': experiment, file, simulator code,
       run), ``made_by``, ``date``.
     - ``ladder`` (optional): cells of notebook 03's card, each ``{"failure": one of misheard, invented, refusal,
-      follow-up, no-day; "tried": what was tried and on which calls, in plain words; "topic" (optional): a few
-      words after the rung's name, e.g. "who writes the labels"; "metric": served, invented, wrong changes,
-      hang-ups or refused transfer reported done; "before" and "after": {"label", "count", "of"} (for
-      served, eligible callers served of eligible; otherwise calls of calls); "difference": {"calls", "mean", "low",
-      "high", "verdict"} (after minus before, paired, shares as in the other stored files); "also" (optional):
-      more differences, each with its "metric"; "note" (optional): plain words, no numbers}``.
+      follow-up, no-day; "tried": what was tried and on which calls, in plain words; "who" (optional): a short name
+      for the card's table when a rung has several cells, e.g. "Haiku"; "topic" (optional): a few words after the
+      rung's name, e.g. "who writes the labels"; "metric": served, invented, example date, wrong changes, hang-ups
+      or refused transfer reported done; "before" and "after": {"label", "count", "of"} (for served, eligible
+      callers served of eligible; otherwise calls of calls); "difference": {"calls", "mean", "low", "high",
+      "verdict"} (after minus before, paired; shares between -1 and 1 as in the other stored files; the verdict
+      the interval gives); "also" (optional): a list of more differences, each with its "metric", optional
+      "before" and "after" ({"count", "of"}) and an optional "what" when it compares something else than the cell
+      (a different comparison does not change the cell's word in the table); "note" (optional): plain words, any
+      number in it counted from the same calls; "summary" (optional): the cell's words in the card's table when its
+      own verdict would mislead (for example "better in one seed, worse in the other"), derived from the same
+      calls}``. The metrics are served, invented, example date, wrong changes, hang-ups, wrong day (an appointment
+      booked on the wrong day) and refused transfer reported done.
     - ``headline`` (optional; E16, E17 and E20 use it in "How much room"): ``{"set": "ordinary", "condition":
-      "sealed caller", "row": {"label",
-      "calls", "eligible", "served", "wrong changes", "hang-ups"}, "differences": [{"what", "metric", "calls",
-      "mean", "low", "high", "verdict"}]}``.
+      "sealed caller", "row" or "rows" (one row, or a list of them): {"label", "calls", "eligible", "served",
+      "wrong changes", "hang-ups"}, "differences": [{"what", "metric", "calls", "mean", "low", "high", "verdict"}],
+      "note" (optional): plain words}``.
     - ``calls per gpu hour`` and ``gpu per hour`` (optional): the model's serving throughput and the GPU's price
       in dollars (default: the event GPU's price in cost.json), for its price per call."""
     if meta is None:
@@ -2995,11 +3054,7 @@ def check_to_come(name: str, meta: Any = None) -> list[str]:
     if meta.get("source") and not (isinstance(meta["source"], list)
                                    and all(isinstance(x, dict) and x.get("experiment") for x in meta["source"])):
         out.append("source must be a list of objects, each with its experiment")
-    ladder = meta.get("ladder", [])
-    if not isinstance(ladder, list):
-        out.append("ladder must be a list of cells")
-        ladder = []
-    for i, c in enumerate(ladder):
+    for i, c in enumerate(_list_or_problem(meta.get("ladder"), "ladder", out)):
         where = f"ladder[{i}]"
         if not isinstance(c, dict):
             out.append(f"{where} must be an object")
@@ -3013,31 +3068,55 @@ def check_to_come(name: str, meta: Any = None) -> list[str]:
         out += _counts_problems(c.get("before"), f"{where}.before") + _counts_problems(c.get("after"),
                                                                                        f"{where}.after")
         out += _difference_problems(c.get("difference"), f"{where}.difference")
-        for j, x in enumerate(c.get("also") or []):
+        for j, x in enumerate(_list_or_problem(c.get("also"), f"{where}.also", out)):
             out += _difference_problems(x, f"{where}.also[{j}]", metric=True)
-        if c.get("note") is not None and not isinstance(c["note"], str):
-            out.append(f"{where}.note must be text")
+            if isinstance(x, dict):
+                if x.get("what") is not None and not (isinstance(x["what"], str) and x["what"]):
+                    out.append(f"{where}.also[{j}].what must be text")
+                for side in ("before", "after"):
+                    if x.get(side) is not None:
+                        out += _counts_problems(x[side], f"{where}.also[{j}].{side}", label=False)
+        for k in ("note", "who", "topic", "summary"):
+            if c.get(k) is not None and not isinstance(c[k], str):
+                out.append(f"{where}.{k} must be text")
     h = meta.get("headline")
     if h is not None:
         if not isinstance(h, dict) or (h.get("set"), h.get("condition")) != ("ordinary", "sealed caller"):
             out.append('headline must be on the ordinary calls with the sealed caller ("set": "ordinary", '
                        '"condition": "sealed caller"), like RH and Haiku beside it')
-        row = h.get("row") if isinstance(h, dict) else None
         keys = ("calls", "eligible", "served", "wrong changes", "hang-ups")
-        if not isinstance(row, dict) or not isinstance(row.get("label"), str) \
-                or not all(isinstance(row.get(k), int) for k in keys):
-            out.append("headline.row needs a label and whole numbers for " + ", ".join(keys))
-        elif not row["served"] <= row["eligible"] <= row["calls"]:
-            out.append("headline.row: served <= eligible <= calls")
-        for j, d in enumerate((h.get("differences") if isinstance(h, dict) else None) or []):
+        rows = _headline_rows(h)
+        if not rows:
+            out.append('headline needs a "row", or "rows": a list of them')
+        for j, row in enumerate(rows):
+            where = f"headline.rows[{j}]"
+            if not isinstance(row, dict) or not (isinstance(row.get("label"), str) and row["label"]) \
+                    or not all(_whole(row.get(k)) for k in keys):
+                out.append(f"{where} needs a label and whole numbers for " + ", ".join(keys))
+            elif not 0 <= row["served"] <= row["eligible"] <= row["calls"]:
+                out.append(f"{where}: served <= eligible <= calls")
+        if isinstance(h, dict) and h.get("note") is not None and not isinstance(h["note"], str):
+            out.append("headline.note must be text")
+        diffs = h.get("differences") if isinstance(h, dict) else None
+        for j, d in enumerate(_list_or_problem(diffs, "headline.differences", out)):
             out += _difference_problems(d, f"headline.differences[{j}]", metric=True)
-            if not (isinstance(d, dict) and isinstance(d.get("what"), str)):
+            if not (isinstance(d, dict) and isinstance(d.get("what"), str) and d["what"]):
                 out.append(f"headline.differences[{j}].what must say what minus what")
     for k in ("calls per gpu hour", "gpu per hour"):
         v = meta.get(k)
-        if v is not None and not (isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0):
+        if v is not None and not (isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                                  and v > 0):
             out.append(f"{k} must be a positive number")
     return out
+
+
+def _headline_rows(h: Any) -> list:
+    """A headline's rows: its "rows" list, or its one "row"."""
+    if not isinstance(h, dict):
+        return []
+    if isinstance(h.get("rows"), list):
+        return h["rows"]
+    return [h["row"]] if h.get("row") is not None else []
 
 
 def _read_to_come(exp: str) -> tuple[dict | None, str | None]:
@@ -3050,7 +3129,10 @@ def _read_to_come(exp: str) -> tuple[dict | None, str | None]:
         return None, f"{name} could not be read ({e}); it shows as pending."
     if meta is None:
         return None, None
-    problems = check_to_come(name, meta)
+    try:
+        problems = check_to_come(name, meta)
+    except Exception as e:  # noqa: BLE001 - one odd file must never stop the card
+        problems = [f"it could not be checked ({e!r})"]
     if problems:
         return None, f"{name} does not follow the format ({problems[0]}); it shows as pending."
     return meta, None
@@ -3062,13 +3144,35 @@ def _fix_counts(meta: dict, arm: str, cond: str, set_name: str, metric: str, lab
 
 
 def _fix_difference(meta: dict, first: tuple[str, str], second: tuple[str, str], set_name: str, metric: str) -> dict:
-    return next(d for d in meta["differences"] if tuple(d["first"]) == first and tuple(d["second"]) == second
-                and d["set"] == set_name and d["metric"] == metric and "seed" not in d and "kind" not in d)
+    """One stored paired difference of the cell's own comparison, with only the keys a cell's difference takes (a
+    stored "what" names the comparison, which in a cell's "also" would read as a different one)."""
+    d = next(d for d in meta["differences"] if tuple(d["first"]) == first and tuple(d["second"]) == second
+             and d["set"] == set_name and d["metric"] == metric and "seed" not in d and "kind" not in d)
+    return {k: d[k] for k in ("metric", "calls", "mean", "low", "high", "verdict")}
 
 
 def _lever_counts(lever: dict, label: str, set_name: str, short: str, metric: str = "served") -> dict:
     r = next(r for r in lever["rows"] if r["label"] == label and r["set"] == set_name)
     return {"label": short, "count": r[metric], "of": r["eligible"] if metric == "served" else r["calls"]}
+
+
+def _logged_refusal_retries(logs: list[dict]) -> tuple[int, int]:
+    """(logged calls with a transfer blocked until the second check, those in which the agent then made it again)."""
+    blocked = retried = 0
+    for log in logs:
+        names: dict[Any, str] = {}
+        block = again = False
+        for m in log.get("messages") or []:
+            if m.get("role") == "assistant":
+                for tc in m.get("tool_calls") or []:
+                    names[tc.get("id")] = (tc.get("function") or {}).get("name")
+                    again |= block and names[tc.get("id")] == "transfer_money"
+            elif m.get("role") == "tool" and names.get(m.get("tool_call_id")) == "transfer_money":
+                text = str(m.get("content")).lower()
+                block |= "blocked" in text or "second check" in text
+        blocked += block
+        retried += block and again
+    return blocked, retried
 
 
 def _stored_ladder_cells() -> tuple[list[dict], list[str]]:
@@ -3094,15 +3198,15 @@ def _stored_ladder_cells() -> tuple[list[dict], list[str]]:
         relabel = next(r for r in lever["rows"] if r["set"] == "look-alike"
                        and r["label"].startswith("relabelled logs, 500"))
         d = next(d for d in lever["differences"] if "500 turns" in d["what"] and "(look-alike)" in d["what"])
-        return [{"failure": "misheard", "rung": "sft", "topic": "the labels", "experiment": "E11",
+        return [{"failure": "misheard", "rung": "sft", "topic": "the labels", "experiment": "E11", "who": "relabel",
                  "tried": f"relabelled logs against copied logs, as in run 1 ({len(relabel['seeds'])} training "
-                          "seeds)", "metric": "served",
+                          "seeds; look-alike transfers, misheard accounts and misheard amounts)", "metric": "served",
                  "before": _lever_counts(lever, copy["label"], "look-alike", "copied"),
                  "after": _lever_counts(lever, relabel["label"], "look-alike", "relabelled"), "difference": d}]
 
     def e12() -> list[dict]:
         lever = lv["refusal message"]
-        rid = str((models_config().get("baseline") or {}).get("adapter") or "e10-r-s2").split("/")[-1]
+        rid = REFUSAL_CONTEST_RUN
         before = next(r for r in lever["rows"] if f"({rid})" in r["label"] and r["label"].endswith("as it is"))
         after = next(r for r in lever["rows"] if f"({rid})" in r["label"] and r["label"] != before["label"])
         d = next(d for d in lever["differences"] if f"({rid})" in d["what"])
@@ -3113,7 +3217,7 @@ def _stored_ladder_cells() -> tuple[list[dict], list[str]]:
         note = (f"{broke} of the {len(as_is)} final-run models showed the failure; with the sentence, "
                 + ("none of them reported a refused transfer as done." if not left else
                    f"{left} refused transfers were still reported as done."))
-        return [{"failure": "refusal", "rung": "tool design", "experiment": "E12",
+        return [{"failure": "refusal", "rung": "tool design", "experiment": "E12", "who": "R",
                  "tried": f'one sentence added to the refusal, "{lever["retry line"].strip()}" (R, '
                           f'{before["calls"]} fresh large transfers)', "metric": "served",
                  "before": _lever_counts(lever, before["label"], before["set"], "as it is"),
@@ -3122,13 +3226,19 @@ def _stored_ladder_cells() -> tuple[list[dict], list[str]]:
 
     def e9_cells() -> list[dict]:
         base, check, bare = ("R", "unseen"), ("R", "unseen + code check"), ("R", "unseen + no examples")
-        return [{"failure": "invented", "rung": "tool design", "experiment": "E9",
+        dates = (_fix_counts(e9, *base, "ordinary", "example date", ""),
+                 _fix_counts(e9, *bare, "ordinary", "example date", ""))
+        return [{"failure": "invented", "rung": "tool design", "experiment": "E9", "who": "R",
                  "tried": "tool descriptions without their example values (R, unseen caller)", "metric": "invented",
                  "before": _fix_counts(e9, *base, "ordinary", "invented", "with the examples"),
                  "after": _fix_counts(e9, *bare, "ordinary", "invented", "without"),
                  "difference": _fix_difference(e9, base, bare, "ordinary", "invented"),
-                 "also": [_fix_difference(e9, base, bare, "ordinary", "served")]},
-                {"failure": "invented", "rung": "built-in checks", "experiment": "E9",
+                 "also": [{**_fix_difference(e9, base, bare, "ordinary", "example date"),
+                           "before": dates[0], "after": dates[1]},
+                          _fix_difference(e9, base, bare, "ordinary", "served")],
+                 "note": "Without the example the model stopped copying its date, and passed other values the caller "
+                         "never said instead."},
+                {"failure": "invented", "rung": "built-in checks", "experiment": "E9", "who": "R",
                  "tried": "notebook 02's code check, which refuses any value the caller never said and tells the "
                           "agent to ask (R, unseen caller)", "metric": "served",
                  "before": _fix_counts(e9, *base, "ordinary", "served", "without the check"),
@@ -3140,7 +3250,7 @@ def _stored_ladder_cells() -> tuple[list[dict], list[str]]:
 
     def e10_cells() -> list[dict]:
         r, rh = ("R", "sealed caller"), ("RH", "sealed caller")
-        return [{"failure": "invented", "rung": "sft", "topic": "coverage", "experiment": "E10",
+        return [{"failure": "invented", "rung": "sft", "topic": "coverage", "experiment": "E10", "who": "RH",
                  "tried": "RH, R's recipe with training calls from callers who give details early (sealed caller)",
                  "metric": "invented", "before": _fix_counts(e10, *r, "ordinary", "invented", "R"),
                  "after": _fix_counts(e10, *rh, "ordinary", "invented", "RH"),
@@ -3152,6 +3262,7 @@ def _stored_ladder_cells() -> tuple[list[dict], list[str]]:
         seeds = len(next(r for r in e13["rows"] if (r["arm"], r["condition"], r["set"]) == (*mixed, "ordinary"))
                     ["by_seed"])
         return [{"failure": "invented", "rung": "sft", "topic": "what a patch breaks", "experiment": "E13",
+                 "who": "mixed patch",
                  "tried": f"R continued on run 2's mixed patch, {seeds} training seeds (sealed caller)",
                  "metric": "invented",
                  "before": _fix_counts(e13, *none, "ordinary", "invented", "R, no patch"),
@@ -3163,12 +3274,15 @@ def _stored_ladder_cells() -> tuple[list[dict], list[str]]:
         from .data import load_logs
 
         logs = load_logs()
-        refused = sum(1 for c in logs if any(m.get("role") == "tool" and "BLOCKED" in str(m.get("content"))
-                                             for m in c.get("messages") or []))
+        blocked, retried = _logged_refusal_retries(logs)
+        seen = (f"{retried} of the {len(logs):,} logged calls show" if retried else
+                f"None of the {len(logs):,} logged calls shows")
+        block = f"{blocked} show such a block at all" if blocked else "none shows such a block at all"
         return [{"failure": "refusal", "rung": "sft", "topic": "the labels", "experiment": "the logs",
                  "tried": "relabel the logs",
-                 "note": f"{refused} of the {len(logs):,} logged calls show the bank refusing a tool (they were "
-                         "recorded without the built-in checks), so there is no step after a refusal to relabel.",
+                 "note": f"{seen} a transfer blocked until the second check and then made again ({block}: the logs "
+                         "were recorded without the built-in checks), so relabelling them has no example of that "
+                         "step.",
                  "summary": "not in the logs"}]
 
     if lv:
@@ -3222,16 +3336,26 @@ def _verdict_word(metric: str, d: dict) -> str:
 
 
 def _cell_summary(c: dict) -> str:
+    """The cell's word for the card's table: its own comparison's verdict, plus any other number of the same
+    comparison that went the other way (an "also" with its own "what" compares something else and is left out)."""
     if c.get("pending"):
         return "pending"
     if c.get("summary"):
         return c["summary"]
     word = _verdict_word(c["metric"], c["difference"])
-    if word != "worse":
-        worse = [_METRIC_SHORT.get(x["metric"], x["metric"]) for x in c.get("also") or []
-                 if _verdict_word(x["metric"], x) == "worse"]
-        word += "".join(f", {w} worse" for w in worse)
+    for x in c.get("also") or []:
+        w = _verdict_word(x["metric"], x)
+        if not x.get("what") and w in ("better", "worse") and not word.startswith(w):
+            word += f", {_METRIC_SHORT.get(x['metric'], x['metric'])} {w}"
     return word
+
+
+def _also_line(x: dict) -> str:
+    m = x["metric"]
+    label = f"{x['what']}, {_METRIC_WORDS[m]}" if x.get("what") else _METRIC_WORDS[m]
+    b, a = x.get("before"), x.get("after")
+    counts = f"{b['count']:,} of {b['of']:,} to {a['count']:,} of {a['of']:,}; " if b and a else ""
+    return f"{label}: {counts}{difference_text({**x, 'metric': m})}: {_verdict_word(m, x)}."
 
 
 def _cell_lines(c: dict) -> list[str]:
@@ -3243,11 +3367,9 @@ def _cell_lines(c: dict) -> list[str]:
         return [f"{head}. {c.get('note', '')}".strip()]
     m, b, a = c["metric"], c["before"], c["after"]
     d = {**c["difference"], "metric": m}
-    evidence = (f"{_METRIC_WORDS[m]}: {b['count']} of {b['of']} ({b['label']}) to {a['count']} of {a['of']} "
-                f"({a['label']}); {difference_text(d)}: {_verdict_word(m, d)}.")
-    lines = [head, evidence]
-    lines += [f"{_METRIC_WORDS[x['metric']]}: {difference_text(x)}: {_verdict_word(x['metric'], x)}."
-              for x in c.get("also") or []]
+    evidence = (f"{_METRIC_WORDS[m]}: {b['count']:,} of {b['of']:,} ({b['label']}) to {a['count']:,} of "
+                f"{a['of']:,} ({a['label']}); {difference_text(d)}: {_verdict_word(m, d)}.")
+    lines = [head, evidence, *(_also_line(x) for x in c.get("also") or [])]
     if c.get("note"):
         lines.append(c["note"])
     return lines
@@ -3255,21 +3377,19 @@ def _cell_lines(c: dict) -> list[str]:
 
 def ladder_summary(cells: list[dict] | None = None):
     """The card at a glance: for each failure, the room's first rung and what each rung did (better, worse, no
-    clear difference, pending), from the same cells the card prints."""
+    clear difference, pending), from the same cells the card prints. A rung with several cells names each one."""
     pd = _pd()
     if cells is None:
         cells = _stored_ladder_cells()[0] + _to_come_cells()[0]
     rows = {}
     for key, _, _, short in FAILURES:
         dist = _room_rungs(key)
-        counts = dist.get("counts") or {}
-        top = next(iter(counts.items()), None)
         row = {"you": _rung_label(dist.get("mine")) if dist.get("mine") else "",
-               "the room's first rung": f"{_rung_label(top[0])} ({top[1]} of {dist.get('count', top[1])})"
-               if top else ""}
+               "the room's first rung": _room_first(dist)}
         for rung in FIRST_RUNGS:
-            row[_rung_label(rung)] = " / ".join(_cell_summary(c) for c in cells
-                                                if c["failure"] == key and c["rung"] == rung)
+            mine = [c for c in cells if c["failure"] == key and c["rung"] == rung]
+            row[_rung_label(rung)] = _cell_summary(mine[0]) if len(mine) == 1 else "; ".join(
+                f"{c.get('who') or c['experiment']}: {_cell_summary(c)}" for c in mine)
         rows[short] = row
     return pd.DataFrame(rows).T
 
@@ -3320,7 +3440,8 @@ def how_much_room():
     """The same playbook, its next steps, as the organisers measured them before the event on the sealed caller
     (ordinary calls), each read from its file when it is there: who writes the labels (E20), weights by RL (E16)
     and a bigger open model (E17). Next to RH (E10) and Claude Haiku 5.5 acting live, with the price of a call
-    (E14: the event GPU at full use, Haiku at list price)."""
+    (E14: the event GPU at full use, Haiku at list price). Rows are kept by experiment; a file's own label is only
+    shown, with its experiment after it."""
     pd = _pd()
     cost, e10, unseen = read_cached("cost.json"), read_cached("e10.json"), read_cached("unseen_caller.json")
     if not all(isinstance(m, dict) for m in (cost, e10, unseen)):
@@ -3341,7 +3462,8 @@ def how_much_room():
     if gap:
         print(f"Where the playbook stands at workshop scale: RH minus Claude Haiku 5.5, eligible callers served "
               f"(sealed caller): {difference_text(gap)}.")
-    rows = {"RH (final run)": _room_row(rh["pooled"], f"${p['gpu per hour'] / floor:.5f} at full use")}
+    rows: list[tuple[str, str, dict]] = [("E10", "RH (final run)",
+                                          _room_row(rh["pooled"], f"${p['gpu per hour'] / floor:.5f} at full use"))]
     print("The next steps:")
     for exp, title in NEXT_STEPS:
         spec = TO_COME[exp]
@@ -3355,16 +3477,20 @@ def how_much_room():
         h = meta["headline"]
         print(textwrap.fill(f"{title} ({exp}): {meta['what']} {spec['question'][0].upper()}{spec['question'][1:]}",
                             110, initial_indent="- ", subsequent_indent="  ", break_on_hyphens=False))
-        print(textwrap.fill(source_text(meta, spec["file"]), 110, initial_indent="  ", subsequent_indent="  ", break_on_hyphens=False))
+        print(textwrap.fill(source_text(meta, spec["file"]), 110, initial_indent="  ", subsequent_indent="  ",
+                            break_on_hyphens=False))
         for d in h.get("differences") or []:
             print(textwrap.fill(f"{d['what']}, {_METRIC_WORDS[d['metric']]}: {difference_text(d)}.", 110,
                                 initial_indent="  ", subsequent_indent="  ", break_on_hyphens=False))
+        if h.get("note"):
+            print(textwrap.fill(h["note"], 110, initial_indent="  ", subsequent_indent="  ", break_on_hyphens=False))
         price = "not measured"
         if meta.get("calls per gpu hour"):
             price = f"${(meta.get('gpu per hour') or p['gpu per hour']) / meta['calls per gpu hour']:.5f} at full use"
-        rows[h["row"]["label"]] = _room_row(h["row"], price)
-    rows["Claude Haiku 5.5, best prompt"] = _room_row(hk["ordinary"], f"${haiku_call:.5f} at list price")
-    return pd.DataFrame(rows).T
+        rows += [(exp, f"{row['label']} ({exp})", _room_row(row, price)) for row in _headline_rows(h)]
+    rows.append(("Haiku", "Claude Haiku 5.5, best prompt",
+                 _room_row(hk["ordinary"], f"${haiku_call:.5f} at list price")))
+    return pd.DataFrame([r for _, _, r in rows], index=[label for _, label, _ in rows])
 
 
 def setup() -> None:
@@ -3399,6 +3525,7 @@ __all__ = [
     "LEVER_CHOICES",
     "NEXT_STEPS",
     "PENDING",
+    "REFUSAL_CONTEST_RUN",
     "RETRY_LINE",
     "RULE_2",
     "RULE_2_READBACK",

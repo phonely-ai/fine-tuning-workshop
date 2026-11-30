@@ -351,7 +351,7 @@ def fix_run(store: dict[tuple, list], source: dict, what: str, today: str) -> di
             first, second = store.get((a_arm, a_cond, s)), store.get((b_arm, b_cond, s))
             if not first or not second:
                 continue
-            for metric in ("served", "invented", "hang-ups"):
+            for metric in ("served", "invented", "example date", "hang-ups"):
                 diffs.append(difference(f"{b_arm} ({b_cond}) minus {a_arm} ({a_cond}), {SET_NAMES[s]}", first, second,
                                         metric, first=[a_arm, a_cond], second=[b_arm, b_cond], set=SET_NAMES[s]))
     seeds = sorted({c.seed for calls in store.values() for c in calls})

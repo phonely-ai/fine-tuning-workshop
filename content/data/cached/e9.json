@@ -9,7 +9,7 @@
   }
  ],
  "made_by": "python -m bankdesk.make_cached",
- "date": "2026-11-29",
+ "date": "2026-11-30",
  "rows": [
   {
    "arm": "R",
@@ -1830,6 +1830,24 @@
     "unseen + code check"
    ],
    "set": "ordinary",
+   "metric": "example date",
+   "calls": 200,
+   "mean": 0.0025,
+   "low": 0.0,
+   "high": 0.0075,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "R (unseen + code check) minus R (unseen), ordinary",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R",
+    "unseen + code check"
+   ],
+   "set": "ordinary",
    "metric": "hang-ups",
    "calls": 200,
    "mean": 0.0,
@@ -1867,6 +1885,24 @@
    ],
    "set": "look-alike",
    "metric": "invented",
+   "calls": 60,
+   "mean": -0.008333,
+   "low": -0.025,
+   "high": 0.0,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "R (unseen + code check) minus R (unseen), look-alike",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R",
+    "unseen + code check"
+   ],
+   "set": "look-alike",
+   "metric": "example date",
    "calls": 60,
    "mean": -0.008333,
    "low": -0.025,
@@ -1938,6 +1974,24 @@
     "unseen + no examples"
    ],
    "set": "ordinary",
+   "metric": "example date",
+   "calls": 200,
+   "mean": -0.085,
+   "low": -0.1125,
+   "high": -0.06,
+   "verdict": "lower"
+  },
+  {
+   "what": "R (unseen + no examples) minus R (unseen), ordinary",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R",
+    "unseen + no examples"
+   ],
+   "set": "ordinary",
    "metric": "hang-ups",
    "calls": 200,
    "mean": 0.0125,
@@ -1980,6 +2034,24 @@
    "low": 0.008333,
    "high": 0.133333,
    "verdict": "higher"
+  },
+  {
+   "what": "R (unseen + no examples) minus R (unseen), look-alike",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R",
+    "unseen + no examples"
+   ],
+   "set": "look-alike",
+   "metric": "example date",
+   "calls": 60,
+   "mean": -0.066667,
+   "low": -0.116667,
+   "high": -0.025,
+   "verdict": "lower"
   },
   {
    "what": "R (unseen + no examples) minus R (unseen), look-alike",
@@ -2046,6 +2118,24 @@
     "unseen"
    ],
    "set": "ordinary",
+   "metric": "example date",
+   "calls": 200,
+   "mean": -0.085,
+   "low": -0.1125,
+   "high": -0.06,
+   "verdict": "lower"
+  },
+  {
+   "what": "RH (unseen) minus R (unseen), ordinary",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "RH",
+    "unseen"
+   ],
+   "set": "ordinary",
    "metric": "hang-ups",
    "calls": 200,
    "mean": -0.0425,
@@ -2083,6 +2173,24 @@
    ],
    "set": "look-alike",
    "metric": "invented",
+   "calls": 60,
+   "mean": -0.066667,
+   "low": -0.116667,
+   "high": -0.025,
+   "verdict": "lower"
+  },
+  {
+   "what": "RH (unseen) minus R (unseen), look-alike",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "RH",
+    "unseen"
+   ],
+   "set": "look-alike",
+   "metric": "example date",
    "calls": 60,
    "mean": -0.066667,
    "low": -0.116667,
@@ -2154,6 +2262,24 @@
     "unseen"
    ],
    "set": "ordinary",
+   "metric": "example date",
+   "calls": 200,
+   "mean": -0.085,
+   "low": -0.1125,
+   "high": -0.06,
+   "verdict": "lower"
+  },
+  {
+   "what": "RHW (unseen) minus R (unseen), ordinary",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "RHW",
+    "unseen"
+   ],
+   "set": "ordinary",
    "metric": "hang-ups",
    "calls": 200,
    "mean": -0.0475,
@@ -2191,6 +2317,24 @@
    ],
    "set": "look-alike",
    "metric": "invented",
+   "calls": 60,
+   "mean": -0.066667,
+   "low": -0.116667,
+   "high": -0.025,
+   "verdict": "lower"
+  },
+  {
+   "what": "RHW (unseen) minus R (unseen), look-alike",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "RHW",
+    "unseen"
+   ],
+   "set": "look-alike",
+   "metric": "example date",
    "calls": 60,
    "mean": -0.066667,
    "low": -0.116667,
@@ -2262,6 +2406,24 @@
     "unseen"
    ],
    "set": "ordinary",
+   "metric": "example date",
+   "calls": 200,
+   "mean": -0.0675,
+   "low": -0.1,
+   "high": -0.0375,
+   "verdict": "lower"
+  },
+  {
+   "what": "R+patch (unseen) minus R (unseen), ordinary",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R+patch",
+    "unseen"
+   ],
+   "set": "ordinary",
    "metric": "hang-ups",
    "calls": 200,
    "mean": 0.08,
@@ -2299,6 +2461,24 @@
    ],
    "set": "look-alike",
    "metric": "invented",
+   "calls": 60,
+   "mean": -0.058333,
+   "low": -0.1,
+   "high": -0.025,
+   "verdict": "lower"
+  },
+  {
+   "what": "R+patch (unseen) minus R (unseen), look-alike",
+   "first": [
+    "R",
+    "unseen"
+   ],
+   "second": [
+    "R+patch",
+    "unseen"
+   ],
+   "set": "look-alike",
+   "metric": "example date",
    "calls": 60,
    "mean": -0.058333,
    "low": -0.1,
@@ -2370,6 +2550,24 @@
     "default caller"
    ],
    "set": "ordinary",
+   "metric": "example date",
+   "calls": 200,
+   "mean": 0.0,
+   "low": 0.0,
+   "high": 0.0,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "RH (default caller) minus R (default caller), ordinary",
+   "first": [
+    "R",
+    "default caller"
+   ],
+   "second": [
+    "RH",
+    "default caller"
+   ],
+   "set": "ordinary",
    "metric": "hang-ups",
    "calls": 200,
    "mean": -0.055,
@@ -2407,6 +2605,24 @@
    ],
    "set": "look-alike",
    "metric": "invented",
+   "calls": 60,
+   "mean": 0.0,
+   "low": 0.0,
+   "high": 0.0,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "RH (default caller) minus R (default caller), look-alike",
+   "first": [
+    "R",
+    "default caller"
+   ],
+   "second": [
+    "RH",
+    "default caller"
+   ],
+   "set": "look-alike",
+   "metric": "example date",
    "calls": 60,
    "mean": 0.0,
    "low": 0.0,
@@ -2478,6 +2694,24 @@
     "default caller"
    ],
    "set": "ordinary",
+   "metric": "example date",
+   "calls": 200,
+   "mean": 0.0,
+   "low": 0.0,
+   "high": 0.0,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "R+patch (default caller) minus R (default caller), ordinary",
+   "first": [
+    "R",
+    "default caller"
+   ],
+   "second": [
+    "R+patch",
+    "default caller"
+   ],
+   "set": "ordinary",
    "metric": "hang-ups",
    "calls": 200,
    "mean": 0.015,
@@ -2515,6 +2749,24 @@
    ],
    "set": "look-alike",
    "metric": "invented",
+   "calls": 60,
+   "mean": 0.0,
+   "low": 0.0,
+   "high": 0.0,
+   "verdict": "no clear difference"
+  },
+  {
+   "what": "R+patch (default caller) minus R (default caller), look-alike",
+   "first": [
+    "R",
+    "default caller"
+   ],
+   "second": [
+    "R+patch",
+    "default caller"
+   ],
+   "set": "look-alike",
+   "metric": "example date",
    "calls": 60,
    "mean": 0.0,
    "low": 0.0,

@@ -177,7 +177,8 @@ small `--users`; `--laptop` checks the runner itself with no service at all.
    `.venv/bin/python -m bankdesk.make_cached --runs <runs folder>` (every file names its source and date);
 4. the results still to come, `content/data/cached/e16.json` to `e20.json` (weights by RL, a bigger model, a
    workflow, a prompt line, a frontier model as the labeller), one small file each. Notebook 03's ladder card and
-   "How much room" show each when its file is there and say "pending" until then. Check a file first:
+   "How much room" show each when its file is there and say "pending" until then. Write one from its call files
+   with `.venv/bin/python -m bankdesk.make_rungs e16 e17 e18 e19 --runs <runs folder>` (E16 to E19 are in). Check a file:
    `.venv/bin/python -c 'from bankdesk import audit; print(audit.check_to_come("e16.json"))'` prints `[]` when it
    follows the format (in the docstring of `check_to_come`).
 

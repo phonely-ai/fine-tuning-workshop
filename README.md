@@ -120,7 +120,9 @@ date; `python -m bankdesk.make_cached` writes them). `content/data/cached/models
 adapters the notebooks run (the live model, R and RH), and `content/data/cached/training.json` the attendees' two
 training runs (data, size, minutes, settings). `e16.json` to `e20.json` there are results still to come (weights by RL,
 a bigger model, a workflow, a prompt line, a frontier model as the labeller): notebook 03 shows each when its file
-is there and "pending" until then; `audit.check_to_come("e16.json")` checks a file against the format. Training and serving only see JSONL files and model names, so the content can change
+is there and "pending" until then. `python -m bankdesk.make_rungs e16 e17 e18 e19 --runs <runs folder>` writes them
+from the organisers' call files (E16 to E19 are in), and `audit.check_to_come("e16.json")` checks a file against the
+format. Training and serving only see JSONL files and model names, so the content can change
 up to the morning of the event. `./workshop content` publishes new notebooks or data, and `./workshop update-hub` publishes code
 changes (including `src/bankdesk/`). People already working pull new notebooks with
 `workshop.update_notebooks()` without losing their edits.

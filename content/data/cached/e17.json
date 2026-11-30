@@ -1,0 +1,243 @@
+{
+ "what": "Qwen3-14B trained on R's and RH's data with the same draws as the 4B, two training seeds. Its price per call was not measured on the event GPU.",
+ "source": [
+  {
+   "file": "a3-e17-14b-s1/exp/e17_calls.jsonl and a3-e17-14b/exp/e17_calls.jsonl, with the 4B's E10 and E11 calls and Haiku's e1_haiku/locked_calls.jsonl",
+   "simulator code": "70798c3 (workshop v2)",
+   "run": "2026-11-30",
+   "experiment": "E17, the same recipes on a bigger open model: Qwen3-14B trained on R's and RH's data with the same draws as E10, training seeds 1 and 2; the locked ordinary set with the default, unseen and sealed callers, guards on, one trial per seed, the caller's patience on the 4B's clock; against the 4B's stored E10 rows (same seeds) and Haiku 5.5's (three trials)"
+  }
+ ],
+ "made_by": "python -m bankdesk.make_rungs e17",
+ "date": "2026-11-30",
+ "ladder": [
+  {
+   "failure": "invented",
+   "who": "R",
+   "tried": "R's recipe on a bigger open model against the 4B, the same training draws, seeds 1 and 2 (sealed caller)",
+   "metric": "invented",
+   "before": {
+    "label": "the 4B",
+    "count": 55,
+    "of": 400
+   },
+   "after": {
+    "label": "the 14B",
+    "count": 30,
+    "of": 400
+   },
+   "difference": {
+    "calls": 200,
+    "mean": -0.0625,
+    "low": -0.095,
+    "high": -0.0325,
+    "verdict": "lower"
+   },
+   "also": [
+    {
+     "metric": "invented",
+     "calls": 200,
+     "mean": 0.11,
+     "low": 0.06,
+     "high": 0.16,
+     "verdict": "higher",
+     "before": {
+      "count": 7,
+      "of": 200
+     },
+     "after": {
+      "count": 29,
+      "of": 200
+     },
+     "what": "training seed 1 alone"
+    },
+    {
+     "metric": "invented",
+     "calls": 200,
+     "mean": -0.235,
+     "low": -0.295,
+     "high": -0.175,
+     "verdict": "lower",
+     "before": {
+      "count": 48,
+      "of": 200
+     },
+     "after": {
+      "count": 1,
+      "of": 200
+     },
+     "what": "training seed 2 alone"
+    },
+    {
+     "metric": "invented",
+     "calls": 200,
+     "mean": -0.075,
+     "low": -0.1025,
+     "high": -0.05,
+     "verdict": "lower",
+     "before": {
+      "count": 30,
+      "of": 400
+     },
+     "after": {
+      "count": 0,
+      "of": 400
+     },
+     "what": "on the 14B, RH's data (with callers who give details early) against R's"
+    }
+   ],
+   "note": "Size moved the break from one training seed to the other; RH's data removed it in both 14B seeds (0 of 400 calls). Size does not fix coverage.",
+   "summary": "better in one seed, worse in the other"
+  },
+  {
+   "failure": "no-day",
+   "who": "R",
+   "tried": "R's recipe on the bigger model against the 4B, seeds 1 and 2, default, unseen and sealed callers (a caller who adds an appointment without naming a day)",
+   "metric": "wrong day",
+   "before": {
+    "label": "the 4B",
+    "count": 21,
+    "of": 1200
+   },
+   "after": {
+    "label": "the 14B",
+    "count": 58,
+    "of": 1200
+   },
+   "difference": {
+    "calls": 200,
+    "mean": 0.030833,
+    "low": 0.0175,
+    "high": 0.045833,
+    "verdict": "higher"
+   },
+   "also": [
+    {
+     "metric": "wrong day",
+     "calls": 200,
+     "mean": 0.06,
+     "low": 0.033333,
+     "high": 0.088333,
+     "verdict": "higher",
+     "before": {
+      "count": 21,
+      "of": 600
+     },
+     "after": {
+      "count": 57,
+      "of": 600
+     },
+     "what": "training seed 2 alone"
+    },
+    {
+     "metric": "wrong day",
+     "calls": 200,
+     "mean": 0.016667,
+     "low": 0.009167,
+     "high": 0.025833,
+     "verdict": "higher",
+     "before": {
+      "count": 0,
+      "of": 1200
+     },
+     "after": {
+      "count": 20,
+      "of": 1200
+     },
+     "what": "RH's recipe at both sizes"
+    }
+   ],
+   "note": "A caller who adds an appointment without naming a day gets one the model picked, at either size: a bigger model does not fix it."
+  }
+ ],
+ "headline": {
+  "set": "ordinary",
+  "condition": "sealed caller",
+  "rows": [
+   {
+    "label": "Qwen3-14B R, seeds 1 and 2",
+    "calls": 400,
+    "eligible": 286,
+    "served": 247,
+    "wrong changes": 19,
+    "hang-ups": 4,
+    "invented": 30
+   },
+   {
+    "label": "Qwen3-14B RH, seeds 1 and 2",
+    "calls": 400,
+    "eligible": 286,
+    "served": 269,
+    "wrong changes": 3,
+    "hang-ups": 3,
+    "invented": 0
+   }
+  ],
+  "differences": [
+   {
+    "metric": "served",
+    "calls": 143,
+    "mean": -0.027972,
+    "low": -0.083916,
+    "high": 0.027972,
+    "verdict": "no clear difference",
+    "what": "Qwen3-14B R minus the 4B's R (same seeds)"
+   },
+   {
+    "metric": "served",
+    "calls": 143,
+    "mean": 0.031469,
+    "low": 0.0,
+    "high": 0.059441,
+    "verdict": "no clear difference",
+    "what": "Qwen3-14B RH minus the 4B's RH (same seeds)"
+   },
+   {
+    "metric": "served",
+    "calls": 143,
+    "mean": -0.10373,
+    "low": -0.148019,
+    "high": -0.062937,
+    "verdict": "lower",
+    "what": "Qwen3-14B R minus Claude Haiku 5.5 (its three trials averaged within a caller)"
+   },
+   {
+    "metric": "served",
+    "calls": 143,
+    "mean": -0.026807,
+    "low": -0.059441,
+    "high": 0.003497,
+    "verdict": "no clear difference",
+    "what": "Qwen3-14B RH minus Claude Haiku 5.5"
+   },
+   {
+    "metric": "served",
+    "calls": 143,
+    "mean": -0.009324,
+    "low": -0.048951,
+    "high": 0.027972,
+    "verdict": "no clear difference",
+    "what": "the best run, 4B RH seed 2, minus Claude Haiku 5.5"
+   },
+   {
+    "metric": "served",
+    "calls": 143,
+    "mean": 0.004662,
+    "low": -0.02331,
+    "high": 0.032634,
+    "verdict": "no clear difference",
+    "what": "the best run, 14B RH seed 2, minus Claude Haiku 5.5"
+   },
+   {
+    "metric": "served",
+    "calls": 143,
+    "mean": 0.613054,
+    "low": 0.5338,
+    "high": 0.689977,
+    "verdict": "higher",
+    "what": "before any training, default caller: the untuned 14B (99 and 101 of 143, two runs) minus the untuned 4B (11, 13 and 13, three runs)"
+   }
+  ],
+  "note": "On this narrow job the trained 4B and 14B land level with each other (no clear difference with either recipe), and the best run of each is level with Haiku: size buys the head start, the data sets the ceiling."
+ }
+}

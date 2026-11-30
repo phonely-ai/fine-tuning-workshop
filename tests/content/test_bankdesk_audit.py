@@ -314,6 +314,11 @@ def test_the_e9_table_shows_service_and_invented_values_and_its_paired_differenc
     audit.fix_differences(("R", "unseen"), ("RH", "unseen"))
     out = capsys.readouterr().out
     assert "eligible callers served" in out and "calls with a value the caller never said" in out
+    # Without the tool descriptions' examples, the copied example date goes while other invented values come.
+    audit.fix_differences(("R", "unseen"), ("R", "unseen + no examples"))
+    out = capsys.readouterr().out
+    assert "calls with the tool description's example date: -8.5 per 100 calls" in out
+    assert "calls with a value the caller never said: +3.5 per 100 calls" in out
 
 
 def test_the_final_board_takes_e10_and_haiku_on_the_sealed_caller(capsys):
