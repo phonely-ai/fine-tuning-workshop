@@ -1569,6 +1569,12 @@ def _user_seed(user: str) -> int:
     return _seed_of(f"runs|{user}")
 
 
+def _table_parity(user: str) -> int:
+    """A person's table number (from their name, NN-name) modulo two."""
+    table = user.split("-", 1)[0]
+    return (int(table) if table.isdigit() else _seed_of(table)) % 2
+
+
 def who_trains(user: str, capacity: str = "everyone") -> tuple[str, int, int]:
     """(whose run it is, its seed, its parity) for a person. "everyone": their own run and seed, and a parity drawn
     from their name (about half the room each way). "one per table": their table's, so tablemates submit the same
@@ -1806,6 +1812,14 @@ class TrainingRun:
                 line += f": {arm.error}"
             print(line)
 
+    def ready(self, wait_minutes: float) -> bool:
+        """Wait for the run at most ``wait_minutes``; True when every adapter of it is there."""
+        if not self.done:
+            print("Waiting for the run to finish:")
+            self.status()
+            self._thread.join(timeout=wait_minutes * 60)
+        return all(a.adapter for a in self.arms)
+
     def agents(self, wait_minutes: float = 20) -> dict[str, Agent]:
         """Wait for the run (at most ``wait_minutes``), then each adapter as an agent to evaluate. An adapter that is
         not there yet is replaced by the organisers' model of the same recipe, and the output says so; running the
@@ -1876,19 +1890,20 @@ def start_run(run_name: str = "run 1", pick: str | None = None) -> TrainingRun:
         _, _, parity = who_trains("offline", "everyone")
         names = [a.name for a in every]
         arms = ([every[names.index(pick)]] if choose == "pick" and pick in names else
-                [every[parity % len(every)]] if choose in ("parity", "pick") else every)
+                [every[parity % len(every)]] if choose in ("parity", "pick", "table parity") else every)
         run_ = TrainingRun(run_name, arms, "offline", 0, {})
         for arm in arms:
             arm.state, arm.error = "not started", "the workshop service is not reachable"
         _TRAINING[run_name] = run_
         return run_
     whose, seed, parity = who_trains(user, capacity)
-    if choose == "pick":
+    if choose == "table parity":  # the same patch for everyone at a table, by its number
+        arms = [every[_table_parity(user) % len(every)]]
+    elif choose == "pick":
         names = [a.name for a in every]
         if not pick:
             choices = " or ".join(f'"{n}"' for n in names)
-            raise ValueError(f"PATCH is blank: agree as a table, type {choices} between the quotes and run the cell "
-                             "again.")
+            raise ValueError(f"{run_name} is your table's choice and none was given: name {choices}.")
         if pick not in names:
             raise ValueError(f"{run_name} is your table's choice: pick one of {', '.join(names)}")
         arms = [every[names.index(pick)]]
@@ -1914,6 +1929,9 @@ def start_run(run_name: str = "run 1", pick: str | None = None) -> TrainingRun:
     if choose == "parity":
         print(f"{run_name.capitalize()}: half the room trains {every[0].name}, half {every[1 % len(every)].name}. "
               f"{'Your table' if capacity == 'one per table' else 'You'}: {arms[0].name}.")
+    if choose == "table parity":
+        print(f"{run_name.capitalize()}: even tables train {every[0].name}, odd tables {every[1 % len(every)].name}. "
+              f"Your table: {arms[0].name}.")
     if capacity == "one per table":
         print("One run per table: everyone at your table submits the same examples and settings, so the service "
               "trains them once and each of you gets the adapter.")
@@ -1964,10 +1982,81 @@ class RunResult:
         return pd.DataFrame(rows).T[[c for c in COLUMNS if c != "calls compared"] + ["calls compared"]]
 
 
-def evaluate_run1(training: TrainingRun) -> RunResult:
+# The hour's clock: a result waits this long for its run, then the organisers' stored result of the same recipe stands
+# in, labelled (the room moves on at minutes 19 and 39). WORKSHOP_LATE=1 takes the late path at once (rehearsals).
+RUN1_WAIT, RUN2_WAIT = 9, 7
+
+
+def late() -> bool:
+    """True when WORKSHOP_LATE is set: every run counts as late, and the stored results stand in."""
+    return os.environ.get("WORKSHOP_LATE", "").strip() not in ("", "0")
+
+
+@dataclass
+class StoredStandIn:
+    """The organisers' stored result of the same recipe, standing in for a run that was not ready in time. It shows
+    its table and is never posted to the room."""
+
+    what: str
+    rows: Any
+    arm: str
+    patch: str = ""
+    stand_in: bool = True
+    second_model: str = ""
+
+    @property
+    def agent(self) -> Agent:
+        return Agent("stored", self.what, True, "a stored result")
+
+    def table(self):
+        return self.rows
+
+
+def _late_note(run_name: str, minutes: int) -> None:
+    why = "WORKSHOP_LATE is set" if late() else f"it is not ready after {minutes} minutes"
+    print(f"Your {run_name} is late ({why}): the organisers' stored result of the same recipe stands in below, "
+          "labelled, and nothing is posted. Move on with the room; run this cell again later to see your own.")
+
+
+def stored_run1(training: TrainingRun) -> StoredStandIn | None:
+    """The organisers' runs of your run 1's recipe (E11: the same examples, three training seeds, on the locked
+    sets rather than your fresh calls), standing in for a run that is late."""
+    pd = _pd()
+    meta = read_cached("levers.json")
+    lever = ((meta or {}).get("levers") or {}).get("hands-on size") if isinstance(meta, dict) else None
+    arm = training.arms[-1]
+    label = f"{'copied' if arm.data == 'copy' else 'relabelled'} logs, {arm.examples} turns"
+    rows = {r["set"]: r for r in (lever or {}).get("rows") or [] if r["label"] == label}
+    if not rows:
+        print(f"pending: levers.json holds no stored result for {label}.")
+        return None
+    print(source_text({**lever, "date": meta.get("date", "?")}, "levers.json"))
+    seeds = len(next(iter(rows.values())).get("seeds") or [])
+    table = pd.DataFrame({f"stored: {label} ({seeds} training seeds), {s}": {
+        "eligible callers served": _served_text(r), "wrong changes": f"{r['wrong changes']} of {r['calls']}",
+        "hang-ups": f"{r['hang-ups']} of {r['calls']}"} for s, r in rows.items()}).T
+    return StoredStandIn(f"stored: the organisers' {label}", table, training.arm)
+
+
+def stored_run2(run2: TrainingRun) -> StoredStandIn | None:
+    """The organisers' runs of your table's patch (E13: three training seeds, all the locked ordinary calls, sealed
+    caller) against R with no patch, standing in for a run that is late."""
+    patch = run2.arm
+    table = fix_table([("none", "sealed caller"), (patch, "sealed caller")], "E13")
+    if table is None:
+        return None
+    fix_differences(("none", "sealed caller"), (patch, "sealed caller"), "E13")
+    return StoredStandIn(f"stored: the organisers' {patch} patch", table, patch, patch=patch)
+
+
+def evaluate_run1(training: TrainingRun) -> RunResult | StoredStandIn | None:
     """Your run 1 adapter (copy or relabel) on the fresh calls: ordinary calls and look-alike transfers, where a
-    misheard account number or amount still looks valid. Waits for the run."""
-    agent = training.agent()
+    misheard account number or amount still looks valid. Waits at most RUN1_WAIT minutes for the run; after that
+    (or with WORKSHOP_LATE set) the organisers' stored result of the same recipe stands in."""
+    if late() or not training.ready(RUN1_WAIT):
+        _late_note("run 1", RUN1_WAIT)
+        return stored_run1(training)
+    agent = training.agent(wait_minutes=0)
     _say_stand_in(agent)
     calls = {kind: run(agent, fresh_calls(kind)) for kind in FRESH_SETS}
     for kind, cs in calls.items():
@@ -1975,9 +2064,13 @@ def evaluate_run1(training: TrainingRun) -> RunResult:
     return RunResult(agent, training.arm, calls)
 
 
-def post_run1(result: RunResult) -> None:
+def post_run1(result: RunResult | StoredStandIn | None) -> None:
     """Post your run 1 result to the room view: eligible callers served on each set of fresh calls. Only your own
     adapter is posted, never a stand-in."""
+    if result is None or isinstance(result, StoredStandIn):
+        print("run 1: not posted, because the organisers' stored result stood in for your run; run the cell above "
+              "again when your run is ready.")
+        return
     try:
         user = _ws().me()["user"]
     except Exception:  # noqa: BLE001 - no room view reachable
@@ -2227,19 +2320,28 @@ def _independent(entries: list[dict], recipe_prefix: str) -> list[dict]:
 
 def evaluate_run2(run2: TrainingRun):
     """Run 2 against R on the 30 locked calls with the sealed caller, paired: eligible callers served, calls with a
-    value the caller never said, and hang-ups. Waits for the run."""
-    patched = run2.agent()
+    value the caller never said, and hang-ups. Waits at most RUN2_WAIT minutes for the run; after that (or with
+    WORKSHOP_LATE set) the organisers' stored result of the same patch stands in."""
+    if late() or not run2.ready(RUN2_WAIT):
+        _late_note("run 2", RUN2_WAIT)
+        return stored_run2(run2)
+    patched = run2.agent(wait_minutes=0)
     pair = compare("baseline", patched, caller_wording=SEALED)
     pair.patch = run2.arm  # the post names the patch these numbers belong to
     return pair
 
 
-def post_run2(pair: Pair, decision: str, patch: str) -> None:
+def post_run2(pair: Pair | StoredStandIn | None, decision: str, patch: str | None = None) -> None:
     """Post your table's decision on run 2 with its three numbers (both arms): "ship" or "do not ship"."""
     decision = " ".join(str(decision or "").split()).lower()
     if decision not in ("ship", "do not ship"):
         print('run 2: write "ship" or "do not ship" between the quotes and run the cell again.')
         return
+    if pair is None or isinstance(pair, StoredStandIn):
+        print("run 2: not posted, because the organisers' stored result stood in for your run; run the evaluation "
+              "cell again when your run is ready.")
+        return
+    patch = patch or getattr(pair, "patch", "")
     try:
         user = _ws().me()["user"]
     except Exception:  # noqa: BLE001 - no room view reachable
@@ -2250,8 +2352,7 @@ def post_run2(pair: Pair, decision: str, patch: str) -> None:
         return
     evaluated = getattr(pair, "patch", patch)
     if evaluated != patch:
-        print(f"run 2: these numbers are for the {evaluated} patch (PATCH now says {patch}); posting them as "
-              f"{evaluated}.")
+        print(f"run 2: these numbers are for the {evaluated} patch (you named {patch}); posting them as {evaluated}.")
         patch = evaluated
     if _unfit("run 2", pair.first, pair.second):
         return
@@ -2842,7 +2943,7 @@ RUNGS = (
     ("bigger model", "A bigger model", "same recipe, more room"),
 )
 RUNG_NAMES = {key: name for key, name, _ in RUNGS}
-FIRST_RUNGS = tuple(key for key, _, _ in RUNGS if key != "measure")  # the card's choices: the rungs that fix
+FIRST_RUNGS = tuple(key for key, _, _ in RUNGS if key != "measure")  # the rungs a fix can live on
 _RUNG_ORDER = {key: i for i, (key, _, _) in enumerate(RUNGS)}
 _TYPED_RUNGS = {**{name.lower(): key for key, name, _ in RUNGS}, "built-in check": "built-in checks",
                 "built in checks": "built-in checks", "tools": "tool design", "prompts": "prompt",
@@ -2881,7 +2982,10 @@ TO_COME = {
             "question": "reliable on-script, brittle off-script?"},
     "E19": {"file": "e19.json", "rung": "prompt", "failures": ("misheard",), "topic": "",
             "what": "one added prompt line: read every amount back too", "question": "does a small model follow it?"},
-    "E20": {"file": "e20.json", "rung": "sft", "failures": ("misheard",), "topic": "who writes the labels",
+    "E21": {"file": "e21.json", "rung": "rl", "failures": (), "topic": "",
+            "what": "RL started from RH, so the habit-caller data and the outcome training are in one model",
+            "question": "do the two fixes add up?"},
+    "E20": {"file": "e20.json", "rung": "sft", "failures": (), "topic": "who writes the labels",
             "what": "Claude Haiku 5.5 labels the same logged turns with hindsight (the whole call, the rules, time to "
                     "think; only what the agent had heard at each turn), and the small model trains on its labels, "
                     "against the rule book's labels (R) and Haiku acting live",
@@ -2933,39 +3037,6 @@ def _room_first(dist: dict) -> str:
         return ""
     total = dist.get("count", best)
     return f"{tops[0]} ({best} of {total})" if len(tops) == 1 else f"tie: {', '.join(tops)} ({best} each of {total})"
-
-
-def ladder_votes(first: dict[str, str]) -> None:
-    """Post the first rung you would try for each of the hour's five failures (one answer per failure; a later
-    answer replaces it), then the room's first rungs so far. A blank answer posts nothing; without the room view
-    the notebook carries on and says nothing was posted."""
-    first = dict(first or {})
-    unknown = [k for k in first if k not in _FAILURE_KEYS]
-    if unknown:
-        raise ValueError(f"FIRST_RUNG has no failure {unknown[0]!r}: keep the keys {', '.join(_FAILURE_KEYS)}.")
-    answers = {k: _rung(first.get(k)) for k in _FAILURE_KEYS}
-    choices = ", ".join(_rung_label(r) for r in FIRST_RUNGS)
-    for k, a in answers.items():
-        if a == "measure":
-            raise ValueError(f"{k}: measuring the outcome comes first for every failure (it is how the hour found "
-                             f"them). Type the rung you would try to fix it: {choices}.")
-        if a and a not in FIRST_RUNGS:
-            raise ValueError(f"{k}: {first[k]!r} is not a rung. Type one of: {choices}.")
-    blank = [k for k, a in answers.items() if not a]
-    posted = 0
-    try:
-        for k, a in answers.items():
-            if a:
-                _ws().predict(f"ladder-{k}", a)
-                posted += 1
-    except Exception:  # noqa: BLE001 - no room view reachable: keep the notebook running
-        print(f"The room view is not reachable from here, so {'nothing' if not posted else 'not all'} was posted.")
-        return
-    print(f"Posted {posted} first rung(s)" + (f"; blank, so not posted: {', '.join(blank)}" if blank else "")
-          + ". The room so far:")
-    for key, _, _, short in FAILURES:
-        print(f"- {short}: you {_rung_label(answers[key]) if answers[key] else '-'}; the room "
-              f"{_rung_counts(_room_rungs(key))}")
 
 
 def _whole(x: Any) -> bool:
@@ -3043,7 +3114,15 @@ def check_to_come(name: str, meta: Any = None) -> list[str]:
       "wrong changes", "hang-ups"}, "differences": [{"what", "metric", "calls", "mean", "low", "high", "verdict"}],
       "note" (optional): plain words}``.
     - ``calls per gpu hour`` and ``gpu per hour`` (optional): the model's serving throughput and the GPU's price
-      in dollars (default: the event GPU's price in cost.json), for its price per call."""
+      in dollars (default: the event GPU's price in cost.json), for its price per call.
+    - ``replay`` and ``served by seed`` (optional; E16): ``{"before": {"label", "count", "of"}, "after": [{"label",
+      "count", "of"}, ...]}``: at the point of failure, how many calls retried the transfer, and how many large
+      transfers were served, before and per trained seed; ``code first``: ``{"before": {...}, "after": {...}}``, how
+      many large transfers sent the code before trying.
+    - ``labels`` (optional; E20): the labelling (``turns``, ``requests``, ``agree``, ``cost per label``, ``cost``,
+      ``cli seconds per label``, ``wall minutes``, ``requests timed``, ``processes``, ``training seeds``), ``rows``
+      (each a ``label`` and counts ``{"count", "of"}`` by column) and ``differences`` (each with ``what`` and
+      ``metric``)."""
     if meta is None:
         meta = read_cached(name)
         if meta is None:
@@ -3102,6 +3181,42 @@ def check_to_come(name: str, meta: Any = None) -> list[str]:
             out += _difference_problems(d, f"headline.differences[{j}]", metric=True)
             if not (isinstance(d, dict) and isinstance(d.get("what"), str) and d["what"]):
                 out.append(f"headline.differences[{j}].what must say what minus what")
+    for key in ("replay", "served by seed"):
+        block = meta.get(key)
+        if block is None:
+            continue
+        if not isinstance(block, dict):
+            out.append(f"{key} must be an object")
+            continue
+        out += _counts_problems(block.get("before"), f"{key}.before")
+        for j, x in enumerate(_list_or_problem(block.get("after"), f"{key}.after", out)):
+            out += _counts_problems(x, f"{key}.after[{j}]")
+    labels = meta.get("labels")
+    if labels is not None:
+        if not isinstance(labels, dict):
+            out.append("labels must be an object")
+        else:
+            for k in ("turns", "agree"):
+                if not (_whole(labels.get(k)) and labels[k] >= 0):
+                    out.append(f"labels.{k} must be a whole number")
+            for j, row in enumerate(_list_or_problem(labels.get("rows"), "labels.rows", out)):
+                if not (isinstance(row, dict) and isinstance(row.get("label"), str) and row["label"]):
+                    out.append(f"labels.rows[{j}] needs a label")
+                    continue
+                for k, v in row.items():
+                    if k != "label":
+                        out += _counts_problems(v, f"labels.rows[{j}].{k}", label=False)
+            for j, d in enumerate(_list_or_problem(labels.get("differences"), "labels.differences", out)):
+                out += _difference_problems(d, f"labels.differences[{j}]", metric=True)
+                if not (isinstance(d, dict) and isinstance(d.get("what"), str) and d["what"]):
+                    out.append(f"labels.differences[{j}].what must say what minus what")
+    first = meta.get("code first")
+    if first is not None:
+        if not isinstance(first, dict):
+            out.append("code first must be an object")
+        else:
+            out += _counts_problems(first.get("before"), "code first.before")
+            out += _counts_problems(first.get("after"), "code first.after")
     for k in ("calls per gpu hour", "gpu per hour"):
         v = meta.get(k)
         if v is not None and not (isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
@@ -3376,16 +3491,14 @@ def _cell_lines(c: dict) -> list[str]:
 
 
 def ladder_summary(cells: list[dict] | None = None):
-    """The card at a glance: for each failure, the room's first rung and what each rung did (better, worse, no
-    clear difference, pending), from the same cells the card prints. A rung with several cells names each one."""
+    """The ladder, measured, at a glance: for each failure, what each rung did (better, worse, no clear difference,
+    pending), from the same cells the card prints. A rung with several cells names each one."""
     pd = _pd()
     if cells is None:
         cells = _stored_ladder_cells()[0] + _to_come_cells()[0]
     rows = {}
     for key, _, _, short in FAILURES:
-        dist = _room_rungs(key)
-        row = {"you": _rung_label(dist.get("mine")) if dist.get("mine") else "",
-               "the room's first rung": _room_first(dist)}
+        row = {}
         for rung in FIRST_RUNGS:
             mine = [c for c in cells if c["failure"] == key and c["rung"] == rung]
             row[_rung_label(rung)] = _cell_summary(mine[0]) if len(mine) == 1 else "; ".join(
@@ -3395,10 +3508,9 @@ def ladder_summary(cells: list[dict] | None = None):
 
 
 def ladder_card() -> None:
-    """The reveal of the ladder card: for each failure the hour met, what the organisers measured on each rung they
-    tried, cheapest rung first, next to the room's first rungs. The table comes first; the evidence under it, each
-    number with its paired 95% interval and its source. Results still to come are read from their files in
-    content/data/cached/ when they are there."""
+    """The ladder, measured (notebook 03): for each failure the hour met, what the organisers measured on each rung
+    they tried, cheapest rung first. The table comes first; the evidence under it, each number with its paired 95%
+    interval and its source. Results still to come are read from their files in content/data/cached/ when there."""
     stored, sources = _stored_ladder_cells()
     later, later_sources, still = _to_come_cells()
     cells = stored + later
@@ -3428,7 +3540,8 @@ def ladder_card() -> None:
 
 
 # The playbook's next steps, in ladder order (notebook 03's last section).
-NEXT_STEPS = (("E20", "Who writes the labels"), ("E16", "Weights by RL"), ("E17", "A bigger model"))
+NEXT_STEPS = (("E20", "Who writes the labels"), ("E16", "Weights by RL"), ("E21", "Both fixes in one model"),
+              ("E17", "A bigger model"))
 
 
 def _room_row(r: dict, price: str) -> dict:
@@ -3492,6 +3605,349 @@ def how_much_room():
                  _room_row(hk["ordinary"], f"${haiku_call:.5f} at list price")))
     return pd.DataFrame([r for _, _, r in rows], index=[label for _, label, _ in rows])
 
+# ---------------------------------------------------------------------------------------------
+# Questions to the room that take a few words, and the reveals around one failure on four rungs
+# ---------------------------------------------------------------------------------------------
+
+# Loose words for a rung, in the order they are tried ("the tool's reply" is tool design, "change the data" SFT).
+_LOOSE_RUNGS = (("tool", "tool design"), ("reply", "tool design"), ("description", "tool design"),
+                ("prompt", "prompt"), ("instruction", "prompt"), ("workflow", "workflow"), ("step", "workflow"),
+                ("check", "built-in checks"), ("guard", "built-in checks"), ("rl", "rl"),
+                ("reinforcement", "rl"), ("reward", "rl"), ("sft", "sft"), ("data", "sft"), ("label", "sft"),
+                ("fine-tun", "sft"), ("weights", "sft"), ("bigger", "bigger model"), ("size", "bigger model"),
+                ("larger", "bigger model"))
+ANSWER_CHARS = 64  # the room view keeps this many characters of a text answer
+
+
+def _loose_rung(text: Any) -> str:
+    """A rung's key from loose words ("tool", "check", "data", "RL", "a bigger model"); other words as typed."""
+    t = " ".join(str(text or "").split()).lower()
+    if not t:
+        return ""
+    if t in RUNG_NAMES or t in _TYPED_RUNGS:
+        return _TYPED_RUNGS.get(t, t)
+    words = re.findall(r"[a-z][a-z-]*", t)
+    for needle, key in _LOOSE_RUNGS:
+        if any(w.startswith(needle) for w in words):
+            return key
+    return t[:ANSWER_CHARS]
+
+
+def _short(text: Any) -> str:
+    t = " ".join(str(text or "").split())
+    if len(t) > ANSWER_CHARS:
+        print(f"(kept the first {ANSWER_CHARS} characters: {t[:ANSWER_CHARS]!r})")
+    return t[:ANSWER_CHARS]
+
+
+def _post_answers(answers: dict[str, Any]) -> bool:
+    """Post the non-blank answers; False (and says so) when the room view is not reachable."""
+    try:
+        for question, answer in answers.items():
+            if answer not in ("", None):
+                _ws().predict(question, answer)
+    except Exception:  # noqa: BLE001 - no room view reachable: keep the notebook running
+        print("The room view is not reachable from here, so nothing more was posted.")
+        return False
+    return True
+
+
+def _room_answers(question: str, label: str, rung: bool = False) -> None:
+    """Every answer the room gave to one question, most common first (rungs with their names, ties marked)."""
+    dist = _room_rungs_q(question)
+    counts = dist.get("counts") or {}
+    if not counts:
+        print(f"- {label}: no answers yet")
+        return
+    if rung:
+        print(f"- {label}: most common {_room_first(dist)}; all: {_rung_counts(dist)}")
+        return
+    print(f"- {label} ({dist.get('count', 0)}): " + "; ".join(f"{k} ({v})" if v > 1 else k for k, v in counts.items()))
+
+
+def _room_rungs_q(question: str) -> dict:
+    try:
+        return _ws().predictions(question) or {}
+    except Exception:  # noqa: BLE001 - no room view reachable
+        return {}
+
+
+def predict_patch_breaks(text: str, run2: TrainingRun | None = None) -> None:
+    """Post, before reading run 2, what you think your table's patch will break (a few words); then the room's
+    answers for the same patch."""
+    arm = run2.arm if run2 is not None else "patch"
+    question = f"patch-breaks-{arm}"
+    answer = _short(text)
+    if not answer:
+        print("No prediction recorded (blank): write a few words between the quotes and run the cell again.")
+        return
+    if _post_answers({question: answer}):
+        print(f"Posted. The room so far, for the {arm} patch:")
+        _room_answers(question, "what it will break")
+
+
+def _e16() -> dict | None:
+    meta, problem = _read_to_come("E16")
+    if problem:
+        print(problem)
+    return meta
+
+
+def predict_rl_retries(retries: float | None) -> None:
+    """Post your prediction: R trained on its own calls that the bank scored as right, stopped right after a passed
+    code check: of the calls stopped there (the count comes from the stored result), how many retry the transfer?"""
+    meta = _e16()
+    of = (((meta or {}).get("replay") or {}).get("before") or {}).get("of")
+    if not of:
+        print(f"pending: the organisers' RL run (E16) is not stored yet ({PENDING}).")
+        return
+    print(f"Out of {of} calls stopped right after a passed code check, how many now try the transfer again?")
+    if retries is None:
+        print(f"Type a number from 0 to {of} and run the cell again.")
+        return
+    if isinstance(retries, bool) or not isinstance(retries, (int, float)) or not 0 <= retries <= of:
+        print(f"Type a number from 0 to {of}; nothing was posted.")
+        return
+    if _post_answers({"rl-retries": float(retries)}):
+        dist = _room_rungs_q("rl-retries")
+        mean = dist.get("mean")
+        print(f"Posted. The room so far: {dist.get('count', 0)} answer(s)"
+              + (f", mean {mean:.0f}" if isinstance(mean, (int, float)) else "") + ".")
+
+
+def _counts_text(c: dict) -> str:
+    return f"{c['count']:,} of {c['of']:,}"
+
+
+def _find_cell(cells: list[dict], failure: str, rung: str, experiment: str | None = None) -> dict | None:
+    return next((c for c in cells if c["failure"] == failure and c["rung"] == rung
+                 and (experiment is None or c["experiment"] == experiment)), None)
+
+
+def _result_text(c: dict | None) -> str:
+    if c is None or c.get("pending"):
+        return PENDING
+    if "metric" not in c:
+        return "cannot: " + c.get("note", "")
+    d = {**c["difference"], "metric": c["metric"]}
+    return (f"{_METRIC_WORDS[c['metric']]}: {_counts_text(c['before'])} to {_counts_text(c['after'])}; "
+            f"{difference_text(d)}")
+
+
+def _logged_code_first(logs: list[dict]) -> tuple[int, int]:
+    """(logged large transfers in which the agent sent the code before trying the transfer, those that reached a
+    transfer at all)."""
+    first = reached = 0
+    for log in logs:
+        if ((log.get("scenario") or {}).get("tags") or ["?"])[0] != "transfer_large":
+            continue
+        names = [(tc.get("function") or {}).get("name") for m in log.get("messages") or []
+                 if m.get("role") == "assistant" for tc in m.get("tool_calls") or []]
+        if "transfer_money" in names:
+            reached += 1
+            first += "send_verification_code" in names[:names.index("transfer_money")]
+    return first, reached
+
+
+def one_failure_four_rungs():
+    """The reveal of "one failure, four rungs" (notebook 02): what training on its own right calls taught R (E16)
+    against the room's predictions; the refused transfer on four rungs, every cell stored; and the
+    information-or-habit test on the two failures it was measured on. Returns the four rungs as a table."""
+    from .data import load_logs
+
+    pd = _pd()
+    stored, sources = _stored_ladder_cells()
+    later, later_sources, _ = _to_come_cells()
+    cells = stored + later
+    meta = _e16()
+    if meta and meta.get("replay") and meta.get("code first"):
+        print(source_text(meta, "e16.json"))
+        replay, first = meta["replay"], meta["code first"]
+        print(f"Stopped right after a passed code check, R tried the transfer again in {_counts_text(replay['before'])} "
+              "calls; trained on its own right calls, " + ", ".join(f"{x['label']} in {_counts_text(x)}"
+                                                                   for x in replay["after"]) + ".")
+        dist = _room_rungs_q("rl-retries")
+        if isinstance(dist.get("mean"), (int, float)):
+            print(f"The room predicted {dist['mean']:.0f} on average ({dist.get('count', 0)} answers).")
+        by_seed = meta.get("served by seed")
+        if by_seed:
+            print(f"Large transfers with the refusal as it is, eligible callers served: R "
+                  f"{_counts_text(by_seed['before'])}; trained, " + ", ".join(f"{x['label']} {_counts_text(x)}"
+                                                                         for x in by_seed["after"]) + ".")
+        code, reached = _logged_code_first(load_logs())
+        print(f"What it learned, mostly: to send the code before trying the transfer ({_counts_text(first['after'])} "
+              f"large transfers; R {_counts_text(first['before'])}), an order the logged agent followed in {code} of "
+              f"the {reached} logged large transfers that reached a transfer, but R had not learned; and to try "
+              "again when refused (above).")
+    else:
+        print(f"pending: the organisers' RL run (E16) is not stored yet ({PENDING}).")
+    logs = _find_cell(cells, "refusal", "sft", "the logs")
+    rows = {
+        "Weights by SFT on the logs": ("relabel the logs", "cannot" if logs else PENDING, (logs or {}).get("note", "")),
+        "Tool design: the refusal's reply": ("one sentence added to the refusal (E12)",
+                                             _result_text(_find_cell(cells, "refusal", "tool design", "E12")),
+                                             "free and instant: no training"),
+    }
+    wf = _find_cell(cells, "refusal", "workflow", "E18")
+    off = next((x for x in (wf or {}).get("also") or [] if "off the script" in str(x.get("what"))), None)
+    rows["Workflow"] = ("fixed steps (E18)", _result_text(wf),
+                        f"but {off['what']}: {_counts_text(off['before'])} to {_counts_text(off['after'])} served"
+                        if off and off.get("before") else "")
+    rl = _find_cell(cells, "refusal", "rl", "E16")
+
+    def also(what: str, metric: str) -> str:
+        x = next((x for x in (rl or {}).get("also") or [] if x.get("what") == what and x["metric"] == metric), None)
+        return difference_text(x).split(" (")[0] if x else "?"
+
+    rows["Weights by RL"] = ("training on its own calls that the ledger scored as right (E16)", _result_text(rl),
+                             f"ordinary calls served {also('ordinary calls, default caller', 'served')} (default "
+                             f"caller), {also('ordinary calls, sealed caller', 'served')} (sealed caller); hang-ups "
+                             f"{also('ordinary calls, sealed caller', 'hang-ups')} (sealed caller); one training run"
+                             if rl and not rl.get("pending") else "")
+    table = pd.DataFrame({k: dict(zip(("what was tried", "result", "and"), v, strict=True))
+                          for k, v in rows.items()}).T
+    try:
+        from IPython.display import display
+
+        display(table)
+    except ImportError:
+        print(table.to_string())
+    e12, check, rh = (_find_cell(cells, "refusal", "tool design", "E12"), _find_cell(cells, "invented", "built-in checks", "E9"),
+                      _find_cell(cells, "invented", "sft", "E10"))
+    print("The information-or-habit test: tell the model at the moment it decides, in the tool's reply. If it obeys, "
+          "it was missing information: keep the instruction there, or let RL train it in. If it ignores you, it is a "
+          "habit: change the data. Measured twice:")
+    if e12:
+        print(f"- information: the refusal's one sentence was obeyed ({_result_text(e12)}, E12); RL learned the same "
+              "with no sentence.")
+    if check and rh:
+        print(f"- habit: the value check told the model to ask the caller, and it did not recover ({_result_text(check)}"
+              f", E9); the habit-caller data fixed it ({_result_text(rh)}, E10, RH against R).")
+    for s in dict.fromkeys(sources + later_sources):
+        if any(e in s for e in ("E9 ", "E10 ", "E12", "E18")) or "logged calls" in s:
+            print(textwrap.fill(s, 110, initial_indent="- ", subsequent_indent="  ", break_on_hyphens=False))
+
+
+def vote_ship_fix(rung: str, why: str) -> None:
+    """Your table's call on the refused transfer: which fix would you ship (a rung, in loose words), and why (a few
+    words)? Posted to the room; then the room's answers. Never refuses an answer."""
+    answers = {"ship-fix": _loose_rung(rung), "ship-fix-why": _short(why)}
+    if not answers["ship-fix"]:
+        print("No answer recorded (blank): type the rung between the quotes and run the cell again.")
+        return
+    if _post_answers(answers):
+        print("Posted. The room so far:")
+        _room_answers("ship-fix", "which fix", rung=True)
+        _room_answers("ship-fix-why", "why")
+
+
+def post_capstone(rung: str, fix: str, test: str) -> None:
+    """Your table's three answers about the failure nobody fixed for you: the rung (loose words), the fix and the
+    test that must still pass (a few words each). Posted to the room; then every answer the room gave, which the
+    projector shows. Blank answers post nothing; nothing is ever refused."""
+    answers = {"capstone-rung": _loose_rung(rung), "capstone-fix": _short(fix), "capstone-test": _short(test)}
+    if not any(answers.values()):
+        print("Nothing posted (all blank): type your table's three answers and run the cell again. The room so far:")
+    elif not _post_answers(answers):
+        return
+    else:
+        print("Posted. The room so far:")
+    _room_answers("capstone-rung", "the rung", rung=True)
+    _room_answers("capstone-fix", "the fix")
+    _room_answers("capstone-test", "the test that must still pass")
+
+
+_PROMPT_WHO = {"Haiku": "Claude Haiku 5.5, standard prompt", "live model": "the live model (copied logs)",
+               "R": "R (relabelled logs)", "untuned": "the untuned model"}
+
+
+def prompt_rung():
+    """The prompt rung beside the labels (E19, stored): one added line on reading amounts back, on four models and
+    the same look-alike transfers, with and without it. Shows the table and returns it."""
+    pd = _pd()
+    meta, problem = _read_to_come("E19")
+    if problem:
+        print(problem)
+    if meta is None:
+        print(f"Prompt (E19): {_pending_text(TO_COME['E19'])}")
+        return None
+    print(source_text(meta, "e19.json"))
+    rows = {}
+    for c in meta.get("ladder") or []:
+        wrong = next((x for x in c.get("also") or [] if x["metric"] == "wrong changes" and x.get("before")), None)
+        rows[_PROMPT_WHO.get(c.get("who", ""), c.get("who", ""))] = {
+            "served without the line": _counts_text(c["before"]), "served with the line": _counts_text(c["after"]),
+            "with minus without": difference_text({**c["difference"], "metric": c["metric"]}),
+            "wrong changes without / with": f"{wrong['before']['count']} / {wrong['after']['count']}" if wrong else ""}
+    table = pd.DataFrame(rows).T
+    try:
+        from IPython.display import display
+
+        display(table)
+    except ImportError:
+        print(table.to_string())
+    return table
+
+
+def who_writes_the_labels():
+    """Who writes the labels (E20, stored when it is in): a frontier model labels the logged turns with hindsight,
+    the small model trains on them (all of them, or only those the rule book agrees with), against the rule book's
+    labels and the frontier model acting live. Shows the table and returns it."""
+    pd = _pd()
+    meta, problem = _read_to_come("E20")
+    if problem:
+        print(problem)
+    if meta is None:
+        print(textwrap.fill(f"Who writes the labels (E20): {_pending_text(TO_COME['E20'])}", 110,
+                            break_on_hyphens=False))
+        return None
+    print(f"Who writes the labels (E20): {meta['what']}")
+    print(source_text(meta, "e20.json"))
+    lab = meta.get("labels") or {}
+    if lab:
+        table = pd.DataFrame({r["label"]: {k: _counts_text(v) for k, v in r.items() if k != "label"}
+                              for r in lab.get("rows") or []}).T
+        try:
+            from IPython.display import display
+
+            display(table)
+        except ImportError:
+            print(table.to_string())
+        for d in lab.get("differences") or []:
+            print(textwrap.fill(f"{d['what']}, {_METRIC_WORDS[d['metric']]}: {difference_text(d)}.", 110,
+                                initial_indent="- ", subsequent_indent="  ", break_on_hyphens=False))
+        seeds = lab.get("training seeds") or []
+        print(textwrap.fill(
+            f"The labelling: {lab['turns']:,} turns in {lab.get('requests', '?'):,} requests, {lab['agree']:,} of them "
+            f"the same action as the rule book's; ${lab.get('cost per label', 0):.5f} a label at list price "
+            f"(${lab.get('cost', 0):.2f} for all), {lab.get('cli seconds per label', '?')} s of CLI time per label; "
+            f"{lab.get('requests timed', '?'):,} requests took {lab.get('wall minutes', '?')} minutes on "
+            f"{lab.get('processes', '?')} processes. One training seed"
+            + (f" (seed {seeds[0]})" if len(seeds) == 1 else f"s ({', '.join(map(str, seeds))})") + ".",
+            110, break_on_hyphens=False))
+        e10 = read_cached("e10.json")
+        other = None
+        if isinstance(e10, dict) and len(seeds) == 1:
+            row = next((r for r in e10["rows"] if (r["arm"], r["condition"], r["set"]) == ("R", "sealed caller",
+                                                                                            "ordinary")), None)
+            other = next(((k, v) for k, v in sorted(((row or {}).get("by_seed") or {}).items())
+                          if k != str(seeds[0])), None)
+        if other:
+            print(textwrap.fill(f"Read the values never said with care: R's other seed in the final run (E10, seed "
+                                f"{other[0]}) passed them in {other[1]['invented']} of {other[1]['calls']} "
+                                "sealed-caller calls, so with one seed the drop may be the seed's, not the labeller's.",
+                                110, break_on_hyphens=False))
+        return table
+    for c in meta.get("ladder") or []:
+        for i, line in enumerate(_cell_lines({"topic": TO_COME["E20"]["topic"], **c, "rung": "sft",
+                                              "experiment": "E20"})):
+            print(textwrap.fill(line, 110, initial_indent="- " if i == 0 else "  ", subsequent_indent="  ",
+                                break_on_hyphens=False))
+    h = meta.get("headline") or {}
+    for d in h.get("differences") or []:
+        print(textwrap.fill(f"{d['what']}, {_METRIC_WORDS[d['metric']]}: {difference_text(d)}.", 110,
+                            initial_indent="- ", subsequent_indent="  ", break_on_hyphens=False))
+
 
 def setup() -> None:
     """The first cell of each notebook: who you are, which models play the organisers' adapters here, and where
@@ -3541,6 +3997,7 @@ __all__ = [
     "Break",
     "Call",
     "Pair",
+    "StoredStandIn",
     "TrainingRun",
     "adapter_name",
     "as_call",
@@ -3570,8 +4027,8 @@ __all__ = [
     "labeller_turns",
     "ladder_card",
     "ladder_summary",
-    "ladder_votes",
     "large_transfer_calls",
+    "late",
     "ledger_call",
     "lever_table",
     "list_wrong_changes",
@@ -3579,13 +4036,18 @@ __all__ = [
     "logs_habits",
     "misheard_calls",
     "old_board",
+    "one_failure_four_rungs",
     "paired",
     "patience_rules",
+    "post_capstone",
     "post_result",
     "post_run1",
     "post_run2",
     "predict_lookalike",
+    "predict_patch_breaks",
     "predict_refusal",
+    "predict_rl_retries",
+    "prompt_rung",
     "prompt_with",
     "read_cached",
     "read_stored_calls",
@@ -3624,7 +4086,9 @@ __all__ = [
     "training_rows",
     "unseen_full_set",
     "vote",
+    "vote_ship_fix",
     "who_trains",
+    "who_writes_the_labels",
     "winner_pair",
     "working_model",
 ]

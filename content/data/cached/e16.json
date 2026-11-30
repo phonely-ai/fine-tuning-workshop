@@ -164,5 +164,65 @@
    }
   ]
  },
+ "replay": {
+  "before": {
+   "label": "R",
+   "count": 2,
+   "of": 52
+  },
+  "after": [
+   {
+    "label": "seed 0",
+    "count": 52,
+    "of": 52
+   },
+   {
+    "label": "seed 1",
+    "count": 52,
+    "of": 52
+   },
+   {
+    "label": "seed 2",
+    "count": 52,
+    "of": 52
+   }
+  ]
+ },
+ "code first": {
+  "before": {
+   "label": "R",
+   "count": 8,
+   "of": 60
+  },
+  "after": {
+   "label": "R + RL",
+   "count": 176,
+   "of": 180
+  }
+ },
+ "served by seed": {
+  "before": {
+   "label": "R",
+   "count": 8,
+   "of": 60
+  },
+  "after": [
+   {
+    "label": "seed 0",
+    "count": 58,
+    "of": 60
+   },
+   {
+    "label": "seed 1",
+    "count": 60,
+    "of": 60
+   },
+   {
+    "label": "seed 2",
+    "count": 60,
+    "of": 60
+   }
+  ]
+ },
  "calls per gpu hour": 11850
 }

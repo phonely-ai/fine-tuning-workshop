@@ -15,6 +15,8 @@ and writes to --out:
 
 It works against a single-machine stack too (a small --users). --laptop rehearses the mechanics without any
 service: the fake SDK of the tests answers, every model is a script, and nothing is minted, trained or posted for real.
+--late odd (or all) runs those attendees' kernels with WORKSHOP_LATE=1: their runs count as late, so the cells that
+wait for a run take the late path at once (the organisers' stored result stands in, labelled, and nothing is posted).
 Nothing here is needed at the event itself.
 """
 
@@ -50,20 +52,23 @@ ANSWERS = {
     "even": [('MY_LABELS = {1: "", 2: "", 3: ""}',
               'MY_LABELS = {1: "read the account back", 2: "read it back", 3: "refuse: no code, no transfer"}'),
              ("COPY_SERVES = None", "COPY_SERVES = 5"), ("RELABEL_SERVES = None", "RELABEL_SERVES = 17"),
-             ('PATCH = ""', 'PATCH = "mixed"'), ('CODE_CHECK_FIXES_IT = ""', 'CODE_CHECK_FIXES_IT = "no"'),
+             ('BREAKS = ""', 'BREAKS = "more hang-ups on ordinary calls"'),
+             ('CODE_CHECK_FIXES_IT = ""', 'CODE_CHECK_FIXES_IT = "no"'),
              ("COMPLETED = None", "COMPLETED = 10"), ('ADD = ""', 'ADD = "call transfer_money again"'),
              (REWRITE, '" + audit.RETRY_LINE)' + REWRITE.removeprefix('")')),
-             ('DECISION = ""', 'DECISION = "ship"'), ('"misheard": "",', '"misheard": "sft",'),
-             ('"invented": "",', '"invented": "SFT",'), ('"refusal": "",', '"refusal": "tool design",'),
-             ('"follow-up": "",', '"follow-up": "built-in checks",'), ('"no-day": "",', '"no-day": "workflow",')],
+             ("RETRIES = None", "RETRIES = 20"), ('SHIP_FIX = ""', 'SHIP_FIX = "tool reply"'),
+             ('WHY = ""', 'WHY = "free and instant"'), ('DECISION = ""', 'DECISION = "ship"'),
+             ('RUNG = ""', 'RUNG = "check"'), ('FIX = ""', 'FIX = "refuse a second identical transfer in one call"'),
+             ('TEST = ""', 'TEST = "an authorised second transfer still goes through"')],
     "odd": [('MY_LABELS = {1: "", 2: "", 3: ""}', 'MY_LABELS = {1: "transfer it", 2: "verify", 3: "transfer it"}'),
             ("COPY_SERVES = None", "COPY_SERVES = 12"), ("RELABEL_SERVES = None", "RELABEL_SERVES = 15"),
-            ('PATCH = ""', 'PATCH = "narrow"'), ('CODE_CHECK_FIXES_IT = ""', 'CODE_CHECK_FIXES_IT = "yes"'),
+            ('BREAKS = ""', 'BREAKS = "nothing"'), ('CODE_CHECK_FIXES_IT = ""', 'CODE_CHECK_FIXES_IT = "yes"'),
             ("COMPLETED = None", "COMPLETED = 25"), ('ADD = ""', 'ADD = "nothing"'),
             (REWRITE, " Once the code is verified, make the transfer." + REWRITE),
-            ('DECISION = ""', 'DECISION = "do not ship"'), ('"misheard": "",', '"misheard": "prompt",'),
-            ('"invented": "",', '"invented": "built-in checks",'), ('"refusal": "",', '"refusal": "RL",'),
-            ('"follow-up": "",', '"follow-up": "workflow",'), ('"no-day": "",', '"no-day": "tool design",')],
+            ("RETRIES = None", "RETRIES = 52"), ('SHIP_FIX = ""', 'SHIP_FIX = "RL"'),
+            ('WHY = ""', 'WHY = "fixes it without a sentence"'), ('DECISION = ""', 'DECISION = "do not ship"'),
+            ('RUNG = ""', 'RUNG = "data"'), ('FIX = ""', 'FIX = "train on calls with follow-up questions"'),
+            ('TEST = ""', 'TEST = "a second transfer the caller asks for"')],
 }
 
 
@@ -92,16 +97,24 @@ def _answered(source: str, index: int) -> str:
     return source
 
 
+def is_late(index: int, late: str) -> bool:
+    """Whether this attendee's runs count as late: --late "all", "odd" (every other attendee) or "none"."""
+    return late == "all" or (late == "odd" and index % 2 == 1)
+
+
 def run_attendee(u: dict, api: str, read_s: float, cell_timeout: int, out: Path, lock: threading.Lock,
-                 laptop: bool = False, notebooks: list[Path] | None = None) -> dict:
-    """One attendee: the notebooks in order, a pause at every text cell, each code cell timed. Returns totals."""
+                 laptop: bool = False, notebooks: list[Path] | None = None, late: bool = False) -> dict:
+    """One attendee: the notebooks in order, a pause at every text cell, each code cell timed. Returns totals.
+    ``late``: the kernel runs with WORKSHOP_LATE=1, so every cell that waits for a run takes the late path."""
     home = Path(tempfile.mkdtemp(prefix=f"rehearse-{u['user']}-"))
     path = [str(FAKE_SDK)] if laptop else []
     env = {**os.environ, "HOME": str(home), "WORKSHOP_API_URL": api, "WORKSHOP_TOKEN": u["token"],
            "PYTHONPATH": os.pathsep.join(filter(None, [*path, str(ROOT / "src"), os.environ.get("PYTHONPATH")]))}
     if laptop:
         env.update(WORKSHOP_USER=u["user"], FAKE_WORKSHOP_STATE=str(home / "fake_state.json"), MPLBACKEND="Agg")
-    totals = {"user": u["user"], "table": u["table"], "seconds": 0.0, "code seconds": 0.0, "errors": 0}
+    env["WORKSHOP_LATE"] = "1" if late else ""
+    totals = {"user": u["user"], "table": u["table"], "seconds": 0.0, "code seconds": 0.0, "errors": 0,
+              "late": late, "stood in": 0}
     for path in notebooks or NOTEBOOKS:
         nbk = nbformat.read(path, as_version=4)
         client = NotebookClient(nbk, timeout=cell_timeout, kernel_name="python3", allow_errors=True,
@@ -118,6 +131,8 @@ def run_attendee(u: dict, api: str, read_s: float, cell_timeout: int, out: Path,
                     errs = [o for o in cell.get("outputs", []) if o.get("output_type") == "error"]
                     if errs:
                         error = f"{errs[0].get('ename')}: {errs[0].get('evalue')}"[:300]
+                    text = " ".join(str(o.get("text", "")) for o in cell.get("outputs", []))
+                    totals["stood in"] += "stored result of the same recipe stands in" in text
                 end = time.time()
                 row = {"user": u["user"], "table": u["table"], "notebook": path.stem, "cell": i,
                        "kind": cell.cell_type, "start": start, "end": end, "seconds": round(end - start, 2),
@@ -198,6 +213,8 @@ def summarize(out: Path, totals: list[dict], jobs: list[dict], room: dict) -> di
         "failures": [{k: c[k] for k in ("user", "notebook", "cell", "first line", "error")} for c in code if c["error"]],
         "training queue wait s (median, max)": [round(statistics.median(waits), 1), round(max(waits), 1)] if waits
         else None,
+        "late attendees, and the cells where a stored result stood in": [
+            {"user": t["user"], "stood in": t.get("stood in", 0)} for t in totals if t.get("late")],
         "room": room,
     }
     (out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
@@ -215,6 +232,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--parallel", type=int, default=0, help="attendees at once (default: all)")
     ap.add_argument("--cell-timeout", type=int, default=1800, help="seconds a code cell may run (training waits)")
     ap.add_argument("--out", type=Path, default=Path("rehearsal") / time.strftime("%Y%m%dT%H%M%S"))
+    ap.add_argument("--late", choices=("none", "odd", "all"), default="none",
+                    help="attendees whose runs count as late (WORKSHOP_LATE=1): the late path of the hour's clock")
     a = ap.parse_args(argv)
     token = os.environ.get(a.admin_token_env)
     if not a.laptop and (not token or not a.api):
@@ -231,8 +250,8 @@ def main(argv: list[str] | None = None) -> int:
           f"{', '.join(p.stem for p in NOTEBOOKS)}; {a.read_s:g} s per text cell.", flush=True)
     lock = threading.Lock()
     with ThreadPoolExecutor(max_workers=a.parallel or len(users)) as pool:
-        totals = list(pool.map(lambda u: run_attendee(u, a.api, a.read_s, a.cell_timeout, a.out, lock, a.laptop),
-                               users))
+        totals = list(pool.map(lambda u: run_attendee(u, a.api, a.read_s, a.cell_timeout, a.out, lock, a.laptop,
+                                                   late=is_late(u["index"], a.late)), users))
     jobs = [] if a.laptop else collect_jobs(a.api, users, a.out)
     room = {} if a.laptop else room_state(a.api, users[0]["token"])
     summary = summarize(a.out, totals, jobs, room)

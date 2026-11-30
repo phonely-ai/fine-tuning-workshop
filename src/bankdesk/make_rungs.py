@@ -1,7 +1,7 @@
 """Write the stored results of the ladder's later rungs (``content/data/cached/e16.json`` to ``e20.json``) from the
 organisers' call files, in the format :func:`bankdesk.audit.check_to_come` checks:
 
-    python -m bankdesk.make_rungs e16 e17 e18 e19 --runs /path/to/runs [--out content/data/cached]
+    python -m bankdesk.make_rungs e16 e17 e18 e19 e20 --runs /path/to/runs [--out content/data/cached]
 
 Every count and paired difference is recomputed from the calls, the way every stored result is (calls paired by
 card and trial, 95% bootstrap over cards, 4,000 resamples; :func:`bankdesk.make_cached.difference`). A file is
@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -31,6 +32,8 @@ E16 = "e16_rft/exp"
 E17 = {1: "a3-e17-14b-s1/exp/e17_calls.jsonl", 2: "a3-e17-14b/exp/e17_calls.jsonl"}  # training seed: its calls
 E11_UNTUNED = tuple(f"a3-e11-s{s}/exp/e11_calls.jsonl" for s in (0, 1, 2))  # the untuned 4B, three runs
 HAIKU_LOCKED = "e1_haiku/locked_calls.jsonl"
+E20 = ("a3-e20-labeller/exp/e20_calls.jsonl", "a3-e20-agree/exp/e20_calls.jsonl")  # R rerun fresh; L and A
+E20_REPORT, E20_LOG = "e20_labeller/labels_report.json", "e20_labeller/label.log"
 HAIKU_CALLERS = {"default": "default caller", "unseen caller x3": "unseen", "sealed caller": "sealed caller"}
 CALLERS = ("default caller", "unseen", "sealed caller")
 SOURCES = {
@@ -46,6 +49,14 @@ SOURCES = {
                           "the same draws as E10, training seeds 1 and 2; the locked ordinary set with the default, "
                           "unseen and sealed callers, guards on, one trial per seed, the caller's patience on the 4B's "
                           "clock; against the 4B's stored E10 rows (same seeds) and Haiku 5.5's (three trials)"},
+    "e20": {"file": f"{E20[0]}, {E20[1]}, {E20_REPORT} and {E20_LOG}; Haiku's {HAIKU_LOCKED}",
+            "simulator code": "70798c3 (workshop v2, branch v2-labeller)", "run": "2026-11-30",
+            "experiment": "E20, the frontier model as the labeller: Claude Haiku 5.5 (Claude CLI, effort medium) "
+                          "labelled the same 1,500 logged turns as R seed 2 from each whole call, the policy and what "
+                          "the agent had heard; the 4B trained on its labels (L) and on the turns where it agrees with "
+                          "the rule book (A), training seed 2, E10's settings; the locked ordinary set with the default "
+                          "and the sealed caller, one trial, against R seed 2 rerun fresh and Haiku 5.5 acting live "
+                          "(three trials)"},
     "e18": {"file": f"{CELLS}/e18_*.jsonl", "simulator code": "6915e54 (workshop branch v2-rungs)", "run": "2026-11-30",
             "experiment": "E18, the workflow rung: R (the final run's seed 2) and the untuned 4B, each with one prompt "
                           "and every tool or in a three-step workflow, on 60 fresh ordinary cards at the standard mix, "
@@ -216,9 +227,19 @@ def e16(d: dict) -> dict:
                      "what": "R + RL minus Claude Haiku 5.5 (its three trials averaged within a caller)"}]}
     cost = audit.read_cached("cost.json") or {}
     calls = (cost.get("prices") or {}).get("4b calls per gpu hour")
+    seed_of = {f"RFT-s{s}": s for s in seeds}
+    mechanism = {
+        "served by seed": {"before": {"label": "R", **counts(big_r, "served")},
+                           "after": [{"label": f"seed {s}", **counts([c for c in big_f if c.seed == s], "served")}
+                                     for s in seeds]},
+        "replay": {"before": {"label": "R", "count": sum(r_retry), "of": len(r_retry)},
+                   "after": [{"label": f"seed {seed_of.get(arm, arm)}", "count": sum(v), "of": len(v)}
+                             for arm, v in sorted(replay.items())]},
+        "code first": {"before": {"label": "R", "count": first_r[0], "of": first_r[1]},
+                       "after": {"label": "R + RL", "count": first[0], "of": first[1]}}}
     return {"what": "R trained one round on its own simulated calls that the ledger scored as right, with no example "
                     "of the step it was missing.",
-            "ladder": [cell], "headline": headline,
+            "ladder": [cell], "headline": headline, **mechanism,
             **({"calls per gpu hour": calls} if isinstance(calls, (int, float)) else {})}
 
 
@@ -443,8 +464,69 @@ def e19(g: dict) -> dict:
             "ladder": cells}
 
 
+def load_e20(runs: Path) -> dict:
+    """E20's evaluation calls by (arm, caller): R seed 2 rerun fresh, L (Haiku's labels) and A (the turns both
+    labellers agree on); Haiku's own calls; the labelling report and log."""
+    groups: dict[tuple, list[audit.Call]] = defaultdict(list)
+    for path in E20:
+        for r in read(runs / path):
+            groups[(r["exp_arm"], r["exp_condition"])].append(compact(r))
+    log = (runs / E20_LOG).read_text().splitlines()
+    return {"calls": groups, "haiku": haiku_calls(runs), "report": json.loads((runs / E20_REPORT).read_text()),
+            "log": log}
+
+
+def _log_minutes(log: list[str]) -> tuple[int, int, int]:
+    """(minutes of wall time, requests in them, processes) of the labelling run's log."""
+    start = next(line for line in log if " labelling " in line and " calls (" in line)
+    end = next(line for line in reversed(log) if "labelling done" in line)
+    t0, t1 = (dt.datetime.strptime(x.split()[0], "%H:%M:%S") for x in (start, end))
+    return (round((t1 - t0).total_seconds() / 60), int(re.search(r"labelling (\d+) calls", start).group(1)),
+            int(re.search(r"(\d+) CLI processes", start).group(1)))
+
+
+def e20(d: dict) -> dict:
+    """Who writes the labels: the same turns labelled by the rule book (R), by Claude Haiku 5.5 (L), and only where
+    the two agree (A); served on both callers, against R and Haiku acting live; what a label cost."""
+    g, hk, rep_ = d["calls"], d["haiku"], d["report"]
+    callers = ("default caller", "sealed caller")
+    arms = (("R fresh", "R: the rule book's labels (rerun fresh)"), ("L", "L: Haiku 5.5's labels, the same turns"),
+            ("A", "A: only the turns both labellers agree on"), ("Haiku", "Haiku 5.5 acting live (three trials)"))
+
+    def of(arm: str, caller: str) -> list[audit.Call]:
+        return hk[caller] if arm == "Haiku" else g[(arm, caller)]
+
+    rows = [{"label": label, **{f"served, {c}": counts(of(arm, c), "served") for c in callers},
+             "values never said, sealed caller": counts(of(arm, "sealed caller"), "invented")} for arm, label in arms]
+    differences = [{**diff(g[("R fresh", c)], g[(arm, c)], "served"), "what": f"{arm} minus R, {c}"}
+                   for arm in ("L", "A") for c in callers]
+    differences += [{**diff(hk[c], g[(arm, c)], "served", callers=True), "what": f"{arm} minus Haiku acting live, {c}"}
+                    for arm in ("L", "A") for c in callers]
+    differences.append({**diff(g[("R fresh", "sealed caller")], g[("L", "sealed caller")], "invented"),
+                        "what": "L minus R, sealed caller"})
+    minutes, requests_timed, processes = _log_minutes(d["log"])
+    seeds = sorted({c.seed for c in g[("L", "sealed caller")]})
+    labels = {"turns": rep_["turns"], "requests": rep_["requests"], "agree": rep_["agree"],
+              "cost per label": rep_["per_label"]["list_cost_usd"], "cost": round(rep_["list_cost_usd_total"], 2),
+              "cli seconds per label": rep_["per_label"]["cli_wall_s"], "wall minutes": minutes,
+              "requests timed": requests_timed, "processes": processes, "training seeds": seeds,
+              "rows": rows, "differences": differences}
+    a, r, h = g[("A", "sealed caller")], g[("R fresh", "sealed caller")], hk["sealed caller"]
+    headline = {"set": "ordinary", "condition": "sealed caller",
+                "rows": [row_of(a, f"A: the 4B on the turns both labellers agree on, seed {seeds[0]}")],
+                "differences": [{**diff(r, a, "served"), "what": "A minus R (the rule book's labels, same turns and seed)"},
+                                {**diff(h, a, "served", callers=True),
+                                 "what": "A minus Claude Haiku 5.5 acting live (its three trials averaged)"}]}
+    cost = audit.read_cached("cost.json") or {}
+    calls = (cost.get("prices") or {}).get("4b calls per gpu hour")
+    return {"what": "Claude Haiku 5.5 as the labeller, not the agent: the small model trains on its labels (L), or only "
+                    "on the labels it and the rule book agree on (A).",
+            "labels": labels, "headline": headline,
+            **({"calls per gpu hour": calls} if isinstance(calls, (int, float)) else {})}
+
+
 BUILDERS = {"e16": (load_e16, e16), "e17": (load_e17, e17), "e18": (lambda runs: load(runs, "e18"), e18),
-            "e19": (lambda runs: load(runs, "e19"), e19)}
+            "e19": (lambda runs: load(runs, "e19"), e19), "e20": (load_e20, e20)}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -456,11 +538,11 @@ def main(argv: list[str] | None = None) -> int:
     today = dt.date.today().isoformat()
     for exp in a.experiments:
         loader, build = BUILDERS[exp]
-        sources = [SOURCES[exp], *([STORED["e14"]] if exp == "e16" and "e14" in STORED else [])]
+        sources = [SOURCES[exp], *([STORED["e14"]] if exp in ("e16", "e20") and "e14" in STORED else [])]
         meta = {**build(loader(a.runs)), "source": sources, "made_by": f"python -m bankdesk.make_rungs {exp}",
                 "date": today}
-        meta = {k: meta[k] for k in ("what", "source", "made_by", "date", "ladder", "headline", "calls per gpu hour")
-                if k in meta}
+        meta = {k: meta[k] for k in ("what", "source", "made_by", "date", "ladder", "labels", "headline", "replay",
+                                     "code first", "served by seed", "calls per gpu hour") if k in meta}
         problems = audit.check_to_come(f"{exp}.json", meta)
         if problems:
             print(f"{exp}.json not written: " + "; ".join(problems), file=sys.stderr)

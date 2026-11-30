@@ -258,8 +258,10 @@ def predictions(question: str | None = None):
         room += [recipes.DESIGN_WORDS["all-hindsight-varied"], recipes.DESIGN_WORDS["all-logged-fixed"]]
     elif question.startswith("fix-"):
         room += ["training-data", "prompt"]
-    elif question.startswith("ladder-"):
-        room += ["sft", "prompt"]
+    elif question in ("ship-fix", "capstone-rung"):
+        room += ["tool design", "rl"]
+    elif question == "rl-retries":
+        room += [5.0, 40.0]
     counts: dict = {}
     for v in room:
         label = str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)

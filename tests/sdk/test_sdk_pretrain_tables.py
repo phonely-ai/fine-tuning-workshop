@@ -135,6 +135,10 @@ def test_every_run_by_default_and_only_when_the_room_trains_per_table(audit: Any
     audit.training_config = lambda: cfg
     assert pretrain_tables.all_runs() == ["run 1", "run 2"]
     assert [n for n, _, _ in pretrain_tables.table_runs(5, "run 2")] == ["run-1-narrow-2", "run-1-mixed-4"]
+    cfg["runs"]["run 2"]["choose"] = "table parity"  # as shipped: one patch per table, by its number
+    assert [[n for n, _, _ in pretrain_tables.table_runs(t, "run 2")] for t in (4, 5)] == [["run-1-narrow-2"],
+                                                                                           ["run-1-mixed-4"]]
+    cfg["runs"]["run 2"]["choose"] = "pick"
     monkeypatch.setenv("ADMIN_TOKEN", ADMIN_TOKEN)
     monkeypatch.setattr(pretrain_tables, "use_content_data", lambda: None)
     seen = {}

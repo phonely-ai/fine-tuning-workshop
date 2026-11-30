@@ -183,7 +183,8 @@ def test_the_shipped_models_json_names_the_live_model_r_and_rh_with_stand_ins_th
     assert [(a["name"], a["data"], a["examples"], a["minutes"]) for a in run1["arms"]] == [
         ("copy", "copy", 500, 7), ("relabel", "relabel", 500, 7)]
     assert [(a["name"], a["minutes"]) for a in run2["arms"]] == [("narrow", 3), ("mixed", 6)]
-    assert run2["choose"] == "pick" and [(a["name"], a["data"], a["examples"], a["start"]) for a in run2["arms"]] == [
+    assert run2["choose"] == "table parity" and [(a["name"], a["data"], a["examples"], a["start"])
+                                                 for a in run2["arms"]] == [
         ("narrow", "narrow", 150, "baseline"), ("mixed", "mixed", 300, "baseline")]
     assert all(a["data"] in audit.DATA_KINDS for a in [*run1["arms"], *run2["arms"]])
 
@@ -597,13 +598,46 @@ def test_run_2_is_the_tables_pick_continued_from_r(service, monkeypatch):
     fake.models = lambda: ["base", "shared/e10-r-s2", *fake.adapters_]
     with pytest.raises(ValueError):
         audit.start_run("run 2", pick="everything")
-    with pytest.raises(ValueError, match='PATCH is blank: agree as a table, type "narrow" or "mixed"'):
-        audit.start_run("run 2", pick="")  # the notebook's PATCH = "" as shipped
+    with pytest.raises(ValueError, match='none was given: name "narrow" or "mixed"'):
+        audit.start_run("run 2", pick="")
     assert not fake.trained
     run2 = audit.start_run("run 2", pick="mixed")
     run2.agents()
     assert [t["name"] for t in fake.trained] == [f"run-2-mixed-300-from-baseline-s{audit._user_seed('03-ana')}"]
     assert fake.trained[0]["recipe"]["init_adapter"] == "shared/e10-r-s2" and fake.trained[0]["rows"] == 300
+
+
+def test_run_2_is_the_tables_patch_by_its_number(service, monkeypatch, capsys):
+    cfg = {**PATCHES, "runs": {"run 2": {**PATCHES["runs"]["run 2"], "choose": "table parity"}}}
+    monkeypatch.setattr(audit, "training_config", lambda: cfg)
+    monkeypatch.setattr(audit, "models_config", lambda: {"baseline": {"label": "baseline R", "adapter": "shared/e10-r-s2"}})
+    fake = service()  # the person 03-ana: an odd table
+    fake.models = lambda: ["base", "shared/e10-r-s2", *fake.adapters_]
+    run2 = audit.start_run("run 2")
+    run2.agents()
+    assert run2.arm == "mixed" and "even tables train narrow, odd tables mixed. Your table: mixed." in \
+        capsys.readouterr().out
+    assert [audit._table_parity(u) for u in ("02-bo", "03-ana", "10-cy")] == [0, 1, 0]
+
+
+def test_a_late_run_shows_the_stored_result_of_its_recipe_and_posts_nothing(monkeypatch, capsys):
+    fake = SimpleNamespace(me=lambda: {"user": "03-ana"}, submit=lambda *a, **k: pytest.fail("nothing is posted"))
+    monkeypatch.setattr(audit, "_ws", lambda: fake)
+    run1 = audit.TrainingRun("run 1", [audit.Arm("relabel", "relabel", 500)], "03-ana", 1, {})
+    run2 = audit.TrainingRun("run 2", [audit.Arm("narrow", "narrow", 150, start="baseline")], "03-ana", 1, {})
+    monkeypatch.setenv("WORKSHOP_LATE", "1")  # the rehearsal's flag: every run is late
+    result = audit.evaluate_run1(run1)
+    assert isinstance(result, audit.StoredStandIn) and result.table().index[0].startswith("stored: relabelled logs")
+    audit.post_run1(result)
+    patched = audit.evaluate_run2(run2)
+    assert isinstance(patched, audit.StoredStandIn) and patched.patch == "narrow" and len(patched.table()) == 2
+    audit.post_run2(patched, "ship")
+    out = capsys.readouterr().out
+    assert out.count("is late (WORKSHOP_LATE is set)") == 2 and out.count("not posted") == 2
+    monkeypatch.delenv("WORKSHOP_LATE")
+    monkeypatch.setattr(audit, "RUN1_WAIT", 0)  # a run that is not ready when the wait is over
+    assert isinstance(audit.evaluate_run1(run1), audit.StoredStandIn)
+    assert "is late (it is not ready after 0 minutes)" in capsys.readouterr().out
 
 
 def test_a_tables_run_2_decision_is_posted_with_its_three_numbers_and_the_room_counts_each_run_once(
@@ -617,7 +651,7 @@ def test_a_tables_run_2_decision_is_posted_with_its_three_numbers_and_the_room_c
     pair.patch = "mixed"  # as evaluate_run2 records it
     audit.post_run2(pair, "maybe", "mixed")
     assert posted == [] and "ship" in capsys.readouterr().out
-    audit.post_run2(pair, "Ship", "narrow")  # PATCH was edited after the evaluation: the evaluated patch is posted
+    audit.post_run2(pair, "Ship", "narrow")  # another patch named than the one evaluated: the evaluated one is posted
     assert posted[0]["recipe"] == "run2-mixed" and posted[0]["metrics"]["ship"] == 1.0
     assert posted[0]["metrics"]["served_second"] == 0.8 and "hangups_second" in posted[0]["metrics"]
     assert "these numbers are for the mixed patch" in capsys.readouterr().out
@@ -923,7 +957,8 @@ def test_run_1_is_scored_on_fresh_cards_and_posted_with_its_arm(monkeypatch, cap
     assert not fresh & scenarios.evaluation_account_ids()
     monkeypatch.setattr(audit, "_RUNS", {})
     monkeypatch.setattr(audit, "fresh_calls", lambda kind: [audit.Scenario.from_dict(c) for c in meta[kind][:3]])
-    stub = SimpleNamespace(agent=lambda: audit.Agent("oracle", "your relabel model"), arm="relabel")
+    stub = SimpleNamespace(ready=lambda minutes: True, agent=lambda wait_minutes=0: audit.Agent("oracle", "your "
+                           "relabel model"), arm="relabel")
     result = audit.evaluate_run1(stub)
     assert set(result.calls) == {"ordinary", "look-alike"} and len(result.table()) == 2
     posted: list[dict] = []

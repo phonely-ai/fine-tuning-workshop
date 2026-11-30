@@ -1,5 +1,5 @@
 {
- "what": "The training runs attendees make: run 1 (started in notebook 00: half the room trains copy, half relabel, by parity) and run 2 (notebook 02: the table's choice of patch for R, narrow or mixed).",
+ "what": "The training runs attendees make: run 1 (started in notebook 00: half the room trains copy, half relabel, by parity) and run 2 (notebook 02: a patch for R, narrow for even tables and mixed for odd ones).",
  "date": "2026-11-29",
  "status": "run 1 from the sizing run E11 and the event-GPU timings E14 and E15; run 2 from the patch run E13 and E15",
  "capacity": "everyone",
@@ -34,7 +34,7 @@
    ]
   },
   "run 2": {
-   "choose": "pick",
+   "choose": "table parity",
    "arms": [
     {
      "name": "narrow",

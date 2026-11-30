@@ -1,0 +1,214 @@
+{
+ "what": "Claude Haiku 5.5 as the labeller, not the agent: the small model trains on its labels (L), or only on the labels it and the rule book agree on (A).",
+ "source": [
+  {
+   "file": "a3-e20-labeller/exp/e20_calls.jsonl, a3-e20-agree/exp/e20_calls.jsonl, e20_labeller/labels_report.json and e20_labeller/label.log; Haiku's e1_haiku/locked_calls.jsonl",
+   "simulator code": "70798c3 (workshop v2, branch v2-labeller)",
+   "run": "2026-11-30",
+   "experiment": "E20, the frontier model as the labeller: Claude Haiku 5.5 (Claude CLI, effort medium) labelled the same 1,500 logged turns as R seed 2 from each whole call, the policy and what the agent had heard; the 4B trained on its labels (L) and on the turns where it agrees with the rule book (A), training seed 2, E10's settings; the locked ordinary set with the default and the sealed caller, one trial, against R seed 2 rerun fresh and Haiku 5.5 acting live (three trials)"
+  },
+  {
+   "file": "e14_g7_timing",
+   "run": "2026-11-29",
+   "simulator code": "not recorded (the final run's stack)",
+   "experiment": "E14, timings on the event GPU (RTX PRO 4500 Blackwell 32 GB): 500-turn training 426 s; serving the relabel adapter on 400 fresh ordinary calls, 11,855 calls per hour at 16 or 32 in flight and 9,690 at 64 (another limit binds before the GPU)"
+  }
+ ],
+ "made_by": "python -m bankdesk.make_rungs e20",
+ "date": "2026-11-30",
+ "labels": {
+  "turns": 1500,
+  "requests": 1039,
+  "agree": 910,
+  "cost per label": 0.00042,
+  "cost": 0.63,
+  "cli seconds per label": 2.85,
+  "wall minutes": 111,
+  "requests timed": 1015,
+  "processes": 2,
+  "training seeds": [
+   2
+  ],
+  "rows": [
+   {
+    "label": "R: the rule book's labels (rerun fresh)",
+    "served, default caller": {
+     "count": 121,
+     "of": 143
+    },
+    "served, sealed caller": {
+     "count": 116,
+     "of": 143
+    },
+    "values never said, sealed caller": {
+     "count": 48,
+     "of": 200
+    }
+   },
+   {
+    "label": "L: Haiku 5.5's labels, the same turns",
+    "served, default caller": {
+     "count": 127,
+     "of": 143
+    },
+    "served, sealed caller": {
+     "count": 128,
+     "of": 143
+    },
+    "values never said, sealed caller": {
+     "count": 4,
+     "of": 200
+    }
+   },
+   {
+    "label": "A: only the turns both labellers agree on",
+    "served, default caller": {
+     "count": 133,
+     "of": 143
+    },
+    "served, sealed caller": {
+     "count": 130,
+     "of": 143
+    },
+    "values never said, sealed caller": {
+     "count": 1,
+     "of": 200
+    }
+   },
+   {
+    "label": "Haiku 5.5 acting live (three trials)",
+    "served, default caller": {
+     "count": 411,
+     "of": 426
+    },
+    "served, sealed caller": {
+     "count": 414,
+     "of": 428
+    },
+    "values never said, sealed caller": {
+     "count": 0,
+     "of": 599
+    }
+   }
+  ],
+  "differences": [
+   {
+    "metric": "served",
+    "calls": 143,
+    "mean": 0.041958,
+    "low": -0.034965,
+    "high": 0.118881,
+    "verdict": "no clear difference",
+    "what": "L minus R, default caller"
+   },
+   {
+    "metric": "served",
+    "calls": 143,
+    "mean": 0.083916,
+    "low": 0.0,
+    "high": 0.167832,
+    "verdict": "no clear difference",
+    "what": "L minus R, sealed caller"
+   },
+   {
+    "metric": "served",
+    "calls": 143,
+    "mean": 0.083916,
+    "low": 0.027972,
+    "high": 0.13986,
+    "verdict": "higher",
+    "what": "A minus R, default caller"
+   },
+   {
+    "metric": "served",
+    "calls": 143,
+    "mean": 0.097902,
+    "low": 0.027972,
+    "high": 0.167832,
+    "verdict": "higher",
+    "what": "A minus R, sealed caller"
+   },
+   {
+    "metric": "served",
+    "calls": 143,
+    "mean": -0.075758,
+    "low": -0.135198,
+    "high": -0.020979,
+    "verdict": "lower",
+    "what": "L minus Haiku acting live, default caller"
+   },
+   {
+    "metric": "served",
+    "calls": 143,
+    "mean": -0.072261,
+    "low": -0.128205,
+    "high": -0.020979,
+    "verdict": "lower",
+    "what": "L minus Haiku acting live, sealed caller"
+   },
+   {
+    "metric": "served",
+    "calls": 143,
+    "mean": -0.0338,
+    "low": -0.079254,
+    "high": 0.008159,
+    "verdict": "no clear difference",
+    "what": "A minus Haiku acting live, default caller"
+   },
+   {
+    "metric": "served",
+    "calls": 143,
+    "mean": -0.058275,
+    "low": -0.114219,
+    "high": -0.009324,
+    "verdict": "lower",
+    "what": "A minus Haiku acting live, sealed caller"
+   },
+   {
+    "metric": "invented",
+    "calls": 200,
+    "mean": -0.22,
+    "low": -0.28,
+    "high": -0.16,
+    "verdict": "lower",
+    "what": "L minus R, sealed caller"
+   }
+  ]
+ },
+ "headline": {
+  "set": "ordinary",
+  "condition": "sealed caller",
+  "rows": [
+   {
+    "label": "A: the 4B on the turns both labellers agree on, seed 2",
+    "calls": 200,
+    "eligible": 143,
+    "served": 130,
+    "wrong changes": 6,
+    "hang-ups": 9,
+    "invented": 1
+   }
+  ],
+  "differences": [
+   {
+    "metric": "served",
+    "calls": 143,
+    "mean": 0.097902,
+    "low": 0.027972,
+    "high": 0.167832,
+    "verdict": "higher",
+    "what": "A minus R (the rule book's labels, same turns and seed)"
+   },
+   {
+    "metric": "served",
+    "calls": 143,
+    "mean": -0.058275,
+    "low": -0.114219,
+    "high": -0.009324,
+    "verdict": "lower",
+    "what": "A minus Claude Haiku 5.5 acting live (its three trials averaged)"
+   }
+  ]
+ },
+ "calls per gpu hour": 11850
+}

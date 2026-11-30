@@ -59,23 +59,6 @@ def ladder_table() -> str:
     return "| Rung | In one line |\n|---|---|\n" + "\n".join(f"| {name} | {line} |" for _, name, line in RUNGS)
 
 
-def rung_choices() -> str:
-    """The rungs the card's answers choose from, in words: "prompt, tool design, ... or bigger model"."""
-    from bankdesk.audit import FIRST_RUNGS
-
-    words = [{"sft": "SFT", "rl": "RL"}.get(k, k) for k in FIRST_RUNGS]
-    return ", ".join(words[:-1]) + " or " + words[-1]
-
-
-def first_rung_cell() -> str:
-    """The card's answer cell: one blank answer per failure the hour met (bankdesk.audit.FAILURES)."""
-    from bankdesk.audit import FAILURES
-
-    lines = ["FIRST_RUNG = {  # Your turn: the first rung you would try for each failure"]
-    lines += [f'    {json.dumps(key) + ': "",':<17}  # {what}' for key, what, _, _ in FAILURES]
-    return "\n".join([*lines, "}", "audit.ladder_votes(FIRST_RUNG)"])
-
-
 # ---------------------------------------------------------------------------------------------
 # 00 Start here
 # ---------------------------------------------------------------------------------------------
@@ -118,7 +101,9 @@ hour met.
 {ladder_table()}
 
 SFT is supervised fine-tuning: training on example replies. RL is reinforcement learning: training on outcomes that
-code scores. The next cells are the first rung.
+code scores. **The information-or-habit test:** tell the model at the moment it decides (the tool's reply). If it
+obeys, it was missing information: keep the instruction there, or let RL train it in. If it ignores you, it is a
+habit: change the data. The next cells are the first rung.
 """),
     md("""
 ## The first rung: one call, scored by the ledger
@@ -188,8 +173,8 @@ RELABEL_SERVES = None  # Your turn: a number from 0 to 20
 audit.predict_lookalike(COPY_SERVES, RELABEL_SERVES)"""),
     md("""
 Your run 1 on thirty ordinary calls and twenty look-alike transfers nobody has used. The result goes to the room. This
-cell waits for your run and prints where it is. While it waits, compare answers with your table. After 20 minutes the
-organisers' model stands in.
+cell waits for your run and prints where it is. While it waits, compare answers with your table. After 9 minutes the
+organisers' stored result of the same recipe stands in, labelled; run the cell again later to see your own.
 """),
     code("""
 RESULT = audit.evaluate_run1(RUN1)  # waits for your run
@@ -203,6 +188,18 @@ seeds beside them. Run the cell again as more people post.
     code("""
 display(audit.room_run1())
 audit.room_dots()"""),
+    md("""
+## Beside the labels: the prompt, and who writes the labels
+The same look-alike transfers with one added line in the prompt instead (stored): read every amount back too. The
+prompt is the frontier model's lever; for a small model the habit lives in the weights.
+
+Then who writes the labels (stored), in two lines:
+1. Use the frontier model offline as your labeller: the whole call, the policy, time to think.
+2. Keep the labels two labellers agree on.
+"""),
+    code("""
+audit.prompt_rung()
+audit.who_writes_the_labels()"""),
     md("""
 ## From here on
 If your run copied the logs, you carry on with R, the organisers' relabelled-logs model; if it relabelled them, with
@@ -219,22 +216,26 @@ your own adapter. Every later room number is split by your run 1 arm.
 NB02 = [
     md("""
 # 2. Experiments 2 and 3: the break and the fix
-*About 18 minutes.*
+*About 20 minutes.*
 
-Start run 2 first: it is your table's decision. Both continue R on a small patch of relabelled calls from callers
-who give details out of order, start again, or ask why: **narrow** (those calls only) or **mixed** (the same, plus as
-many ordinary calls). Agree on one as a table before anyone runs the cell: tablemates who pick differently train
-both, which costs the room GPU time. You have not seen the break yet: choose on instinct; that is part of the
-experiment. It trains while you find the break and run the refusal contest; you decide whether to ship it at the end.
+The first cell starts run 2: a patch for R, a small set of relabelled calls from callers who give details out of
+order, start again, or ask why. Even tables train **narrow** (those calls only), odd tables **mixed** (the same,
+plus as many ordinary calls). It trains while you find the break and run the refusal contest; at the end your table
+decides whether to ship it.
 """),
     code("""
 from bankdesk import audit
 
 audit.setup()
-RUN1 = audit.start_run("run 1")  # finds your run 1 without waiting for it"""),
+RUN1 = audit.start_run("run 1")  # finds your run 1 without waiting for it
+RUN2 = audit.start_run("run 2")  # your table's patch, by table number"""),
+    md("""
+**Predict.** What will your patch break? A few words; your answer goes to the room beside the other tables' with
+the same patch.
+"""),
     code("""
-PATCH = ""  # Your table's decision: type "narrow" or "mixed"
-RUN2 = audit.start_run("run 2", pick=PATCH)"""),
+BREAKS = ""  # Your turn: what your table's patch will break, in a few words
+audit.predict_patch_breaks(BREAKS, RUN2)"""),
     md("""
 ## Experiment 2. Built-in check and tool description against weights
 First find the break. The *unseen caller* has every sentence reworded by another model family, with habits: it gives
@@ -308,11 +309,37 @@ large transfers (stored):
 The training logs never contained a refusal, so the model never saw the step after one; an instruction placed in the
 tool's reply, at the moment it matters, finishes the job without any training.
 
+## One failure, four rungs
+The organisers also trained R again on its own calls that the bank scored as right, with no refusal sentence
+anywhere. **Predict.** Stopped right after a passed code check, where it used to say "Done", does it now try the
+transfer again? The cell says how many such calls there are; your answer goes to the room.
+"""),
+    code("""
+RETRIES = None  # Your turn: how many of those calls now retry the transfer (a number)
+audit.predict_rl_retries(RETRIES)"""),
+    md("""
+The recipe, in three lines:
+1. Let the model take practice calls on the simulator, with some randomness.
+2. Keep one call per caller that the bank's ledger scored as right.
+3. Train on the model's own turns in those calls, mixed with as many ordinary relabelled turns.
+
+The reveal, then the same failure on four rungs (stored), and the information-or-habit test:
+"""),
+    code("audit.one_failure_four_rungs()"),
+    md("""
+**Your table's call.** Which fix would you ship, and why? Agree as a table; each person types the same answer.
+"""),
+    code("""
+SHIP_FIX = ""  # Your turn: the rung, e.g. "tool reply", "workflow" or "RL"
+WHY = ""       # Your turn: why, in a few words
+audit.vote_ship_fix(SHIP_FIX, WHY)"""),
+    md("""
 ## Experiment 3, part two. Weights by SFT: coverage, and what a patch breaks
 Ship the patch? Your table's patch against R, on the same calls with the sealed caller (worded by yet another
 author, unused until the organisers' final run): eligible callers served, calls with a value the caller never said,
 and hang-ups. This cell waits for your run and prints where it is. While it waits, compare answers with your table.
-After 20 minutes the organisers' model stands in.
+After 7 minutes the organisers' stored result of the same patch stands in, labelled; run the cell again later to see
+your own.
 """),
     code("""
 PATCHED = audit.evaluate_run2(RUN2)  # waits for run 2
@@ -323,7 +350,7 @@ person types the same answer.
 """),
     code("""
 DECISION = ""  # Your table's call: "ship" or "do not ship"
-audit.post_run2(PATCHED, DECISION, PATCH)"""),
+audit.post_run2(PATCHED, DECISION)"""),
     md("The organisers' runs of both patches, three seeds each, on the sealed caller (stored):"),
     code("""
 TABLE = audit.fix_table([("none", "sealed caller"), ("narrow", "sealed caller"), ("mixed", "sealed caller")], "E13")
@@ -344,44 +371,43 @@ Next: `03_the_room_and_production`.
 
 NB03 = [
     md("""
-# 3. The room and production
-*About 12 minutes.*
+# 3. The room, your turn, and how much room
+*About 8 minutes.*
 
-First the ladder card: where would you fix each failure the hour met? Then the room's runs, which are repeats of
-each experiment, so together they measure what no single run can. The notebook ends with the playbook's next steps.
+The room's answers to experiment 3, then one failure we never fixed for you, the ladder as the organisers measured
+it, a traffic decision, and the playbook's next steps.
 """),
     code("""
 from bankdesk import audit
 
 audit.setup()"""),
-    md(f"""
-## The ladder card
-Five failures the hour met. For each, type the first rung you would try; your answers go to the room view.
-Rungs: {rung_choices()}.
-"""),
-    code(first_rung_cell()),
     md("""
-The reveal: what the organisers measured on each rung, failure by failure, next to the room's first rungs. Where did
-each fix live, and what did it break?
-"""),
-    code("audit.ladder_card()"),
-    md("""
-## Experiment 1: copy against relabel, one dot per independent run
-Do the two clouds overlap? Where is your dot against the organisers' three?
+## Experiment 3 in the room: the refusal texts, and the tables' decisions on run 2
+Which wordings worked, and what do they share? Did mixed tables ship more often than narrow ones, and on which number?
 """),
     code("""
-display(audit.room_run1())
-audit.room_dots()"""),
+display(audit.room_refusals())
+audit.room_run2()"""),
     md("""
-## Experiment 3: the room's refusal texts, ranked by eligible callers served
-Which wordings worked, and what do they share?
+## Your turn: one failure we never fixed for you
+A caller played by Claude Haiku 5.5 asks a question after the transfer is done, and the agent makes the transfer
+again (stored). Read it to the end, ledger included.
 """),
-    code("audit.room_refusals()"),
+    code('audit.show_independent_call("follow-up")'),
     md("""
-## Experiment 3: the tables' decisions on run 2
-Did tables that chose mixed ship more often, and on which number?
+As a table: the rung you would fix it on, the fix, and the test that must still pass (a caller who really asks for a
+second transfer must still get it). Each person types the same three answers; they go to the room view.
 """),
-    code("audit.room_run2()"),
+    code("""
+RUNG = ""  # Your turn: the rung, in a word or two
+FIX = ""   # Your turn: the fix, in a few words
+TEST = ""  # Your turn: the test that must still pass, in a few words
+audit.post_capstone(RUNG, FIX, TEST)"""),
+    md("""
+## The ladder, measured
+Every failure of the hour, on every rung the organisers measured (stored), cheapest rung first.
+"""),
+    code("audit.ladder_card()"),
     md("""
 ## A traffic decision
 RH is the organisers' final model: R trained with extra calls from callers who give details early. What one
@@ -392,40 +418,11 @@ traffic needs, against Claude Haiku 5.5 at its list price.
 TRAFFIC = 2000  # Your turn: calls an hour on your line
 audit.traffic_decision(TRAFFIC)"""),
     md("""
-## One comparison with Claude Haiku 5.5
-Same calls, sealed caller, Haiku with its best prompt; read the interval before the difference.
-"""),
-    code("audit.haiku_comparison()"),
-    md("""
-## What an independent caller finds
-The organisers ran these two models, R and RH (both from the final run's seed 2), and Claude Haiku 5.5 against
-callers played by other language models, given only the card's facts and goal (stored).
-"""),
-    code("audit.independent_callers()"),
-    code('audit.show_independent_call("follow-up")  # Your turn: "follow-up", "no day", "two accounts" or "caller ended early"'),
-    md("""
-## Four principles for the hour
-1. **Coverage, not volume.** The model learns the situations its data covers; more of the same does not reach a new
-   one.
-2. **Put the instruction where the decision is made.** A sentence in a tool's reply, at the moment it matters, can do
-   what training did not.
-3. **Labels from what the agent heard.** A reply is right or wrong given what the agent heard, not given the truth
-   it never saw.
-4. **One run is one draw, and audit the simulator.** Training seeds move results; a simulator flatters the model
-   trained against it.
-"""),
-    md("""
-## Production next steps
-Keep a locked set of real calls scored by the ledger, and test every change on it with callers you did not train on.
-Relabel your logs from what the agent heard, and carry ordinary calls in every patch. Put each instruction where
-the decision is made, and count a result only after more than one training run.
-"""),
-    md("""
 ## How much room
 The same playbook, the next steps: what the organisers would do to train a larger open model to beat the frontier
-one. Who writes the labels: a frontier model as the labeller, not the agent (can the student beat the teacher?).
-Weights by RL. A bigger open model trained with the same recipe. The organisers measure each before the event, on
-the sealed caller, next to RH and Claude Haiku 5.5 acting live, with the price of a call.
+one. Who writes the labels; weights by RL, alone and with the habit-caller data; and a bigger open model trained with
+the same recipe. The organisers measure each before the event, on the sealed caller, next to RH and Claude Haiku 5.5
+acting live, with the price of a call. Size buys a head start before training; the data sets where training ends.
 """),
     code("audit.how_much_room()"),
 ]

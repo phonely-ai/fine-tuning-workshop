@@ -22,8 +22,6 @@ NOTEBOOKS = ROOT / "content" / "notebooks"
 HELD = ROOT / "content" / "held" / "notebooks"  # notebook 03, released during the event
 EXTRAS = ROOT / "content" / "extras"  # optional notebooks off the main path
 FAKE_SDK = Path(__file__).resolve().parent / "fake_workshop"
-# The one answer a cell cannot run without, typed as an attendee would: the table's patch for run 2.
-TYPED = {'PATCH = ""': 'PATCH = "mixed"'}
 
 
 def notebook_paths() -> list[Path]:
@@ -39,18 +37,13 @@ def run(
     state: Path | None = None,
     home: Path | None = None,
 ) -> float:
-    """Execute one notebook (in memory, with the answers in TYPED filled in); returns seconds taken. Raises on any
-    cell error.
+    """Execute one notebook (in memory); returns seconds taken. Raises on any cell error.
 
     ``save``: a folder to write the executed notebook to (the source notebook is never modified).
     ``state``: a file where the fake SDK keeps jobs and adapters between notebooks.
     ``home``: the kernel's home folder (default: a new temporary folder).
     """
     nbk = nbformat.read(path, as_version=4)
-    for cell in nbk.cells:
-        if cell.cell_type == "code":
-            for old, new in TYPED.items():
-                cell.source = cell.source.replace(old, new)
     env_backup = dict(os.environ)
     # A home folder of its own: ws.update_notebooks() in a notebook writes there, never into yours.
     os.environ["HOME"] = str(home or Path(tempfile.mkdtemp(prefix="nb-home-")))

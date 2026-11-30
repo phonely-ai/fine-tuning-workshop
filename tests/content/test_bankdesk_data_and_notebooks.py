@@ -107,7 +107,8 @@ def test_notebook_00_names_the_playbook_starts_run_1_shows_the_ladder_then_score
     _in_order(nb00, ("the playbook for beating a frontier model with an open one",
                      "Frontier models can be beaten", "The **room view** is the shared board", "audit.setup()",
                      "built-in checks", 'RUN1 = audit.start_run("run 1")', "## The ladder: where should a behaviour live?",
-                     *(f"| {name} | {line} |" for _, name, line in audit.RUNGS), "## The first rung",
+                     *(f"| {name} | {line} |" for _, name, line in audit.RUNGS), "The information-or-habit test",
+                     "## The first rung",
                      "audit.ledger_call()", "audit.show_call(CALL)", "50 practice calls (35 eligible callers)",
                      "audit.score_the_right_thing()", "01_the_labels"))
     # The principles answer later predictions, so they come at the end of the hour (notebook 03).
@@ -120,13 +121,15 @@ def test_notebook_01_is_experiment_1_label_predict_read_the_room():
     _in_order(nb01, ("# 1. Experiment 1. Weights by SFT: the labels", 'audit.start_run("run 1")', "audit.labeller_turns()", "audit.reveal_labels(MY_LABELS)",
                      "The same rule book writes those labels and scores every call",
                      "audit.predict_lookalike(COPY_SERVES, RELABEL_SERVES)", "audit.evaluate_run1(RUN1)",
-                     "audit.post_run1(RESULT)", "audit.room_run1()", "audit.room_dots()",
-                     "MINE = audit.working_model(RUN1)"))
+                     "audit.post_run1(RESULT)", "audit.room_run1()", "audit.room_dots()", "audit.prompt_rung()",
+                     "audit.who_writes_the_labels()", "MINE = audit.working_model(RUN1)"))
+    assert f"After {audit.RUN1_WAIT} minutes the organisers' stored result" in " ".join(nb01.split())
 
 
 def test_notebook_02_finds_the_break_runs_the_refusal_contest_and_decides_run_2():
     nb02 = " ".join(c.source for c in _builder().NB02)
-    _in_order(nb02, ('RUN1 = audit.start_run("run 1")', 'RUN2 = audit.start_run("run 2", pick=PATCH)',
+    _in_order(nb02, ('RUN1 = audit.start_run("run 1")', 'RUN2 = audit.start_run("run 2")',
+                     "audit.predict_patch_breaks(BREAKS, RUN2)",
                      "## Experiment 2. Built-in check and tool description against weights",
                      "MINE = audit.working_model(RUN1)", "audit.run_pair(MINE, caller_wording=audit.UNSEEN)",
                      "audit.invented_calls(UNSEEN)",
@@ -136,15 +139,17 @@ def test_notebook_02_finds_the_break_runs_the_refusal_contest_and_decides_run_2(
                      "audit.retry_calls(UNSEEN)", "audit.show_refusal(RETRY.flagged[0])",
                      "audit.predict_refusal(COMPLETED, ADD)", "MY_REFUSAL = (",
                      "audit.refusal_pair(MY_REFUSAL", 'audit.post_result("refusal", REFUSAL, notes=MY_REFUSAL)',
-                     'audit.lever_table("refusal message")', "without any training",
+                     'audit.lever_table("refusal message")', "without any training", "## One failure, four rungs",
+                     "audit.predict_rl_retries(RETRIES)", "The recipe, in three lines", "audit.one_failure_four_rungs()",
+                     "audit.vote_ship_fix(SHIP_FIX, WHY)",
                      "## Experiment 3, part two. Weights by SFT: coverage, and what a patch breaks",
                      "audit.evaluate_run2(RUN2)",
-                     "audit.post_run2(PATCHED, DECISION, PATCH)", '("mixed", "sealed caller")], "E13")'))
-    # Run 2 starts before anything waits on run 1 (a run 1 still queued must not hold up the table's patch).
+                     "audit.post_run2(PATCHED, DECISION)", '("mixed", "sealed caller")], "E13")'))
+    # Run 2 starts in the first cell, before anything waits on run 1; the patch is the table's by its number.
     first_cell = next(c.source for c in _builder().NB02 if c.cell_type == "code")
-    assert "working_model" not in first_cell and ".agent(" not in first_cell
-    # The table types its patch; left blank, start_run says so.
-    assert 'PATCH = ""  # Your table\'s decision: type "narrow" or "mixed"' in nb02
+    assert 'start_run("run 2")' in first_cell and "working_model" not in first_cell and ".agent(" not in first_cell
+    assert "PATCH =" not in nb02 and "pick=" not in nb02 and "instinct" not in nb02
+    assert f"After {audit.RUN2_WAIT} minutes the organisers' stored result" in " ".join(nb02.split())
     # The refusal to rewrite is written out in the cell, word for word the bank's (no variable to look up).
     cell = next(c.source for c in _builder().NB02 if "MY_REFUSAL = (" in c.source)
     literal = cell[cell.index("MY_REFUSAL = (") + len("MY_REFUSAL = "):cell.index("  # Your turn: rewrite this text")]
@@ -154,25 +159,22 @@ def test_notebook_02_finds_the_break_runs_the_refusal_contest_and_decides_run_2(
     assert nb02.index("audit.refusal_pair(MY_REFUSAL") < nb02.index('audit.lever_table("refusal message")')
 
 
-def test_notebook_03_opens_with_the_ladder_card_shows_the_room_and_ends_with_the_next_steps():
+def test_notebook_03_shows_the_room_once_then_the_capstone_the_ladder_and_how_much_room():
     nb03 = " ".join(c.source for c in _builder().NB03)
-    _in_order(nb03, ("## The ladder card", "FIRST_RUNG = {", *(f'"{key}": "",' for key, *_ in audit.FAILURES),
-                     "audit.ladder_votes(FIRST_RUNG)", "audit.ladder_card()",
-                     "audit.room_run1()", "audit.room_dots()", "audit.room_refusals()", "audit.room_run2()",
+    _in_order(nb03, ("*About 8 minutes.*", "audit.room_refusals()", "audit.room_run2()",
+                     "## Your turn: one failure we never fixed for you", 'audit.show_independent_call("follow-up")',
+                     "audit.post_capstone(RUNG, FIX, TEST)", "## The ladder, measured", "audit.ladder_card()",
                      "RH is the organisers' final model", "event GPUs (the GPUs rented for today)",
-                     "audit.traffic_decision(TRAFFIC)", "audit.haiku_comparison()", "audit.independent_callers()",
-                     "audit.show_independent_call(", "Four principles", "Coverage, not volume",
-                     "Put the instruction where the decision is made", "Labels from what the agent heard",
-                     "One run is one draw, and audit the simulator", "Production next steps", "## How much room",
-                     "audit.how_much_room()"))
-    assert "audit.cost_table()" not in nb03 and "audit.final_board()" not in nb03
-    # Every rung the card offers is named in its text.
-    assert all({"sft": "SFT", "rl": "RL"}.get(k, k) in nb03 for k in audit.FIRST_RUNGS)
+                     "audit.traffic_decision(TRAFFIC)", "## How much room", "audit.how_much_room()"))
+    # The room boards notebook 01 already shows, the votes and the recap are gone (the slides carry the recap).
+    for gone in ("audit.room_run1()", "audit.room_dots()", "audit.haiku_comparison()", "audit.independent_callers()",
+                 "FIRST_RUNG", "Four principles", "Production next steps", "audit.cost_table()"):
+        assert gone not in nb03, gone
 
 
 def test_the_hour_has_about_thirty_code_cells():
     cells = [c for cells in _builder().NOTEBOOKS.values() for c in cells if c.cell_type == "code"]
-    assert len(cells) <= 35  # the ladder card's two cells and "How much room" took it from 32 to 35
+    assert len(cells) <= 35
 
 
 def test_every_notebook_runs_headless_in_under_two_minutes(tmp_path):

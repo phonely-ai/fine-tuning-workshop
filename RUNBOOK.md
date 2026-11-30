@@ -176,7 +176,7 @@ small `--users`; `--laptop` checks the runner itself with no service at all.
 3. the stored results in `content/data/cached/`, written from the organisers' simulation runs by
    `.venv/bin/python -m bankdesk.make_cached --runs <runs folder>` (every file names its source and date);
 4. the results still to come, `content/data/cached/e16.json` to `e20.json` (weights by RL, a bigger model, a
-   workflow, a prompt line, a frontier model as the labeller), one small file each. Notebook 03's ladder card and
+   workflow, a prompt line, a frontier model as the labeller), one small file each. Notebook 03's ladder and
    "How much room" show each when its file is there and say "pending" until then. Write one from its call files
    with `.venv/bin/python -m bankdesk.make_rungs e16 e17 e18 e19 --runs <runs folder>` (E16 to E19 are in). Check a file:
    `.venv/bin/python -c 'from bankdesk import audit; print(audit.check_to_come("e16.json"))'` prints `[]` when it
@@ -196,7 +196,7 @@ sudo bash -c 'set -a; . /etc/workshop/hub.env; set +a; BANKDESK_DATA=/opt/worksh
   /opt/workshop/hub-venv/bin/python -m bankdesk.pretrain_tables --tables 1-40'
 ```
 
-It trains every run in `training.json` (run 1, and both run 2 patches, since tables pick one live) for every
+It trains every run in `training.json` (run 1, and each table's run 2 patch, by table number) for every
 table, exactly as a member's notebook would, trains the tables in parallel and ends with one `PASS table NN`
 line per table and run (it comes back from the cache). It refuses unless the published `training.json` says
 `capacity: one per table` (otherwise nobody's notebook asks for these runs): set it and publish the content
@@ -224,12 +224,14 @@ workers (see "Changing sizes").
 | Time | What | Organiser and room view |
 |---|---|---|
 | | Notebook 00, start here (about 5 min): the playbook, starts run 1, the ladder, the ledger call, scoring the right thing | Watch the jobs (`./workshop admin`): one run 1 per person (or per table). |
-| | Notebook 01, the labels (about 12 min): the labeller, a prediction, run 1 read and posted, the room | Leaderboard posts `run1-copy`, `run1-relabel`; predictions `lookalike-served-copy`, `lookalike-served-relabel`. |
-| | Notebook 02, the break and the fix (about 18 min): run 2 started, the break, the refusal contest, ship or not | Posts `refusal` (the text in the notes) and `run2-narrow`, `run2-mixed`; predictions `code-check-fixes-it`, `refusal-completed-of-30`, `refusal-what-to-add`. |
-| | Notebook 03, the room and production (about 12 min): the ladder card, the room per experiment, cost, Haiku, independent callers, four principles, how much room | Predictions `ladder-misheard`, `ladder-invented`, `ladder-refusal`, `ladder-follow-up`, `ladder-no-day`. The speaker projects notebook 03's room cells. |
+| | Notebook 01, the labels (about 12 min): the labeller, a prediction, run 1 read and posted, the room, the prompt rung | Leaderboard posts `run1-copy`, `run1-relabel`; predictions `lookalike-served-copy`, `lookalike-served-relabel`. At minute 19, tell late tables to move on: run 1's result cell stops waiting after 9 minutes and shows the organisers' stored result of the same recipe, labelled. |
+| | Notebook 02, the break and the fix (about 20 min): run 2 started (narrow for even tables, mixed for odd), the break, the refusal contest, one failure on four rungs, ship or not | Posts `refusal` (the text in the notes) and `run2-narrow`, `run2-mixed`; predictions `patch-breaks-narrow`, `patch-breaks-mixed`, `code-check-fixes-it`, `refusal-completed-of-30`, `refusal-what-to-add`, `rl-retries`, `ship-fix`, `ship-fix-why`. At minute 39, tell late tables to move on: run 2's result cell stops waiting after 7 minutes and shows the stored result of the same patch. |
+| | Notebook 03, the room, your turn and how much room (about 8 min): the room's refusal texts and run 2 decisions, one failure nobody fixed (rung, fix, test), the ladder as measured, the traffic decision, how much room | Predictions `capstone-rung`, `capstone-fix`, `capstone-test` (the capstone cell lists every table's answers). The speaker projects notebook 03's room cells. |
 | | Close | `./workshop export` after the room empties. |
 
-The speaker sets the times; the notebooks are paced for about 5, 12, 18 and 12 minutes.
+The speaker sets the times; the notebooks are paced for about 5, 12, 20 and 8 minutes. The two waits keep the room
+together: a late table never blocks on its run (`WORKSHOP_LATE=1` in a kernel takes the late path at once, for
+rehearsing it; `dev/rehearse_room.py --late odd` rehearses half the room late).
 
 **The room view** is `<hub URL>/services/workshop/leaderboard`. Add `?by=keep`, `?by=labels`,
 `?by=rules` or `?by=size` to group attendees' design results by one choice (default: by design). A table's
@@ -250,8 +252,8 @@ about 4 min"), and the notebook's queue line says how long a run started now wou
 few GPUs the wait is the arithmetic: runs ahead ÷ GPUs × run length (150 first runs of 7 minutes on 12 GPUs:
 the last starts after about 80 minutes; on 40 GPUs after about 25). So with fewer GPUs than people, set
 `capacity: one per table`, publish the content, and train each table's runs before doors with
-`python -m bankdesk.pretrain_tables --tables 1-40` (every run, both patches for every table, since tables pick one
-live); the training cache then returns a table's run in seconds.
+`python -m bankdesk.pretrain_tables --tables 1-40` (every run, each table's own patch); the training cache then
+returns a table's run in seconds.
 
 **Calls per run.** The live comparisons run the first 30 calls of the locked ordinary set (or a lever's
 development set: the 50 development calls, the 30 misheard-number card calls), whatever `EVENT_CALLS` says:
