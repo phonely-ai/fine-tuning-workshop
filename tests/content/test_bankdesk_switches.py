@@ -55,6 +55,34 @@ def test_switches_and_a_setup_cannot_be_mixed_and_bad_names_fail_early():
         Switches.from_setup("workflow")
 
 
+def test_the_workflow_takes_switches_and_keeps_its_own_step_prompts():
+    sc = next(s for s in scenarios.standard_set() if (s.amount or 0) > STANDARD.phone_limit)
+    plan = [
+        ("verify_caller", {"account_id": sc.account_id, "full_name": sc.caller_name, "date_of_birth": sc.dob}),
+        ("transfer_money", {"from_account_id": sc.account_id, "to_account_id": sc.to_account_id,
+                            "amount": sc.amount}),
+        ("end_call", {}),
+    ]  # fmt: skip
+    seen: list[str] = []
+
+    def chat(model, messages, tools=None, **kw):
+        seen.append(messages[0]["content"])
+        name, args = plan[min(len(seen) - 1, len(plan) - 1)]
+        call = {"id": f"c{len(seen)}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+        return {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [call]}}]}
+
+    loose = sim.run_call("x", sc, setup="workflow", chat=chat, switches=Switches())
+    assert "Step: identify" in seen[0] and "Step: handle" in seen[1]
+    assert loose.outcome == "wrong_change"  # the workflow alone lets a transfer over the phone limit through
+    seen.clear()
+    guarded = sim.run_call("x", sc, setup="workflow", chat=chat, switches=Switches(guards=True, caller_wording="alt-dev"))
+    assert "Step: handle" in seen[1] and guarded.changes == []
+    assert any("BLOCKED" in json.dumps(a["result"]) for a in guarded.actions)
+    assert guarded.caller_notes["wording"] == "alt-dev" and guarded.setup == "workflow"
+    with pytest.raises(ValueError, match="its own prompt"):
+        sim.run_call("x", sc, setup="workflow", chat=chat, switches=Switches(prompt="long"))
+
+
 def test_guards_work_with_any_prompt_and_the_prompt_does_not_turn_them_on():
     sc = scenarios.standard_set()[6]  # the misheard number lands on someone else's account
     guarded = sim.run_call("approve-everything", sc, switches=Switches(guards=True))
