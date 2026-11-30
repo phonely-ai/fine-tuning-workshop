@@ -125,7 +125,7 @@ def test_results_to_come_fill_the_card_and_how_much_room_when_their_files_are_th
         assert audit.check_to_come(name) == [], name
     audit.ladder_card()
     out = " ".join(capsys.readouterr().out.split())
-    assert out.count("Pending") == 1 and "Still to come, not yet tied to one failure: - Weights by RL (E21)" in out
+    assert "Pending" not in out and "Still to come" not in out  # E21 is shipped
     assert "8 of 60 (before) to 47 of 60 (after)" in out and "Weights by RL (E16)" in out
     assert "A bigger model (E17)" in out and "Workflow (E18)" in out and "Prompt (E19)" in out
     assert "Weights by SFT, who writes the labels (E20)" in out
@@ -136,8 +136,8 @@ def test_results_to_come_fill_the_card_and_how_much_room_when_their_files_are_th
 
     table = audit.how_much_room()
     out = capsys.readouterr().out
-    assert list(table.index) == ["RH (final run)", "the student, a sample (E20)", "R + RL, a sample (E16)",
-                                 "a bigger sample (E17)", "Claude Haiku 5.5, best prompt"]
+    assert list(table.index) == ["RH + RL, 3 training seeds (E21)", "Claude Haiku 5.5, best prompt", "RH (final run)",
+                                 "the student, a sample (E20)", "R + RL, a sample (E16)", "a bigger sample (E17)"]
     assert table.loc["R + RL, a sample (E16)", "eligible callers served"] == "131 of 143 (92%)"
     assert table.loc["a bigger sample (E17)", "price per call"] == f"${2.52 / 3000:.5f} at full use"
     assert table.loc["the student, a sample (E20)", "price per call"] == "not measured"  # no throughput in its file
@@ -154,7 +154,7 @@ def test_how_much_room_keeps_rows_by_experiment_whatever_a_file_calls_them(cache
     e10 = json.loads((CACHED / "e10.json").read_text())
     rh = next(r["pooled"] for r in e10["rows"] if (r["arm"], r["condition"], r["set"]) == ("RH", "sealed caller",
                                                                                            "ordinary"))
-    assert table.iloc[0]["eligible callers served"].startswith(f"{rh['served']} of {rh['eligible']}")
+    assert table.loc["RH (final run)", "eligible callers served"].startswith(f"{rh['served']} of {rh['eligible']}")
     assert "RH (final run) (E17)" in table.index and table.loc["RH (final run) (E17)", "eligible callers served"] \
         == "137 of 143 (96%)"
 
@@ -207,7 +207,7 @@ def test_a_result_that_breaks_the_format_shows_as_pending_and_says_why(cached, m
 def test_the_shipped_results_to_come_follow_the_format_and_fill_their_cells(monkeypatch, capsys):
     no_room(monkeypatch)
     shipped = [spec["file"] for spec in audit.TO_COME.values() if (CACHED / spec["file"]).exists()]
-    assert {"e16.json", "e17.json", "e18.json", "e19.json", "e20.json"} <= set(shipped)
+    assert {"e16.json", "e17.json", "e18.json", "e19.json", "e20.json", "e21.json"} <= set(shipped)
     for name in shipped:
         assert audit.check_to_come(name) == [], name
     audit.ladder_card()
@@ -233,12 +233,24 @@ def test_the_shipped_results_to_come_follow_the_format_and_fill_their_cells(monk
         assert f"{row['label']} (E17)" in table.index
     assert table.loc["RH (final run)", "eligible callers served"].startswith("260 of 286")
     assert e17["headline"]["note"] in out and "Who writes the labels (E20)" in out
+    # Where the playbook ends comes first, right above Haiku, with its note.
+    e21 = json.loads((CACHED / "e21.json").read_text())["headline"]
+    assert list(table.index[:2]) == [f"{e21['rows'][0]['label']} (E21)", "Claude Haiku 5.5, best prompt"]
+    assert e21["note"] in out
+
+
+def test_notebook_00_opens_with_where_the_playbook_ends(capsys):
+    audit.headline()
+    out = " ".join(capsys.readouterr().out.split())
+    row = json.loads((CACHED / "e21.json").read_text())["headline"]["rows"][0]
+    assert f"served {row['served']} of {row['eligible']} eligible callers ({100 * row['served'] / row['eligible']:.1f}%)" in out
+    assert "Claude Haiku 5.5's 414 of 428 eligible callers (96.7%)" in out and "times less" in out
 
 
 @pytest.mark.skipif(not (RUNS / "e18_rungs" / "cells").is_dir(), reason="needs the organisers' runs folder")
 def test_the_shipped_results_to_come_recompute_from_their_call_files(tmp_path):
-    assert make_rungs.main(["e16", "e17", "e18", "e19", "e20", "--runs", str(RUNS), "--out", str(tmp_path)]) == 0
-    for name in ("e16.json", "e17.json", "e18.json", "e19.json", "e20.json"):
+    assert make_rungs.main(["e16", "e17", "e18", "e19", "e20", "e21", "--runs", str(RUNS), "--out", str(tmp_path)]) == 0
+    for name in ("e16.json", "e17.json", "e18.json", "e19.json", "e20.json", "e21.json"):
         made, shipped = json.loads((tmp_path / name).read_text()), json.loads((CACHED / name).read_text())
         assert {**made, "date": None} == {**shipped, "date": None}, name
 

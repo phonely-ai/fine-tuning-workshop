@@ -175,10 +175,11 @@ small `--users`; `--laptop` checks the runner itself with no service at all.
    both paths;
 3. the stored results in `content/data/cached/`, written from the organisers' simulation runs by
    `.venv/bin/python -m bankdesk.make_cached --runs <runs folder>` (every file names its source and date);
-4. the results still to come, `content/data/cached/e16.json` to `e20.json` (weights by RL, a bigger model, a
-   workflow, a prompt line, a frontier model as the labeller), one small file each. Notebook 03's ladder and
-   "How much room" show each when its file is there and say "pending" until then. Write one from its call files
-   with `.venv/bin/python -m bankdesk.make_rungs e16 e17 e18 e19 --runs <runs folder>` (E16 to E19 are in). Check a file:
+4. the ladder's later rungs, `content/data/cached/e16.json` to `e21.json` (weights by RL, a bigger model, a
+   workflow, a prompt line, a frontier model as the labeller, RL from RH), one small file each. The notebooks show
+   each when its file is there and say "pending" until then; notebook 00 opens with E21. Write them from their call
+   files with `.venv/bin/python -m bankdesk.make_rungs e16 e17 e18 e19 e20 e21 --runs <runs folder>` (all six are
+   in). Check a file:
    `.venv/bin/python -c 'from bankdesk import audit; print(audit.check_to_come("e16.json"))'` prints `[]` when it
    follows the format (in the docstring of `check_to_come`).
 

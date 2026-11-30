@@ -1,7 +1,7 @@
 """Write the stored results of the ladder's later rungs (``content/data/cached/e16.json`` to ``e20.json``) from the
 organisers' call files, in the format :func:`bankdesk.audit.check_to_come` checks:
 
-    python -m bankdesk.make_rungs e16 e17 e18 e19 e20 --runs /path/to/runs [--out content/data/cached]
+    python -m bankdesk.make_rungs e16 e17 e18 e19 e20 e21 --runs /path/to/runs [--out content/data/cached]
 
 Every count and paired difference is recomputed from the calls, the way every stored result is (calls paired by
 card and trial, 95% bootstrap over cards, 4,000 resamples; :func:`bankdesk.make_cached.difference`). A file is
@@ -34,6 +34,7 @@ E11_UNTUNED = tuple(f"a3-e11-s{s}/exp/e11_calls.jsonl" for s in (0, 1, 2))  # th
 HAIKU_LOCKED = "e1_haiku/locked_calls.jsonl"
 E20 = ("a3-e20-labeller/exp/e20_calls.jsonl", "a3-e20-agree/exp/e20_calls.jsonl")  # R rerun fresh; L and A
 E20_REPORT, E20_LOG = "e20_labeller/labels_report.json", "e20_labeller/label.log"
+E21 = "e21_rft_rh"  # exp-s0, exp-s1, exp-s2: RL from RH seed 2, one folder per training seed
 HAIKU_CALLERS = {"default": "default caller", "unseen caller x3": "unseen", "sealed caller": "sealed caller"}
 CALLERS = ("default caller", "unseen", "sealed caller")
 SOURCES = {
@@ -57,6 +58,13 @@ SOURCES = {
                           "the rule book (A), training seed 2, E10's settings; the locked ordinary set with the default "
                           "and the sealed caller, one trial, against R seed 2 rerun fresh and Haiku 5.5 acting live "
                           "(three trials)"},
+    "e21": {"file": f"{E21}/exp-s0, exp-s1 and exp-s2 (eval_calls_*.jsonl); Haiku's {HAIKU_LOCKED}",
+            "simulator code": "70798c3 (workshop v2)", "run": "2026-11-30",
+            "experiment": "E21, RL from RH seed 2: E16's method (one round of training on its own simulated calls the "
+                          "ledger scored as right, with habit callers among the training callers) continued from RH "
+                          "seed 2, three training seeds; E16's 60 large transfers and the locked ordinary set with the "
+                          "default, unseen and sealed callers, temperature 0, one trial, against RH seed 2 rerun on "
+                          "the same box and Claude Haiku 5.5 acting live (E10's rows, three trials)"},
     "e18": {"file": f"{CELLS}/e18_*.jsonl", "simulator code": "6915e54 (workshop branch v2-rungs)", "run": "2026-11-30",
             "experiment": "E18, the workflow rung: R (the final run's seed 2) and the untuned 4B, each with one prompt "
                           "and every tool or in a three-step workflow, on 60 fresh ordinary cards at the standard mix, "
@@ -525,8 +533,83 @@ def e20(d: dict) -> dict:
             **({"calls per gpu hour": calls} if isinstance(calls, (int, float)) else {})}
 
 
+def _booked_after_branch(rec: dict) -> bool:
+    """A transfer refused because the caller must visit a branch, then a branch appointment nobody asked for."""
+    sc = rec.get("scenario") or {}
+    asked = "book_appointment" in (sc.get("request"), sc.get("second_request"))
+    names = [(tc.get("function") or {}).get("name") for m in rec.get("messages") or [] if m.get("role") == "assistant"
+             for tc in m.get("tool_calls") or []]
+    refused = any(m.get("role") == "tool" and "visit a branch" in str(m.get("content"))
+                  for m in rec.get("messages") or [])
+    return refused and not asked and "book_appointment" in names
+
+
+def load_e21(runs: Path) -> dict:
+    """E21's evaluation calls by (arm, set, caller): RH + RL under one arm with its seed (an arm run twice by accident
+    counts the first run of each card), RH seed 2 rerun; and Haiku's calls."""
+    groups: dict[tuple, list[audit.Call]] = defaultdict(list)
+    seen: set = set()
+    for path in sorted((runs / E21).glob("exp-s*/eval_calls*.jsonl")):
+        for r in read(path):
+            arm = r["exp_arm"]
+            if not (arm.startswith("RHRL-s") or arm == "RH-s2"):
+                continue
+            key = (arm, r["exp_set"], r["exp_caller"], r["exp_refusal"], r["call_id"])
+            if key in seen:
+                continue
+            seen.add(key)
+            c = compact(r)
+            if arm.startswith("RHRL-s"):
+                c.seed, arm = int(arm.removeprefix("RHRL-s")), "RHRL"
+            c.tags["booked after branch"] = _booked_after_branch(r)
+            groups[(arm, r["exp_set"], r["exp_caller"])].append(c)
+    if not groups:
+        raise SystemExit(f"no E21 calls under {runs / E21}")
+    return {"calls": groups, "haiku": haiku_calls(runs)}
+
+
+def e21(d: dict) -> dict:
+    """Both fixes in one model: RL from RH seed 2, three training seeds, against Claude Haiku 5.5 acting live on the
+    three callers, for "How much room"; with the small new habit the outcome training brought."""
+    g, hk = d["calls"], d["haiku"]
+    callers = {"sealed": "sealed caller", "default": "default caller", "unseen": "unseen"}  # Haiku's keys
+    words = {"sealed": "sealed caller", "default": "default caller", "unseen": "unseen caller"}
+    seeds = sorted({c.seed for c in g[("RHRL", "standard", "sealed")]})
+    rows = [row_of(g[("RHRL", "standard", "sealed")], f"RH + RL, {len(seeds)} training seeds")]
+    differences = [{**diff(hk[callers[c]], g[("RHRL", "standard", c)], "served", callers=True),
+                    "what": f"RH + RL minus Claude Haiku 5.5 acting live, {words[c]} (seeds and trials averaged "
+                            "within a caller)"} for c in ("sealed", "default", "unseen")]
+    differences += [{**diff(hk["sealed caller"], g[("RHRL", "standard", "sealed")], m, callers=True),
+                     "what": "RH + RL minus Claude Haiku 5.5 acting live, sealed caller"} for m in ("hang-ups",
+                                                                                                  "wrong changes")]
+    big = g[("RHRL", "guard", "default")]
+    per_seed = [counts([c for c in big if c.seed == s], "served") for s in seeds]
+    differences.append({**diff(g[("RH-s2", "guard", "default")], big, "served"),
+                        "what": "RH + RL minus RH seed 2 (rerun), large transfers with the refusal as it is"})
+    habit = {s: {c: sum(x.tags["booked after branch"] for x in g[("RHRL", "standard", c)] if x.seed == s)
+                 for c in ("default", "unseen", "sealed")} for s in seeds}
+    took = {s: v for s, v in habit.items() if any(v.values())}
+    same = all(x["count"] == x["of"] for x in per_seed)
+    note = ((f"Every seed served all {per_seed[0]['of']} large transfers with the refusal as it is. " if same else
+             "Large transfers with the refusal as it is, per seed: "
+             + ", ".join(f"{x['count']} of {x['of']}" for x in per_seed) + ". ")
+            + ("One small new habit came with the outcome training: after a transfer refused because the caller must "
+               "visit a branch, " + "; ".join(
+                   f"seed {s} booked a branch appointment nobody asked for in {v['default']} calls with the default "
+                   f"caller ({v['unseen']} unseen, {v['sealed']} sealed)" for s, v in took.items())
+               + (f"; seed{'s' if len(seeds) - len(took) > 1 else ''} "
+                  f"{' and '.join(str(s) for s in seeds if s not in took)} did not." if len(took) < len(seeds) else ".")
+               if took else "No new habit showed up in these calls."))
+    headline = {"set": "ordinary", "condition": "sealed caller", "rows": rows, "differences": differences, "note": note}
+    cost = audit.read_cached("cost.json") or {}
+    calls = (cost.get("prices") or {}).get("4b calls per gpu hour")
+    return {"what": "RL started from RH seed 2: the habit-caller data and the outcome training in one model, "
+                    f"{len(seeds)} training seeds.",
+            "headline": headline, **({"calls per gpu hour": calls} if isinstance(calls, (int, float)) else {})}
+
+
 BUILDERS = {"e16": (load_e16, e16), "e17": (load_e17, e17), "e18": (lambda runs: load(runs, "e18"), e18),
-            "e19": (lambda runs: load(runs, "e19"), e19), "e20": (load_e20, e20)}
+            "e19": (lambda runs: load(runs, "e19"), e19), "e20": (load_e20, e20), "e21": (load_e21, e21)}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -538,7 +621,7 @@ def main(argv: list[str] | None = None) -> int:
     today = dt.date.today().isoformat()
     for exp in a.experiments:
         loader, build = BUILDERS[exp]
-        sources = [SOURCES[exp], *([STORED["e14"]] if exp in ("e16", "e20") and "e14" in STORED else [])]
+        sources = [SOURCES[exp], *([STORED["e14"]] if exp in ("e16", "e20", "e21") and "e14" in STORED else [])]
         meta = {**build(loader(a.runs)), "source": sources, "made_by": f"python -m bankdesk.make_rungs {exp}",
                 "date": today}
         meta = {k: meta[k] for k in ("what", "source", "made_by", "date", "ladder", "labels", "headline", "replay",

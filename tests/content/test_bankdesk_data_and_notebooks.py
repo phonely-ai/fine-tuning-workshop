@@ -105,7 +105,8 @@ def _in_order(text: str, steps: tuple[str, ...]) -> None:
 def test_notebook_00_names_the_playbook_starts_run_1_shows_the_ladder_then_scores_one_call():
     nb00 = " ".join(c.source for c in _builder().NB00)
     _in_order(nb00, ("the playbook for beating a frontier model with an open one",
-                     "Frontier models can be beaten", "The **room view** is the shared board", "audit.setup()",
+                     "serves more callers than Claude Haiku 5.5", "The **room view** is the shared board",
+                     "audit.headline()", "audit.setup()",
                      "built-in checks", 'RUN1 = audit.start_run("run 1")', "## The ladder: where should a behaviour live?",
                      *(f"| {name} | {line} |" for _, name, line in audit.RUNGS), "The information-or-habit test",
                      "## The first rung",

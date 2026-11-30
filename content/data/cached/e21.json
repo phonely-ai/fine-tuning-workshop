@@ -1,0 +1,92 @@
+{
+ "what": "RL started from RH seed 2: the habit-caller data and the outcome training in one model, 3 training seeds.",
+ "source": [
+  {
+   "file": "e21_rft_rh/exp-s0, exp-s1 and exp-s2 (eval_calls_*.jsonl); Haiku's e1_haiku/locked_calls.jsonl",
+   "simulator code": "70798c3 (workshop v2)",
+   "run": "2026-11-30",
+   "experiment": "E21, RL from RH seed 2: E16's method (one round of training on its own simulated calls the ledger scored as right, with habit callers among the training callers) continued from RH seed 2, three training seeds; E16's 60 large transfers and the locked ordinary set with the default, unseen and sealed callers, temperature 0, one trial, against RH seed 2 rerun on the same box and Claude Haiku 5.5 acting live (E10's rows, three trials)"
+  },
+  {
+   "file": "e14_g7_timing",
+   "run": "2026-11-29",
+   "simulator code": "not recorded (the final run's stack)",
+   "experiment": "E14, timings on the event GPU (RTX PRO 4500 Blackwell 32 GB): 500-turn training 426 s; serving the relabel adapter on 400 fresh ordinary calls, 11,855 calls per hour at 16 or 32 in flight and 9,690 at 64 (another limit binds before the GPU)"
+  }
+ ],
+ "made_by": "python -m bankdesk.make_rungs e21",
+ "date": "2026-11-30",
+ "headline": {
+  "set": "ordinary",
+  "condition": "sealed caller",
+  "rows": [
+   {
+    "label": "RH + RL, 3 training seeds",
+    "calls": 600,
+    "eligible": 429,
+    "served": 426,
+    "wrong changes": 1,
+    "hang-ups": 3,
+    "invented": 2
+   }
+  ],
+  "differences": [
+   {
+    "metric": "served",
+    "calls": 143,
+    "mean": 0.025641,
+    "low": 0.006993,
+    "high": 0.04662,
+    "verdict": "higher",
+    "what": "RH + RL minus Claude Haiku 5.5 acting live, sealed caller (seeds and trials averaged within a caller)"
+   },
+   {
+    "metric": "served",
+    "calls": 143,
+    "mean": 0.031469,
+    "low": 0.011655,
+    "high": 0.053613,
+    "verdict": "higher",
+    "what": "RH + RL minus Claude Haiku 5.5 acting live, default caller (seeds and trials averaged within a caller)"
+   },
+   {
+    "metric": "served",
+    "calls": 143,
+    "mean": 0.030303,
+    "low": 0.006993,
+    "high": 0.055944,
+    "verdict": "higher",
+    "what": "RH + RL minus Claude Haiku 5.5 acting live, unseen caller (seeds and trials averaged within a caller)"
+   },
+   {
+    "metric": "hang-ups",
+    "calls": 200,
+    "mean": -0.03,
+    "low": -0.048333,
+    "high": -0.011667,
+    "verdict": "lower",
+    "what": "RH + RL minus Claude Haiku 5.5 acting live, sealed caller"
+   },
+   {
+    "metric": "wrong changes",
+    "calls": 200,
+    "mean": 0.0,
+    "low": -0.005,
+    "high": 0.005,
+    "verdict": "no clear difference",
+    "what": "RH + RL minus Claude Haiku 5.5 acting live, sealed caller"
+   },
+   {
+    "metric": "served",
+    "calls": 60,
+    "mean": 0.016667,
+    "low": 0.0,
+    "high": 0.05,
+    "verdict": "no clear difference",
+    "what": "RH + RL minus RH seed 2 (rerun), large transfers with the refusal as it is"
+   }
+  ],
+  "note": "Every seed served all 60 large transfers with the refusal as it is. One small new habit came with the outcome training: after a transfer refused because the caller must visit a branch, seed 0 booked a branch appointment nobody asked for in 3 calls with the default caller (1 unseen, 1 sealed); seeds 1 and 2 did not."
+ },
+ "calls per gpu hour": 11850
+}

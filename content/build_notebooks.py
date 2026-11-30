@@ -68,10 +68,11 @@ NB00 = [
 # 0. Start here: the playbook for beating a frontier model with an open one
 *About 5 minutes.*
 
-Frontier models can be beaten at business conversations by smaller open models trained for the job. This hour is
-the playbook we would use to train a larger open model to beat one, run at workshop scale on a small open model that
-you train in minutes. The playbook is a ladder of choices about where each behaviour should live, and the hour's
-three experiments climb it.
+On this hour's task, a small open model trained with this playbook (SFT on the right labels and situations, then RL
+on the simulator) serves more callers than Claude Haiku 5.5 on a caller it never saw, at about a tenth of the cost
+per call; the first cell prints the measurement. This hour is that playbook, run at workshop scale on a small open
+model you train in minutes. It is a ladder of choices about where each behaviour should live, and the hour's three
+experiments climb it.
 
 The model answers the phone for a fictional bank: callers replace cards, move money, reset passwords and book
 appointments, and the agent checks who they are and uses tools such as `verify_caller` and `transfer_money`. In each
@@ -84,6 +85,7 @@ are simulated, on synthetic accounts. Click a code cell and press Shift+Enter; r
     code("""
 from bankdesk import audit, nb
 
+audit.headline()  # where this playbook ends, measured before the event
 audit.setup()
 nb.show_base_model()"""),
     md("""

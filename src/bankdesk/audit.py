@@ -3539,9 +3539,45 @@ def ladder_card() -> None:
         print(textwrap.fill(s, 110, initial_indent="- ", subsequent_indent="  ", break_on_hyphens=False))
 
 
-# The playbook's next steps, in ladder order (notebook 03's last section).
+# The playbook's next steps, in ladder order (notebook 03's last section). HEADLINE_RUN is where the playbook ends:
+# its row comes first in "How much room", and notebook 00 opens with it.
+HEADLINE_RUN = "E21"
 NEXT_STEPS = (("E20", "Who writes the labels"), ("E16", "Weights by RL"), ("E21", "Both fixes in one model"),
               ("E17", "A bigger model"))
+
+
+def headline() -> None:
+    """Where this playbook ends, measured before the event (E21, stored): the small model trained with SFT on the
+    right labels and situations, then RL on the simulator, against Claude Haiku 5.5 acting live on a caller it never
+    saw, with the price of a call (E14)."""
+    meta, problem = _read_to_come(HEADLINE_RUN)
+    if problem:
+        print(problem)
+    cost, unseen = read_cached("cost.json"), read_cached("unseen_caller.json")
+    if meta is None or not meta.get("headline") or not isinstance(cost, dict) or not isinstance(unseen, dict):
+        print(f"pending: where the playbook ends ({HEADLINE_RUN}) is {PENDING}.")
+        return
+    h = meta["headline"]
+    row = _headline_rows(h)[0]
+    hk = next(r for r in unseen["rows"] if (r.get("key"), r.get("condition")) == ("haiku", "sealed caller"))["ordinary"]
+    d = next((x for x in h.get("differences") or [] if x["metric"] == "served" and "sealed" in x["what"]), None)
+    p = cost["prices"]
+    haiku = cost["measured"]["Claude Haiku 5.5"]
+    haiku_call = (haiku["input tokens per call"] * p["haiku input per million tokens"]
+                  + haiku["output tokens per call"] * p["haiku output per million tokens"]) / 1e6
+    small_call = (meta.get("gpu per hour") or p["gpu per hour"]) / meta["calls per gpu hour"] \
+        if meta.get("calls per gpu hour") else None
+    def share(n: dict) -> str:
+        return f"{n['served']} of {n['eligible']} eligible callers ({100 * n['served'] / n['eligible']:.1f}%)"
+
+    print(textwrap.fill(
+        f"Where this playbook ends ({HEADLINE_RUN}, stored): the small model trained with SFT on the right labels and "
+        f"situations, then RL on the simulator ({row['label']}), served {share(row)} on the sealed caller, a caller "
+        f"it never saw, against Claude Haiku 5.5's {share(hk)}" + (f": {difference_text(d)}." if d else ".")
+        + (f" A call costs ${small_call:.5f} on the event GPU at full use, against ${haiku_call:.5f} for Haiku at "
+           f"list price: {haiku_call / small_call:.0f} times less." if small_call else ""), 110,
+        break_on_hyphens=False))
+    print(source_text(meta, TO_COME[HEADLINE_RUN]["file"]))
 
 
 def _room_row(r: dict, price: str) -> dict:
@@ -3573,7 +3609,7 @@ def how_much_room():
     print(source_text(e10, "e10.json"))
     print(source_text(cost, "cost.json"))
     if gap:
-        print(f"Where the playbook stands at workshop scale: RH minus Claude Haiku 5.5, eligible callers served "
+        print(f"Where SFT alone stands at workshop scale (E10): RH minus Claude Haiku 5.5, eligible callers served "
               f"(sealed caller): {difference_text(gap)}.")
     rows: list[tuple[str, str, dict]] = [("E10", "RH (final run)",
                                           _room_row(rh["pooled"], f"${p['gpu per hour'] / floor:.5f} at full use"))]
@@ -3601,8 +3637,9 @@ def how_much_room():
         if meta.get("calls per gpu hour"):
             price = f"${(meta.get('gpu per hour') or p['gpu per hour']) / meta['calls per gpu hour']:.5f} at full use"
         rows += [(exp, f"{row['label']} ({exp})", _room_row(row, price)) for row in _headline_rows(h)]
-    rows.append(("Haiku", "Claude Haiku 5.5, best prompt",
-                 _room_row(hk["ordinary"], f"${haiku_call:.5f} at list price")))
+    haiku_row = ("Haiku", "Claude Haiku 5.5, best prompt", _room_row(hk["ordinary"], f"${haiku_call:.5f} at list price"))
+    # Where the playbook ends comes first, right above Haiku; then the steps that led there.
+    rows = [r for r in rows if r[0] == HEADLINE_RUN] + [haiku_row] + [r for r in rows if r[0] != HEADLINE_RUN]
     return pd.DataFrame([r for _, _, r in rows], index=[label for _, label, _ in rows])
 
 # ---------------------------------------------------------------------------------------------
@@ -4019,6 +4056,7 @@ __all__ = [
     "haiku_comparison",
     "haiku_same_calls",
     "haiku_wrong_changes",
+    "headline",
     "how_much_room",
     "independent_callers",
     "invented_calls",
