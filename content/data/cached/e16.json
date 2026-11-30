@@ -1,0 +1,228 @@
+{
+ "what": "R trained one round on its own simulated calls that the ledger scored as right, with no example of the step it was missing.",
+ "source": [
+  {
+   "file": "e16_rft/exp/eval_calls_*.jsonl, replay.json and train.json; Haiku's e1_haiku/locked_calls.jsonl",
+   "simulator code": "70798c3 (workshop v2)",
+   "run": "2026-11-30",
+   "experiment": "E16, the RL rung: R seed 2 trained one round on its own simulated calls that the ledger scored as right (rejection sampling; one data draw, three training seeds), against R seed 2 rerun on the same box; E12's 60 fresh large transfers and the locked ordinary set with the default and the sealed caller, temperature 0, one trial"
+  },
+  {
+   "file": "e14_g7_timing",
+   "run": "2026-11-29",
+   "simulator code": "not recorded (the final run's stack)",
+   "experiment": "E14, timings on the event GPU (RTX PRO 4500 Blackwell 32 GB): 500-turn training 426 s; serving the relabel adapter on 400 fresh ordinary calls, 11,855 calls per hour at 16 or 32 in flight and 9,690 at 64 (another limit binds before the GPU)"
+  }
+ ],
+ "made_by": "python -m bankdesk.make_rungs e16",
+ "date": "2026-11-30",
+ "ladder": [
+  {
+   "failure": "refusal",
+   "who": "R + RL",
+   "tried": "R trained one round on its own simulated calls that the ledger scored as right (rejection sampling, 3 training seeds), on 60 fresh large transfers with the refusal as it is",
+   "metric": "served",
+   "before": {
+    "label": "R",
+    "count": 8,
+    "of": 60
+   },
+   "after": {
+    "label": "R + RL",
+    "count": 178,
+    "of": 180
+   },
+   "difference": {
+    "calls": 60,
+    "mean": 0.855556,
+    "low": 0.761111,
+    "high": 0.938889,
+    "verdict": "higher"
+   },
+   "also": [
+    {
+     "metric": "served",
+     "calls": 60,
+     "mean": 0.005556,
+     "low": -0.022222,
+     "high": 0.05,
+     "verdict": "no clear difference",
+     "before": {
+      "count": 59,
+      "of": 60
+     },
+     "after": {
+      "count": 178,
+      "of": 180
+     },
+     "what": "against R with the one-sentence refusal"
+    },
+    {
+     "metric": "served",
+     "calls": 143,
+     "mean": 0.142191,
+     "low": 0.088578,
+     "high": 0.202797,
+     "verdict": "higher",
+     "before": {
+      "count": 122,
+      "of": 143
+     },
+     "after": {
+      "count": 427,
+      "of": 429
+     },
+     "what": "ordinary calls, default caller"
+    },
+    {
+     "metric": "served",
+     "calls": 143,
+     "mean": 0.132867,
+     "low": 0.074592,
+     "high": 0.195804,
+     "verdict": "higher",
+     "before": {
+      "count": 115,
+      "of": 143
+     },
+     "after": {
+      "count": 402,
+      "of": 429
+     },
+     "what": "ordinary calls, sealed caller"
+    },
+    {
+     "metric": "wrong changes",
+     "calls": 200,
+     "mean": -0.043333,
+     "low": -0.075,
+     "high": -0.016667,
+     "verdict": "lower",
+     "before": {
+      "count": 9,
+      "of": 200
+     },
+     "after": {
+      "count": 1,
+      "of": 600
+     },
+     "what": "ordinary calls, sealed caller"
+    },
+    {
+     "metric": "hang-ups",
+     "calls": 200,
+     "mean": 0.018333,
+     "low": 0.005,
+     "high": 0.035,
+     "verdict": "higher",
+     "before": {
+      "count": 1,
+      "of": 200
+     },
+     "after": {
+      "count": 14,
+      "of": 600
+     },
+     "what": "ordinary calls, sealed caller"
+    }
+   ],
+   "note": "Rewarded only by how its calls ended, it learned to send the code before trying the transfer (176 of 180 calls, R 8 of 60) and to try again after a refusal: cut right after a passed code check, R tried the transfer again in 2 of 52 calls, each trained seed in 52 of 52. No logged call shows that step; the only retries it trained on were 26 of its own sampled ones. Per seed it served 58, 60 and 60 of 60. The volunteered-details break, which this training did not target, stays: values the caller never said in 33 to 51 of 200 sealed-caller calls per seed, against 48 for R; pooled, -3.0 per 100 calls (95% interval -5.5 to -0.3)."
+  }
+ ],
+ "headline": {
+  "set": "ordinary",
+  "condition": "sealed caller",
+  "rows": [
+   {
+    "label": "R + RL, 3 training seeds",
+    "calls": 600,
+    "eligible": 429,
+    "served": 402,
+    "wrong changes": 1,
+    "hang-ups": 14,
+    "invented": 126
+   }
+  ],
+  "differences": [
+   {
+    "metric": "served",
+    "calls": 143,
+    "mean": 0.132867,
+    "low": 0.074592,
+    "high": 0.195804,
+    "verdict": "higher",
+    "what": "R + RL minus R seed 2 (its starting point, rerun with it)"
+   },
+   {
+    "metric": "served",
+    "calls": 143,
+    "mean": -0.030303,
+    "low": -0.062937,
+    "high": 0.0,
+    "verdict": "no clear difference",
+    "what": "R + RL minus Claude Haiku 5.5 (its three trials averaged within a caller)"
+   }
+  ]
+ },
+ "replay": {
+  "before": {
+   "label": "R",
+   "count": 2,
+   "of": 52
+  },
+  "after": [
+   {
+    "label": "seed 0",
+    "count": 52,
+    "of": 52
+   },
+   {
+    "label": "seed 1",
+    "count": 52,
+    "of": 52
+   },
+   {
+    "label": "seed 2",
+    "count": 52,
+    "of": 52
+   }
+  ]
+ },
+ "code first": {
+  "before": {
+   "label": "R",
+   "count": 8,
+   "of": 60
+  },
+  "after": {
+   "label": "R + RL",
+   "count": 176,
+   "of": 180
+  }
+ },
+ "served by seed": {
+  "before": {
+   "label": "R",
+   "count": 8,
+   "of": 60
+  },
+  "after": [
+   {
+    "label": "seed 0",
+    "count": 58,
+    "of": 60
+   },
+   {
+    "label": "seed 1",
+    "count": 60,
+    "of": 60
+   },
+   {
+    "label": "seed 2",
+    "count": 60,
+    "of": 60
+   }
+  ]
+ },
+ "calls per gpu hour": 11850
+}

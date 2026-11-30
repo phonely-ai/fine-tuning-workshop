@@ -26,8 +26,22 @@ def test_every_answer_the_rehearsal_types_still_finds_its_cell():
         for old, new in rr.ANSWERS[side]:
             assert old in sources, (side, old)
     assert 'DECISION = "ship"' in rr._answered('DECISION = ""  # Your table\'s call', 0)
-    assert 'PATCH = "narrow"' in rr._answered('PATCH = ""  # Your table\'s decision', 1)
-    assert 'PATCH = "mixed"' in rr._answered('PATCH = ""  # Your table\'s decision', 0)
+    assert 'BREAKS = "nothing"' in rr._answered('BREAKS = ""  # Your turn', 1)
+    assert 'RUNG = "check"' in rr._answered('RUNG = ""  # Your turn', 0)
+    assert [rr.is_late(i, "odd") for i in range(3)] == [False, True, False] and rr.is_late(0, "all")
+
+
+def test_a_late_laptop_attendee_takes_the_stored_results_without_an_error(tmp_path):
+    rr = _runner()
+    user = rr.laptop_users(2, 81)[1]
+    totals = rr.run_attendee(user, "", 0.0, 120, tmp_path, threading.Lock(), laptop=True, late=True,
+                             notebooks=[ROOT / "content" / "notebooks" / "01_the_labels.ipynb"])
+    cells = [json.loads(line) for line in (tmp_path / "cells.jsonl").read_text().splitlines()]
+    assert totals["errors"] == 0 and not [c for c in cells if c["error"]]
+    assert totals["late"] and totals["stood in"] == 1
+    summary = rr.summarize(tmp_path, [totals], [], {})
+    assert summary["late attendees, and the cells where a stored result stood in"] == [{"user": user["user"],
+                                                                                          "stood in": 1}]
 
 
 def test_one_laptop_attendee_is_timed_cell_by_cell_and_summarized(tmp_path):

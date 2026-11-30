@@ -13,7 +13,7 @@ table gets a service account of its own (``00-t01``, ``00-t02``, ...: the servic
 at a time), so tables train in parallel on whatever GPUs there are. Then it checks every table: the same
 run submitted again by another account must come back from the cache at once.
 
-By default it trains every run in ``training.json``: run 1 and both run 2 choices (tables pick one live). It
+By default it trains every run in ``training.json``: run 1 and each table's run 2 patch (by table parity). It
 refuses unless the published ``capacity`` is "one per table" (with "everyone", nobody's notebook would ask for
 these runs); ``--force`` trains them anyway. Run it after the shared adapters the runs continue from are
 published (``./workshop prepare``), and do not republish those afterwards: a run continued from a republished
@@ -63,7 +63,7 @@ def table_runs(table: int, run_name: str) -> list[tuple[str, list[dict[str, Any]
     every = [audit.Arm(**{k: v for k, v in a.items() if k in fields}) for a in spec]
     member = f"{table:02d}-member"  # any name at the table: tablemates share its examples, seed and parity
     whose, seed, parity = audit.who_trains(member, "one per table")
-    arms = [every[parity % len(every)]] if choose == "parity" else every
+    arms = [every[parity % len(every)]] if choose in ("parity", "table parity") else every
     run = audit.TrainingRun(run_name, arms, member, seed, dict(cfg.get("settings") or {}), whose)
     return [(audit.adapter_name(run_name, arm, seed), audit.training_rows(arm.data, arm.examples, seed),
              run._recipe(arm)) for arm in arms]
