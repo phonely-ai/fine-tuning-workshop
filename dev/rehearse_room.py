@@ -53,13 +53,17 @@ ANSWERS = {
              ('PATCH = ""', 'PATCH = "mixed"'), ('CODE_CHECK_FIXES_IT = ""', 'CODE_CHECK_FIXES_IT = "no"'),
              ("COMPLETED = None", "COMPLETED = 10"), ('ADD = ""', 'ADD = "call transfer_money again"'),
              (REWRITE, '" + audit.RETRY_LINE)' + REWRITE.removeprefix('")')),
-             ('DECISION = ""', 'DECISION = "ship"')],
+             ('DECISION = ""', 'DECISION = "ship"'), ('"misheard": "",', '"misheard": "sft",'),
+             ('"invented": "",', '"invented": "SFT",'), ('"refusal": "",', '"refusal": "tool design",'),
+             ('"follow-up": "",', '"follow-up": "built-in checks",'), ('"no-day": "",', '"no-day": "workflow",')],
     "odd": [('MY_LABELS = {1: "", 2: "", 3: ""}', 'MY_LABELS = {1: "transfer it", 2: "verify", 3: "transfer it"}'),
             ("COPY_SERVES = None", "COPY_SERVES = 12"), ("RELABEL_SERVES = None", "RELABEL_SERVES = 15"),
             ('PATCH = ""', 'PATCH = "narrow"'), ('CODE_CHECK_FIXES_IT = ""', 'CODE_CHECK_FIXES_IT = "yes"'),
             ("COMPLETED = None", "COMPLETED = 25"), ('ADD = ""', 'ADD = "nothing"'),
             (REWRITE, " Once the code is verified, make the transfer." + REWRITE),
-            ('DECISION = ""', 'DECISION = "do not ship"')],
+            ('DECISION = ""', 'DECISION = "do not ship"'), ('"misheard": "",', '"misheard": "prompt",'),
+            ('"invented": "",', '"invented": "built-in checks",'), ('"refusal": "",', '"refusal": "RL",'),
+            ('"follow-up": "",', '"follow-up": "workflow",'), ('"no-day": "",', '"no-day": "tool design",')],
 }
 
 

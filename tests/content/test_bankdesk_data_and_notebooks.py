@@ -102,18 +102,22 @@ def _in_order(text: str, steps: tuple[str, ...]) -> None:
     assert [text.index(s) for s in steps] == sorted(text.index(s) for s in steps)
 
 
-def test_notebook_00_starts_run_1_then_scores_one_call():
+def test_notebook_00_names_the_playbook_starts_run_1_shows_the_ladder_then_scores_one_call():
     nb00 = " ".join(c.source for c in _builder().NB00)
-    _in_order(nb00, ("The **room view** is the shared board", "audit.setup()", "built-in checks",
-                     'RUN1 = audit.start_run("run 1")', "audit.ledger_call()", "audit.show_call(CALL)",
-                     "50 practice calls (35 eligible callers)", "audit.score_the_right_thing()", "01_the_labels"))
+    _in_order(nb00, ("the playbook for beating a frontier model with an open one",
+                     "Frontier models can be beaten", "The **room view** is the shared board", "audit.setup()",
+                     "built-in checks", 'RUN1 = audit.start_run("run 1")', "## The ladder: where should a behaviour live?",
+                     *(f"| {name} | {line} |" for _, name, line in audit.RUNGS), "## The first rung",
+                     "audit.ledger_call()", "audit.show_call(CALL)", "50 practice calls (35 eligible callers)",
+                     "audit.score_the_right_thing()", "01_the_labels"))
     # The principles answer later predictions, so they come at the end of the hour (notebook 03).
     assert "Four principles" not in nb00 and "Coverage, not volume" not in nb00
+    assert "Nobody expects" not in nb00
 
 
 def test_notebook_01_is_experiment_1_label_predict_read_the_room():
     nb01 = " ".join(c.source for c in _builder().NB01)
-    _in_order(nb01, ('audit.start_run("run 1")', "audit.labeller_turns()", "audit.reveal_labels(MY_LABELS)",
+    _in_order(nb01, ("# 1. Experiment 1. Weights by SFT: the labels", 'audit.start_run("run 1")', "audit.labeller_turns()", "audit.reveal_labels(MY_LABELS)",
                      "The same rule book writes those labels and scores every call",
                      "audit.predict_lookalike(COPY_SERVES, RELABEL_SERVES)", "audit.evaluate_run1(RUN1)",
                      "audit.post_run1(RESULT)", "audit.room_run1()", "audit.room_dots()",
@@ -123,13 +127,18 @@ def test_notebook_01_is_experiment_1_label_predict_read_the_room():
 def test_notebook_02_finds_the_break_runs_the_refusal_contest_and_decides_run_2():
     nb02 = " ".join(c.source for c in _builder().NB02)
     _in_order(nb02, ('RUN1 = audit.start_run("run 1")', 'RUN2 = audit.start_run("run 2", pick=PATCH)',
+                     "## Experiment 2. Built-in check and tool description against weights",
                      "MINE = audit.working_model(RUN1)", "audit.run_pair(MINE, caller_wording=audit.UNSEEN)",
                      "audit.invented_calls(UNSEEN)",
                      "audit.show_tool_examples()", 'audit.vote("code-check-fixes-it"', '("R", "unseen + code check")',
-                     '("R", "unseen + no examples")', "audit.retry_calls(UNSEEN)", "audit.show_refusal(RETRY.flagged[0])",
+                     '("R", "unseen + no examples")',
+                     "## Experiment 3, part one. Tool design: the reply at the moment of decision",
+                     "audit.retry_calls(UNSEEN)", "audit.show_refusal(RETRY.flagged[0])",
                      "audit.predict_refusal(COMPLETED, ADD)", "MY_REFUSAL = (",
                      "audit.refusal_pair(MY_REFUSAL", 'audit.post_result("refusal", REFUSAL, notes=MY_REFUSAL)',
-                     'audit.lever_table("refusal message")', "without any training", "audit.evaluate_run2(RUN2)",
+                     'audit.lever_table("refusal message")', "without any training",
+                     "## Experiment 3, part two. Weights by SFT: coverage, and what a patch breaks",
+                     "audit.evaluate_run2(RUN2)",
                      "audit.post_run2(PATCHED, DECISION, PATCH)", '("mixed", "sealed caller")], "E13")'))
     # Run 2 starts before anything waits on run 1 (a run 1 still queued must not hold up the table's patch).
     first_cell = next(c.source for c in _builder().NB02 if c.cell_type == "code")
@@ -145,20 +154,25 @@ def test_notebook_02_finds_the_break_runs_the_refusal_contest_and_decides_run_2(
     assert nb02.index("audit.refusal_pair(MY_REFUSAL") < nb02.index('audit.lever_table("refusal message")')
 
 
-def test_notebook_03_shows_the_room_per_experiment_one_traffic_decision_and_the_independent_callers():
+def test_notebook_03_opens_with_the_ladder_card_shows_the_room_and_ends_with_the_next_steps():
     nb03 = " ".join(c.source for c in _builder().NB03)
-    _in_order(nb03, ("audit.room_run1()", "audit.room_dots()", "audit.room_refusals()", "audit.room_run2()",
+    _in_order(nb03, ("## The ladder card", "FIRST_RUNG = {", *(f'"{key}": "",' for key, *_ in audit.FAILURES),
+                     "audit.ladder_votes(FIRST_RUNG)", "audit.ladder_card()",
+                     "audit.room_run1()", "audit.room_dots()", "audit.room_refusals()", "audit.room_run2()",
                      "RH is the organisers' final model", "event GPUs (the GPUs rented for today)",
                      "audit.traffic_decision(TRAFFIC)", "audit.haiku_comparison()", "audit.independent_callers()",
                      "audit.show_independent_call(", "Four principles", "Coverage, not volume",
                      "Put the instruction where the decision is made", "Labels from what the agent heard",
-                     "One run is one draw, and audit the simulator", "Production next steps"))
+                     "One run is one draw, and audit the simulator", "Production next steps", "## How much room",
+                     "audit.how_much_room()"))
     assert "audit.cost_table()" not in nb03 and "audit.final_board()" not in nb03
+    # Every rung the card offers is named in its text.
+    assert all({"sft": "SFT", "rl": "RL"}.get(k, k) in nb03 for k in audit.FIRST_RUNGS)
 
 
 def test_the_hour_has_about_thirty_code_cells():
     cells = [c for cells in _builder().NOTEBOOKS.values() for c in cells if c.cell_type == "code"]
-    assert len(cells) <= 34
+    assert len(cells) <= 35  # the ladder card's two cells and "How much room" took it from 32 to 35
 
 
 def test_every_notebook_runs_headless_in_under_two_minutes(tmp_path):

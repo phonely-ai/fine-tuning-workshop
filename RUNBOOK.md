@@ -174,7 +174,12 @@ small `--users`; `--laptop` checks the runner itself with no service at all.
    adapter (the size is in its name). `WORKSHOP_CAPACITY=...` overrides the capacity for one session, for checking
    both paths;
 3. the stored results in `content/data/cached/`, written from the organisers' simulation runs by
-   `.venv/bin/python -m bankdesk.make_cached --runs <runs folder>` (every file names its source and date).
+   `.venv/bin/python -m bankdesk.make_cached --runs <runs folder>` (every file names its source and date);
+4. the results still to come, `content/data/cached/e16.json` to `e20.json` (weights by RL, a bigger model, a
+   workflow, a prompt line, a frontier model as the labeller), one small file each. Notebook 03's ladder card and
+   "How much room" show each when its file is there and say "pending" until then. Check a file first:
+   `.venv/bin/python -c 'from bankdesk import audit; print(audit.check_to_come("e16.json"))'` prints `[]` when it
+   follows the format (in the docstring of `check_to_come`).
 
 Then `./workshop content`. The notebooks read `models.json` from the published content first, so a later fix of
 it reaches everyone at once.
@@ -217,13 +222,13 @@ workers (see "Changing sizes").
 
 | Time | What | Organiser and room view |
 |---|---|---|
-| | Notebook 00, start here (about 4 min): starts run 1, the ledger call, scoring the right thing | Watch the jobs (`./workshop admin`): one run 1 per person (or per table). |
+| | Notebook 00, start here (about 5 min): the playbook, starts run 1, the ladder, the ledger call, scoring the right thing | Watch the jobs (`./workshop admin`): one run 1 per person (or per table). |
 | | Notebook 01, the labels (about 12 min): the labeller, a prediction, run 1 read and posted, the room | Leaderboard posts `run1-copy`, `run1-relabel`; predictions `lookalike-served-copy`, `lookalike-served-relabel`. |
 | | Notebook 02, the break and the fix (about 18 min): run 2 started, the break, the refusal contest, ship or not | Posts `refusal` (the text in the notes) and `run2-narrow`, `run2-mixed`; predictions `code-check-fixes-it`, `refusal-completed-of-30`, `refusal-what-to-add`. |
-| | Notebook 03, the room and production (about 8 min): the room per experiment, cost, Haiku, independent callers, four principles | The speaker projects notebook 03's room cells. |
+| | Notebook 03, the room and production (about 12 min): the ladder card, the room per experiment, cost, Haiku, independent callers, four principles, how much room | Predictions `ladder-misheard`, `ladder-invented`, `ladder-refusal`, `ladder-follow-up`, `ladder-no-day`. The speaker projects notebook 03's room cells. |
 | | Close | `./workshop export` after the room empties. |
 
-The speaker sets the times; the notebooks are paced for about 4, 12, 18 and 8 minutes.
+The speaker sets the times; the notebooks are paced for about 5, 12, 18 and 12 minutes.
 
 **The room view** is `<hub URL>/services/workshop/leaderboard`. Add `?by=keep`, `?by=labels`,
 `?by=rules` or `?by=size` to group attendees' design results by one choice (default: by design). A table's

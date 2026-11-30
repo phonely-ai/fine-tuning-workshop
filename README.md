@@ -110,15 +110,17 @@ table does, when GPUs are fewer); the room's runs, pooled, give each experiment 
 
 | Notebook | What |
 |---|---|
-| `00_start_here` | Starts training run 1 (copy or relabel the logs, half the room each way), one call scored by the ledger, scoring the right thing (about 4 min) |
+| `00_start_here` | The playbook for beating a frontier model with an open one; starts training run 1 (copy or relabel the logs, half the room each way); the ladder of where each behaviour should live; one call scored by the ledger, scoring the right thing (about 5 min) |
 | `01_the_labels` | Experiment 1: label three logged turns yourself, predict, read your run 1 on fresh calls, the room's two clouds; the copy arm then carries on with R (about 12 min) |
 | `02_the_break_and_the_fix` | Starts run 2 (the table's patch for R, narrow or mixed); experiment 2: the break with the unseen caller and the stored cheap fixes; experiment 3: the refusal contest, then ship the patch or not on the sealed caller (about 18 min) |
-| `03_the_room_and_production` | The room per experiment, one traffic decision, one comparison with Haiku, what an independent caller finds, four principles, production next steps (about 8 min) |
+| `03_the_room_and_production` | The ladder card (the first rung each person would try for the hour's five failures, then what each rung measured), the room per experiment, one traffic decision, one comparison with Haiku, what an independent caller finds, four principles, production next steps, how much room (the playbook's next steps) (about 12 min) |
 
 Results the organisers stored before the event are in `content/data/cached/` (each file names its source and
 date; `python -m bankdesk.make_cached` writes them). `content/data/cached/models.json` names the organisers'
 adapters the notebooks run (the live model, R and RH), and `content/data/cached/training.json` the attendees' two
-training runs (data, size, minutes, settings). Training and serving only see JSONL files and model names, so the content can change
+training runs (data, size, minutes, settings). `e16.json` to `e20.json` there are results still to come (weights by RL,
+a bigger model, a workflow, a prompt line, a frontier model as the labeller): notebook 03 shows each when its file
+is there and "pending" until then; `audit.check_to_come("e16.json")` checks a file against the format. Training and serving only see JSONL files and model names, so the content can change
 up to the morning of the event. `./workshop content` publishes new notebooks or data, and `./workshop update-hub` publishes code
 changes (including `src/bankdesk/`). People already working pull new notebooks with
 `workshop.update_notebooks()` without losing their edits.

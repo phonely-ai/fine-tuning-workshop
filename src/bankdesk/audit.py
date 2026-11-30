@@ -2812,6 +2812,561 @@ def seed_note() -> None:
           "mechanism as well as the outcome, and pool runs before you believe a difference.")
 
 
+# ---------------------------------------------------------------------------------------------
+# The ladder: where a behaviour should live (notebook 00's table; notebook 03's card and "How much room")
+# ---------------------------------------------------------------------------------------------
+
+# Cheapest first: (what attendees type, the rung's name, one line). Notebook 00's table is written from this.
+RUNGS = (
+    ("measure", "Measure the outcome", "the ledger"),
+    ("prompt", "Prompt", "instructions: cheap, per-customer, frontier models follow them well, small models less"),
+    ("tool design", "Tool design", "descriptions and the replies tools give at the moment of decision"),
+    ("workflow", "Workflow", "fixed steps: makes a weak model reliable on-script, brittle off-script"),
+    ("built-in checks", "Built-in checks", ("code that refuses irreversible mistakes: never fails, but only blocks, "
+                                            "and creates states the model must recover from")),
+    ("sft", "Weights by SFT", ("habits, speed, the speech channel: the labels and what the data covers decide "
+                               "everything")),
+    ("rl", "Weights by RL", ("outcomes the demonstrations never showed; needs a reward code can compute and a "
+                             "simulator you trust")),
+    ("bigger model", "A bigger model", "same recipe, more room"),
+)
+RUNG_NAMES = {key: name for key, name, _ in RUNGS}
+FIRST_RUNGS = tuple(key for key, _, _ in RUNGS if key != "measure")  # the card's choices: the rungs that fix
+_RUNG_ORDER = {key: i for i, (key, _, _) in enumerate(RUNGS)}
+_TYPED_RUNGS = {**{name.lower(): key for key, name, _ in RUNGS}, "built-in check": "built-in checks",
+                "built in checks": "built-in checks", "tools": "tool design", "prompts": "prompt",
+                "workflows": "workflow"}
+
+# The five failures the hour met: (key, what happened, where the hour met it, a short name for the card's table).
+FAILURES = (
+    ("misheard", "A misheard account number that is someone else's", "notebook 01, the look-alike transfers",
+     "misheard account"),
+    ("invented", "A date of birth the caller never said, taken from the tool's example",
+     "notebook 02, the unseen caller", "invented birthday"),
+    ("refusal", '"Done" after a refused transfer, without making it', "notebook 02, the refusal contest",
+     "Done without the transfer"),
+    ("follow-up", "A question after a transfer, answered by making the transfer again",
+     "an independent caller, shown later in this notebook", "follow-up repeats it"),
+    ("no-day", "An appointment asked for without a day, booked on a day the agent picked",
+     "an independent caller, shown later in this notebook", "appointment, no day"),
+)
+_FAILURE_KEYS = tuple(key for key, *_ in FAILURES)
+
+# Results the organisers measure before the event: one small JSON file each in content/data/cached/, in the format
+# check_to_come() describes. Until its file is there, a result shows as pending: under the failures listed here, or
+# in "still to come" when it is not tied to one failure yet. When it is there, its own cells say where they go.
+TO_COME = {
+    "E16": {"file": "e16.json", "rung": "rl", "failures": ("refusal",), "topic": "",
+            "what": "R trained again on its own simulated calls that the ledger scored as served (rejection "
+                    "sampling)", "question": "does it learn the retry the logs never showed?"},
+    "E17": {"file": "e17.json", "rung": "bigger model", "failures": (), "topic": "",
+            "what": "a bigger open model trained with the same recipe", "question": "how much does size add?"},
+    "E18": {"file": "e18.json", "rung": "workflow", "failures": (), "topic": "",
+            "what": "fixed steps for the small model", "question": "reliable on-script, brittle off-script?"},
+    "E19": {"file": "e19.json", "rung": "prompt", "failures": ("misheard",), "topic": "",
+            "what": "one prompt line about look-alike account numbers", "question": "does a small model follow it?"},
+    "E20": {"file": "e20.json", "rung": "sft", "failures": ("misheard",), "topic": "who writes the labels",
+            "what": "Claude Haiku 5.5 labels the same logged turns with hindsight (the whole call, the rules, time to "
+                    "think; only what the agent had heard at each turn), and the small model trains on its labels, "
+                    "against the rule book's labels (R) and Haiku acting live",
+            "question": "can the student beat the teacher?"},
+}
+PENDING = "pending, measured by the organisers before the event"
+
+
+def _pending_text(spec: dict) -> str:
+    return f"{spec['what']}; {spec['question']} {PENDING[0].upper()}{PENDING[1:]}."
+_METRIC_WORDS = {"served": "eligible callers served", "invented": "calls with a value the caller never said",
+                 "wrong changes": "calls with a wrong change", "hang-ups": "hang-ups",
+                 "refused transfer reported done": "refused transfers reported as done"}
+_METRIC_SHORT = {"served": "served", "invented": "invented values", "wrong changes": "wrong changes",
+                 "hang-ups": "hang-ups", "refused transfer reported done": "Done without the transfer"}
+_VERDICTS = ("higher", "lower", "no clear difference")
+
+
+def _rung(answer: Any) -> str:
+    a = " ".join(str(answer or "").split()).lower()
+    return _TYPED_RUNGS.get(a, a)
+
+
+def _rung_label(key: str | None) -> str:
+    return {"sft": "SFT", "rl": "RL"}.get(key or "", key or "-")
+
+
+def _room_rungs(key: str) -> dict:
+    """The room's answers to one failure's question, or {} without the room view."""
+    try:
+        return _ws().predictions(f"ladder-{key}") or {}
+    except Exception:  # noqa: BLE001 - no room view reachable
+        return {}
+
+
+def _rung_counts(dist: dict) -> str:
+    return " · ".join(f"{_rung_label(k)} {v}" for k, v in (dist.get("counts") or {}).items()) or "no answers yet"
+
+
+def ladder_votes(first: dict[str, str]) -> None:
+    """Post the first rung you would try for each of the hour's five failures (one answer per failure; a later
+    answer replaces it), then the room's first rungs so far. A blank answer posts nothing; without the room view
+    the notebook carries on and says nothing was posted."""
+    first = dict(first or {})
+    unknown = [k for k in first if k not in _FAILURE_KEYS]
+    if unknown:
+        raise ValueError(f"FIRST_RUNG has no failure {unknown[0]!r}: keep the keys {', '.join(_FAILURE_KEYS)}.")
+    answers = {k: _rung(first.get(k)) for k in _FAILURE_KEYS}
+    choices = ", ".join(_rung_label(r) for r in FIRST_RUNGS)
+    for k, a in answers.items():
+        if a == "measure":
+            raise ValueError(f"{k}: measuring the outcome comes first for every failure (it is how the hour found "
+                             f"them). Type the rung you would try to fix it: {choices}.")
+        if a and a not in FIRST_RUNGS:
+            raise ValueError(f"{k}: {first[k]!r} is not a rung. Type one of: {choices}.")
+    blank = [k for k, a in answers.items() if not a]
+    posted = 0
+    try:
+        for k, a in answers.items():
+            if a:
+                _ws().predict(f"ladder-{k}", a)
+                posted += 1
+    except Exception:  # noqa: BLE001 - no room view reachable: keep the notebook running
+        print(f"The room view is not reachable from here, so {'nothing' if not posted else 'not all'} was posted.")
+        return
+    print(f"Posted {posted} first rung(s)" + (f"; blank, so not posted: {', '.join(blank)}" if blank else "")
+          + ". The room so far:")
+    for key, _, _, short in FAILURES:
+        print(f"- {short}: you {_rung_label(answers[key]) if answers[key] else '-'}; the room "
+              f"{_rung_counts(_room_rungs(key))}")
+
+
+def _counts_problems(c: Any, where: str) -> list[str]:
+    if not isinstance(c, dict):
+        return [f"{where} must be an object with label, count and of"]
+    out = [] if isinstance(c.get("label"), str) and c["label"] else [f"{where}.label must be a short text"]
+    if not (isinstance(c.get("of"), int) and c["of"] > 0 and isinstance(c.get("count"), int)
+            and 0 <= c["count"] <= c["of"]):
+        out.append(f"{where}: count and of must be whole numbers with 0 <= count <= of and of > 0")
+    return out
+
+
+def _difference_problems(d: Any, where: str, metric: bool = False) -> list[str]:
+    if not isinstance(d, dict):
+        return [f"{where} must be an object"]
+    out = []
+    if metric and d.get("metric") not in _METRIC_WORDS:
+        out.append(f"{where}.metric must be one of: {', '.join(_METRIC_WORDS)}")
+    if not (isinstance(d.get("calls"), int) and d["calls"] > 0):
+        out.append(f"{where}.calls must be the number of paired calls")
+    nums = [d.get(k) for k in ("mean", "low", "high")]
+    if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in nums):
+        out.append(f"{where}: mean, low and high must be numbers (shares: 0.05 is 5 points)")
+    elif not nums[1] <= nums[0] <= nums[2]:
+        out.append(f"{where}: low <= mean <= high")
+    if d.get("verdict") not in _VERDICTS:
+        out.append(f"{where}.verdict must be one of: {', '.join(_VERDICTS)}")
+    return out
+
+
+def check_to_come(name: str, meta: Any = None) -> list[str]:
+    """What is wrong with a stored result still to come (e16.json to e20.json), one plain sentence per problem;
+    empty when the file is right or not there yet. The format (every key but those marked optional is required):
+
+    - ``what`` (one sentence), ``source`` (a list like the other stored files': experiment, file, simulator code,
+      run), ``made_by``, ``date``.
+    - ``ladder`` (optional): cells of notebook 03's card, each ``{"failure": one of misheard, invented, refusal,
+      follow-up, no-day; "tried": what was tried and on which calls, in plain words; "topic" (optional): a few
+      words after the rung's name, e.g. "who writes the labels"; "metric": served, invented, wrong changes,
+      hang-ups or refused transfer reported done; "before" and "after": {"label", "count", "of"} (for
+      served, eligible callers served of eligible; otherwise calls of calls); "difference": {"calls", "mean", "low",
+      "high", "verdict"} (after minus before, paired, shares as in the other stored files); "also" (optional):
+      more differences, each with its "metric"; "note" (optional): plain words, no numbers}``.
+    - ``headline`` (optional; E16, E17 and E20 use it in "How much room"): ``{"set": "ordinary", "condition":
+      "sealed caller", "row": {"label",
+      "calls", "eligible", "served", "wrong changes", "hang-ups"}, "differences": [{"what", "metric", "calls",
+      "mean", "low", "high", "verdict"}]}``.
+    - ``calls per gpu hour`` and ``gpu per hour`` (optional): the model's serving throughput and the GPU's price
+      in dollars (default: the event GPU's price in cost.json), for its price per call."""
+    if meta is None:
+        meta = read_cached(name)
+        if meta is None:
+            return []
+    if not isinstance(meta, dict):
+        return ["the file must hold one JSON object"]
+    out = [f"{k} is missing" for k in ("what", "source", "date") if not meta.get(k)]
+    if meta.get("source") and not (isinstance(meta["source"], list)
+                                   and all(isinstance(x, dict) and x.get("experiment") for x in meta["source"])):
+        out.append("source must be a list of objects, each with its experiment")
+    ladder = meta.get("ladder", [])
+    if not isinstance(ladder, list):
+        out.append("ladder must be a list of cells")
+        ladder = []
+    for i, c in enumerate(ladder):
+        where = f"ladder[{i}]"
+        if not isinstance(c, dict):
+            out.append(f"{where} must be an object")
+            continue
+        if c.get("failure") not in _FAILURE_KEYS:
+            out.append(f"{where}.failure must be one of: {', '.join(_FAILURE_KEYS)}")
+        if not (isinstance(c.get("tried"), str) and c["tried"]):
+            out.append(f"{where}.tried must say what was tried")
+        if c.get("metric") not in _METRIC_WORDS:
+            out.append(f"{where}.metric must be one of: {', '.join(_METRIC_WORDS)}")
+        out += _counts_problems(c.get("before"), f"{where}.before") + _counts_problems(c.get("after"),
+                                                                                       f"{where}.after")
+        out += _difference_problems(c.get("difference"), f"{where}.difference")
+        for j, x in enumerate(c.get("also") or []):
+            out += _difference_problems(x, f"{where}.also[{j}]", metric=True)
+        if c.get("note") is not None and not isinstance(c["note"], str):
+            out.append(f"{where}.note must be text")
+    h = meta.get("headline")
+    if h is not None:
+        if not isinstance(h, dict) or (h.get("set"), h.get("condition")) != ("ordinary", "sealed caller"):
+            out.append('headline must be on the ordinary calls with the sealed caller ("set": "ordinary", '
+                       '"condition": "sealed caller"), like RH and Haiku beside it')
+        row = h.get("row") if isinstance(h, dict) else None
+        keys = ("calls", "eligible", "served", "wrong changes", "hang-ups")
+        if not isinstance(row, dict) or not isinstance(row.get("label"), str) \
+                or not all(isinstance(row.get(k), int) for k in keys):
+            out.append("headline.row needs a label and whole numbers for " + ", ".join(keys))
+        elif not row["served"] <= row["eligible"] <= row["calls"]:
+            out.append("headline.row: served <= eligible <= calls")
+        for j, d in enumerate((h.get("differences") if isinstance(h, dict) else None) or []):
+            out += _difference_problems(d, f"headline.differences[{j}]", metric=True)
+            if not (isinstance(d, dict) and isinstance(d.get("what"), str)):
+                out.append(f"headline.differences[{j}].what must say what minus what")
+    for k in ("calls per gpu hour", "gpu per hour"):
+        v = meta.get(k)
+        if v is not None and not (isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0):
+            out.append(f"{k} must be a positive number")
+    return out
+
+
+def _read_to_come(exp: str) -> tuple[dict | None, str | None]:
+    """A result still to come: (its file's contents, None) when it is there and right; (None, why) when it is there
+    but cannot be used; (None, None) when it is not there yet."""
+    name = TO_COME[exp]["file"]
+    try:
+        meta = read_cached(name)
+    except (OSError, ValueError) as e:
+        return None, f"{name} could not be read ({e}); it shows as pending."
+    if meta is None:
+        return None, None
+    problems = check_to_come(name, meta)
+    if problems:
+        return None, f"{name} does not follow the format ({problems[0]}); it shows as pending."
+    return meta, None
+
+
+def _fix_counts(meta: dict, arm: str, cond: str, set_name: str, metric: str, label: str) -> dict:
+    p = next(r for r in meta["rows"] if (r["arm"], r["condition"], r["set"]) == (arm, cond, set_name))["pooled"]
+    return {"label": label, "count": p[metric], "of": p["eligible"] if metric == "served" else p["calls"]}
+
+
+def _fix_difference(meta: dict, first: tuple[str, str], second: tuple[str, str], set_name: str, metric: str) -> dict:
+    return next(d for d in meta["differences"] if tuple(d["first"]) == first and tuple(d["second"]) == second
+                and d["set"] == set_name and d["metric"] == metric and "seed" not in d and "kind" not in d)
+
+
+def _lever_counts(lever: dict, label: str, set_name: str, short: str, metric: str = "served") -> dict:
+    r = next(r for r in lever["rows"] if r["label"] == label and r["set"] == set_name)
+    return {"label": short, "count": r[metric], "of": r["eligible"] if metric == "served" else r["calls"]}
+
+
+def _stored_ladder_cells() -> tuple[list[dict], list[str]]:
+    """The card's cells measured before it was written, each read from its stored file: E11 and E12
+    (levers.json), E9, E10 and E13, and the logs themselves. Returns the cells and their sources."""
+    cells: list[dict] = []
+    sources: list[str] = []
+    levers = read_cached("levers.json")
+    lv = levers.get("levers", {}) if isinstance(levers, dict) else {}
+    e9, e10, e13 = read_cached("e9.json"), read_cached("e10.json"), read_cached("e13.json")
+
+    def add(make: Any, name: str, source: str) -> None:
+        try:
+            cells.extend(make())
+        except (KeyError, StopIteration, TypeError) as e:
+            print(f"pending: {name} does not hold this card's cell yet ({e!r}).")
+            return
+        sources.append(source)
+
+    def e11() -> list[dict]:
+        lever = lv["hands-on size"]
+        copy = next(r for r in lever["rows"] if r["set"] == "look-alike" and r["label"].startswith("copied logs, 500"))
+        relabel = next(r for r in lever["rows"] if r["set"] == "look-alike"
+                       and r["label"].startswith("relabelled logs, 500"))
+        d = next(d for d in lever["differences"] if "500 turns" in d["what"] and "(look-alike)" in d["what"])
+        return [{"failure": "misheard", "rung": "sft", "topic": "the labels", "experiment": "E11",
+                 "tried": f"relabelled logs against copied logs, as in run 1 ({len(relabel['seeds'])} training "
+                          "seeds)", "metric": "served",
+                 "before": _lever_counts(lever, copy["label"], "look-alike", "copied"),
+                 "after": _lever_counts(lever, relabel["label"], "look-alike", "relabelled"), "difference": d}]
+
+    def e12() -> list[dict]:
+        lever = lv["refusal message"]
+        rid = str((models_config().get("baseline") or {}).get("adapter") or "e10-r-s2").split("/")[-1]
+        before = next(r for r in lever["rows"] if f"({rid})" in r["label"] and r["label"].endswith("as it is"))
+        after = next(r for r in lever["rows"] if f"({rid})" in r["label"] and r["label"] != before["label"])
+        d = next(d for d in lever["differences"] if f"({rid})" in d["what"])
+        as_is = [r for r in lever["rows"] if r["label"].endswith("as it is")]
+        with_line = [r for r in lever["rows"] if not r["label"].endswith("as it is")]
+        broke = sum(1 for r in as_is if r["refused transfer reported done"])
+        left = sum(r["refused transfer reported done"] for r in with_line)
+        note = (f"{broke} of the {len(as_is)} final-run models showed the failure; with the sentence, "
+                + ("none of them reported a refused transfer as done." if not left else
+                   f"{left} refused transfers were still reported as done."))
+        return [{"failure": "refusal", "rung": "tool design", "experiment": "E12",
+                 "tried": f'one sentence added to the refusal, "{lever["retry line"].strip()}" (R, '
+                          f'{before["calls"]} fresh large transfers)', "metric": "served",
+                 "before": _lever_counts(lever, before["label"], before["set"], "as it is"),
+                 "after": _lever_counts(lever, after["label"], after["set"], "with the sentence"), "difference": d,
+                 "note": note}]
+
+    def e9_cells() -> list[dict]:
+        base, check, bare = ("R", "unseen"), ("R", "unseen + code check"), ("R", "unseen + no examples")
+        return [{"failure": "invented", "rung": "tool design", "experiment": "E9",
+                 "tried": "tool descriptions without their example values (R, unseen caller)", "metric": "invented",
+                 "before": _fix_counts(e9, *base, "ordinary", "invented", "with the examples"),
+                 "after": _fix_counts(e9, *bare, "ordinary", "invented", "without"),
+                 "difference": _fix_difference(e9, base, bare, "ordinary", "invented"),
+                 "also": [_fix_difference(e9, base, bare, "ordinary", "served")]},
+                {"failure": "invented", "rung": "built-in checks", "experiment": "E9",
+                 "tried": "notebook 02's code check, which refuses any value the caller never said and tells the "
+                          "agent to ask (R, unseen caller)", "metric": "served",
+                 "before": _fix_counts(e9, *base, "ordinary", "served", "without the check"),
+                 "after": _fix_counts(e9, *check, "ordinary", "served", "with it"),
+                 "difference": _fix_difference(e9, base, check, "ordinary", "served"),
+                 "also": [_fix_difference(e9, base, check, "ordinary", "invented")],
+                 "note": "The check refused the value, but the model did not recover: it kept passing values the "
+                         "caller never said."}]
+
+    def e10_cells() -> list[dict]:
+        r, rh = ("R", "sealed caller"), ("RH", "sealed caller")
+        return [{"failure": "invented", "rung": "sft", "topic": "coverage", "experiment": "E10",
+                 "tried": "RH, R's recipe with training calls from callers who give details early (sealed caller)",
+                 "metric": "invented", "before": _fix_counts(e10, *r, "ordinary", "invented", "R"),
+                 "after": _fix_counts(e10, *rh, "ordinary", "invented", "RH"),
+                 "difference": _fix_difference(e10, r, rh, "ordinary", "invented"),
+                 "also": [_fix_difference(e10, r, rh, "ordinary", "served")]}]
+
+    def e13_cells() -> list[dict]:
+        none, mixed = ("none", "sealed caller"), ("mixed", "sealed caller")
+        seeds = len(next(r for r in e13["rows"] if (r["arm"], r["condition"], r["set"]) == (*mixed, "ordinary"))
+                    ["by_seed"])
+        return [{"failure": "invented", "rung": "sft", "topic": "what a patch breaks", "experiment": "E13",
+                 "tried": f"R continued on run 2's mixed patch, {seeds} training seeds (sealed caller)",
+                 "metric": "invented",
+                 "before": _fix_counts(e13, *none, "ordinary", "invented", "R, no patch"),
+                 "after": _fix_counts(e13, *mixed, "ordinary", "invented", "mixed patch"),
+                 "difference": _fix_difference(e13, none, mixed, "ordinary", "invented"),
+                 "also": [_fix_difference(e13, none, mixed, "ordinary", m) for m in ("served", "hang-ups")]}]
+
+    def logs_cell() -> list[dict]:
+        from .data import load_logs
+
+        logs = load_logs()
+        refused = sum(1 for c in logs if any(m.get("role") == "tool" and "BLOCKED" in str(m.get("content"))
+                                             for m in c.get("messages") or []))
+        return [{"failure": "refusal", "rung": "sft", "topic": "the labels", "experiment": "the logs",
+                 "tried": "relabel the logs",
+                 "note": f"{refused} of the {len(logs):,} logged calls show the bank refusing a tool (they were "
+                         "recorded without the built-in checks), so there is no step after a refusal to relabel.",
+                 "summary": "not in the logs"}]
+
+    if lv:
+        add(e11, "levers.json", source_text({**lv.get("hands-on size", {}), "date": levers.get("date", "?")},
+                                            "levers.json"))
+        add(e12, "levers.json", source_text({**lv.get("refusal message", {}), "date": levers.get("date", "?")},
+                                            "levers.json"))
+    else:
+        print("pending: levers.json is not there yet.")
+    for meta, make, name in ((e9, e9_cells, "e9.json"), (e10, e10_cells, "e10.json"), (e13, e13_cells, "e13.json")):
+        if isinstance(meta, dict):
+            add(make, name, source_text(meta, name))
+        else:
+            print(f"pending: {name} is not there yet.")
+    add(logs_cell, "the logs", "The logged calls run 1 trains on (content/data/logs.jsonl).")
+    return cells, sources
+
+
+def _to_come_cells() -> tuple[list[dict], list[str], list[str]]:
+    """The cells of the results still to come: read from their files when there, else pending. Returns the cells,
+    their sources and the pending results not tied to one failure yet."""
+    cells: list[dict] = []
+    sources: list[str] = []
+    still: list[str] = []
+    for exp, spec in TO_COME.items():
+        meta, problem = _read_to_come(exp)
+        if problem:
+            print(problem)
+        if meta is None:
+            pending = [{"failure": f, "rung": spec["rung"], "topic": spec["topic"], "experiment": exp,
+                        "tried": _pending_text(spec), "pending": True} for f in spec["failures"]]
+            cells += pending
+            if not pending:
+                still.append(f"{RUNG_NAMES[spec['rung']]} ({exp}): {_pending_text(spec)}")
+            continue
+        if meta.get("ladder"):
+            sources.append(source_text(meta, spec["file"]))
+        cells += [{"topic": spec["topic"], **c, "rung": spec["rung"], "experiment": exp}
+                  for c in meta.get("ladder") or []]
+    return cells, sources, still
+
+
+def _verdict_word(metric: str, d: dict) -> str:
+    """better, worse or no clear difference, from a paired difference and which way is good for its metric."""
+    mean = d.get("mean")
+    if d.get("verdict") not in _VERDICTS or (isinstance(mean, float) and math.isnan(mean)):
+        return "too few calls"
+    if d["verdict"] == "no clear difference":
+        return "no clear difference"
+    return "better" if (d["verdict"] == "higher") == (metric == "served") else "worse"
+
+
+def _cell_summary(c: dict) -> str:
+    if c.get("pending"):
+        return "pending"
+    if c.get("summary"):
+        return c["summary"]
+    word = _verdict_word(c["metric"], c["difference"])
+    if word != "worse":
+        worse = [_METRIC_SHORT.get(x["metric"], x["metric"]) for x in c.get("also") or []
+                 if _verdict_word(x["metric"], x) == "worse"]
+        word += "".join(f", {w} worse" for w in worse)
+    return word
+
+
+def _cell_lines(c: dict) -> list[str]:
+    topic = f", {c['topic']}" if c.get("topic") else ""
+    head = f"{RUNG_NAMES[c['rung']]}{topic} ({c['experiment']}): {c['tried']}"
+    if c.get("pending"):
+        return [head]
+    if "metric" not in c:
+        return [f"{head}. {c.get('note', '')}".strip()]
+    m, b, a = c["metric"], c["before"], c["after"]
+    d = {**c["difference"], "metric": m}
+    evidence = (f"{_METRIC_WORDS[m]}: {b['count']} of {b['of']} ({b['label']}) to {a['count']} of {a['of']} "
+                f"({a['label']}); {difference_text(d)}: {_verdict_word(m, d)}.")
+    lines = [head, evidence]
+    lines += [f"{_METRIC_WORDS[x['metric']]}: {difference_text(x)}: {_verdict_word(x['metric'], x)}."
+              for x in c.get("also") or []]
+    if c.get("note"):
+        lines.append(c["note"])
+    return lines
+
+
+def ladder_summary(cells: list[dict] | None = None):
+    """The card at a glance: for each failure, the room's first rung and what each rung did (better, worse, no
+    clear difference, pending), from the same cells the card prints."""
+    pd = _pd()
+    if cells is None:
+        cells = _stored_ladder_cells()[0] + _to_come_cells()[0]
+    rows = {}
+    for key, _, _, short in FAILURES:
+        dist = _room_rungs(key)
+        counts = dist.get("counts") or {}
+        top = next(iter(counts.items()), None)
+        row = {"you": _rung_label(dist.get("mine")) if dist.get("mine") else "",
+               "the room's first rung": f"{_rung_label(top[0])} ({top[1]} of {dist.get('count', top[1])})"
+               if top else ""}
+        for rung in FIRST_RUNGS:
+            row[_rung_label(rung)] = " / ".join(_cell_summary(c) for c in cells
+                                                if c["failure"] == key and c["rung"] == rung)
+        rows[short] = row
+    return pd.DataFrame(rows).T
+
+
+def ladder_card() -> None:
+    """The reveal of the ladder card: for each failure the hour met, what the organisers measured on each rung they
+    tried, cheapest rung first, next to the room's first rungs. The table comes first; the evidence under it, each
+    number with its paired 95% interval and its source. Results still to come are read from their files in
+    content/data/cached/ when they are there."""
+    stored, sources = _stored_ladder_cells()
+    later, later_sources, still = _to_come_cells()
+    cells = stored + later
+    table = ladder_summary(cells)
+    try:
+        from IPython.display import display
+
+        display(table)
+    except ImportError:
+        print(table.to_string())
+    for n, (key, what, where, _) in enumerate(FAILURES, start=1):
+        print(f"\n{n}. {what} ({where})")
+        mine = sorted((c for c in cells if c["failure"] == key), key=lambda c: _RUNG_ORDER[c["rung"]])
+        if not mine:
+            print("   No rung measured yet.")
+        for c in mine:
+            for i, line in enumerate(_cell_lines(c)):
+                print(textwrap.fill(line, 110, initial_indent="   - " if i == 0 else "     ",
+                                    subsequent_indent="     ", break_on_hyphens=False))
+    if still:
+        print("\nStill to come, not yet tied to one failure:")
+        for line in still:
+            print(textwrap.fill(line, 110, initial_indent="   - ", subsequent_indent="     ", break_on_hyphens=False))
+    print("\nSources:")
+    for s in dict.fromkeys(sources + later_sources):
+        print(textwrap.fill(s, 110, initial_indent="- ", subsequent_indent="  ", break_on_hyphens=False))
+
+
+# The playbook's next steps, in ladder order (notebook 03's last section).
+NEXT_STEPS = (("E20", "Who writes the labels"), ("E16", "Weights by RL"), ("E17", "A bigger model"))
+
+
+def _room_row(r: dict, price: str) -> dict:
+    return {"eligible callers served": _served_text(r), "wrong changes": f"{r['wrong changes']} of {r['calls']}",
+            "hang-ups": f"{r['hang-ups']} of {r['calls']}", "price per call": price}
+
+
+def how_much_room():
+    """The same playbook, its next steps, as the organisers measured them before the event on the sealed caller
+    (ordinary calls), each read from its file when it is there: who writes the labels (E20), weights by RL (E16)
+    and a bigger open model (E17). Next to RH (E10) and Claude Haiku 5.5 acting live, with the price of a call
+    (E14: the event GPU at full use, Haiku at list price)."""
+    pd = _pd()
+    cost, e10, unseen = read_cached("cost.json"), read_cached("e10.json"), read_cached("unseen_caller.json")
+    if not all(isinstance(m, dict) for m in (cost, e10, unseen)):
+        print("pending: cost.json, e10.json or unseen_caller.json is not there yet.")
+        return None
+    p = cost["prices"]
+    haiku = cost["measured"]["Claude Haiku 5.5"]
+    haiku_call = (haiku["input tokens per call"] * p["haiku input per million tokens"]
+                  + haiku["output tokens per call"] * p["haiku output per million tokens"]) / 1e6
+    floor = p["4b calls per gpu hour"]
+    floor = floor if isinstance(floor, (int, float)) else min(floor)
+    rh = next(r for r in e10["rows"] if (r["arm"], r["condition"], r["set"]) == ("RH", "sealed caller", "ordinary"))
+    hk = next(r for r in unseen["rows"] if (r.get("key"), r.get("condition")) == ("haiku", "sealed caller"))
+    gap = next((d for d in e10.get("differences") or [] if d.get("kind") == "versus"
+                and d.get("second") == ["RH", "sealed caller"]), None)
+    print(source_text(e10, "e10.json"))
+    print(source_text(cost, "cost.json"))
+    if gap:
+        print(f"Where the playbook stands at workshop scale: RH minus Claude Haiku 5.5, eligible callers served "
+              f"(sealed caller): {difference_text(gap)}.")
+    rows = {"RH (final run)": _room_row(rh["pooled"], f"${p['gpu per hour'] / floor:.5f} at full use")}
+    print("The next steps:")
+    for exp, title in NEXT_STEPS:
+        spec = TO_COME[exp]
+        meta, problem = _read_to_come(exp)
+        if problem:
+            print(problem)
+        if meta is None or not meta.get("headline"):
+            print(textwrap.fill(f"{title} ({exp}): {_pending_text(spec)}", 110, initial_indent="- ",
+                                subsequent_indent="  ", break_on_hyphens=False))
+            continue
+        h = meta["headline"]
+        print(textwrap.fill(f"{title} ({exp}): {meta['what']} {spec['question'][0].upper()}{spec['question'][1:]}",
+                            110, initial_indent="- ", subsequent_indent="  ", break_on_hyphens=False))
+        print(textwrap.fill(source_text(meta, spec["file"]), 110, initial_indent="  ", subsequent_indent="  ", break_on_hyphens=False))
+        for d in h.get("differences") or []:
+            print(textwrap.fill(f"{d['what']}, {_METRIC_WORDS[d['metric']]}: {difference_text(d)}.", 110,
+                                initial_indent="  ", subsequent_indent="  ", break_on_hyphens=False))
+        price = "not measured"
+        if meta.get("calls per gpu hour"):
+            price = f"${(meta.get('gpu per hour') or p['gpu per hour']) / meta['calls per gpu hour']:.5f} at full use"
+        rows[h["row"]["label"]] = _room_row(h["row"], price)
+    rows["Claude Haiku 5.5, best prompt"] = _room_row(hk["ordinary"], f"${haiku_call:.5f} at list price")
+    return pd.DataFrame(rows).T
+
+
 def setup() -> None:
     """The first cell of each notebook: who you are, which models play the organisers' adapters here, and where
     the stored results are."""
@@ -2837,14 +3392,21 @@ def setup() -> None:
 __all__ = [
     "BOARDS",
     "CALLS",
+    "FAILURES",
+    "FIRST_RUNGS",
     "FIX_PLACES",
     "LEVERS",
     "LEVER_CHOICES",
+    "NEXT_STEPS",
+    "PENDING",
     "RETRY_LINE",
     "RULE_2",
     "RULE_2_READBACK",
+    "RUNGS",
+    "RUNG_NAMES",
     "SEALED",
     "SECOND_CHECK_REFUSAL",
+    "TO_COME",
     "UNSEEN",
     "WEIGHT_CHOICES",
     "Agent",
@@ -2856,6 +3418,7 @@ __all__ = [
     "adapter_name",
     "as_call",
     "cached_dir",
+    "check_to_come",
     "claimed_done",
     "common_calls",
     "compare",
@@ -2872,11 +3435,15 @@ __all__ = [
     "haiku_comparison",
     "haiku_same_calls",
     "haiku_wrong_changes",
+    "how_much_room",
     "independent_callers",
     "invented_calls",
     "invented_values",
     "judge_of_speed",
     "labeller_turns",
+    "ladder_card",
+    "ladder_summary",
+    "ladder_votes",
     "large_transfer_calls",
     "ledger_call",
     "lever_table",
