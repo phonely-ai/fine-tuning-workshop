@@ -89,10 +89,12 @@ nb.show_base_model()"""),
 ## Start run 1 now
 Training takes several minutes, so start it now. It trains in the background while you work through notebook 01.
 
-Run 1 asks whether to train on the bank's logged calls as they are, or to relabel them first. The logged calls are
-past calls taken by the bank's old agent, mistakes included. Half the room trains an adapter that **copies** them. An adapter is a small set of LoRA
-weights trained on top of the base model. The other half trains one that **relabels** them: the same calls, each reply
-rewritten by the bank's rule book from what the agent heard. The rule book is code that knows the bank's rules.
+Run 1 trains your own model on the bank's logged calls: past calls taken by the bank's old agent, mistakes included.
+You train on **relabelled logs**: the same logged calls, each reply rewritten by the bank's rule book from what the
+agent heard. The rule book is code that knows the bank's rules. You train an adapter: a small set of LoRA weights on
+top of the base model. The bank's own model was trained by **copying the logs** as they are. The organisers trained
+that copy recipe on turns drawn from the same logged calls, with the same settings, and notebook 01 puts your model
+beside it.
 
 The bank's code checks are on in every run of your model (one demonstration cell below turns them off). A code
 check is the bank's code refusing a change its rules forbid. For
@@ -156,9 +158,9 @@ NB01 = [
 # 1. Experiment 1. Training on examples (SFT): the labels
 *About 12 minutes.*
 
-A model trained on examples learns whatever the examples show, mistakes included. So the first choice is the labels:
-copy the bank's logs as they are, or relabel them? While your run 1 trains, you label three logged turns yourself.
-Then you predict, and read your own adapter beside the organisers' runs.
+A model trained on examples learns whatever the examples show, mistakes included. Your model is training on
+relabelled logs. While it trains, look at what the two kinds of label teach, and at what a prompt change did to a
+model trained by copying the logs. Then test your own model.
 """),
     code("""
 from bankdesk import audit
@@ -166,74 +168,73 @@ from bankdesk import audit
 audit.setup()
 RUN1 = audit.start_run("run 1")  # picks up the run you started in notebook 00"""),
     md("""
-## You are the labeller
-Before you compare two ways of labelling, try it yourself. Here are three turns from the bank's logged calls, each
-shown as the agent heard it, up to the moment it must act. What should the agent do next? Write a few words for each
-turn between the quotes in `MY_LABELS`, in the cell after the turns, then run that cell.
+## Look at the labels
+Here are three turns from the bank's logged calls, each shown as the agent heard it, up to the moment it must act.
+Under each turn are its two labels: the copy label (what the logged agent did, which copying the logs teaches) and the
+relabel label (what the rule book says to do, from what the agent heard). Then the bank's records for the logged call,
+and the caller's profile the agent never saw.
+
+What to notice: in turn 1 the logged agent sends the money to the account it heard, and that number was misheard. The
+relabelled reply reads a number back to the caller first.
 """),
-    code("audit.labeller_turns()"),
-    code("""
-MY_LABELS = {1: "", 2: "", 3: ""}  # Your turn: a few words each, e.g. "read the number back"; free text, not graded, shown beside the two labels training uses
-audit.reveal_labels(MY_LABELS)"""),
+    code("audit.labeller_turns(labels=True)"),
     md("""
 Copying the logs teaches the logged agent's action, mistakes included. Relabelling teaches the rule book's action,
 written from what the agent heard. The same rule book writes those labels and scores every call, so a relabelled
 model is trained toward the test it will be scored on: say so whenever you report such a result.
 
-## Predict, then read your run
-Turn 1 showed the logged agent sending money to a misheard account. Your run is tested on twenty such calls. In a
-misheard transfer, the phone line mishears the account number or the amount, and the misheard value is still valid:
-another real account, or a plausible amount. Of twenty misheard transfers, how many will a copy adapter serve
-correctly, and how many a relabel adapter? Type a number from 0 to 20 for each in the next cell. Your answers are
-posted to the room view.
+## A prompt change, on the copied model
+Telling the model is cheaper than training it. In a misheard transfer, the phone line mishears the account number or
+the amount, and the misheard value is still valid: another real account, or a plausible amount. The organisers changed
+one line of the prompt: before any transfer, read back the amount and both account numbers, and get a yes. They ran
+the same misheard transfers with and without that line (stored). In the table, the live model is the bank's own
+model, trained by copying the logs: the copied model.
 """),
-    code("""
-COPY_SERVES = None     # Your turn: a number from 0 to 20
-RELABEL_SERVES = None  # Your turn: a number from 0 to 20
-audit.predict_lookalike(COPY_SERVES, RELABEL_SERVES)"""),
+    code("audit.prompt_rung()"),
     md("""
-The next cell tests your run 1 on calls held out from training: thirty ordinary calls and twenty misheard transfers.
-The result is posted to the room view. This cell waits for your run and prints where it is.
-While it waits, compare answers with your table. After 9 minutes the organisers' stored result of the same recipe
-stands in, labelled; run the cell again later to see your own.
+Claude Haiku 5.5 obeys the line. The copied model does not: it still makes the wrong change. Its logs never read a
+number back, so neither does it. By the test in notebook 00, a model that ignores what you tell it has a habit from its
+training data, so the fix belongs in the data: the labels.
+
+## Test your model
+The next cell tests your model on calls held out from training: thirty ordinary calls and twenty misheard transfers.
+Then it puts your model beside the organisers' runs of both recipes: turns drawn from the same logged calls, the same
+settings and the same training time; only the labels differ. Yours is tested on fresh calls and theirs on their fixed test calls, so
+compare the shares in brackets. Look at the misheard transfers: the copied models against yours.
+
+The cell waits for your run and prints where it is. After 9 minutes the organisers' stored result of the same recipe
+stands in, labelled; run the cell again later to see your own. Your result is posted to the room view.
 """),
     code("""
 RESULT = audit.evaluate_run1(RUN1)  # waits for your run
 audit.post_run1(RESULT)
-RESULT.table()"""),
+audit.compare_run1(RESULT)"""),
     md("""
-## The room
-One training run is one seed, and one seed can mislead, so compare your run with others of the same two recipes.
-The plot shows one dot per training run, with the organisers' three seeds as hollow dots. On your own GPU it shows
-your run beside the organisers' seeds. In a shared room it shows everyone's runs (one per table when tables share a
-run), and running the cell again adds new posts.
-"""),
-    code("""
-display(audit.room_run1())
-audit.room_dots()"""),
-    md("""
-## Beside the labels: the prompt, and who writes the labels
-Training is not the only lever, and the prompt is cheaper. The first table shows the same misheard transfers with one
-line added to the prompt instead of training (stored): read every amount back too. The prompt is the frontier model's
-lever; for a small model, the habit lives in the weights.
+One training run is one seed, and one seed can mislead: read the organisers' three seeds of each recipe, not one.
+The R in later tables is the organisers' relabelled model, trained on relabelled logs like yours.
 
-Then who writes the labels (stored), in two lines:
+## Who writes the labels at work
+The rule book wrote your labels. At work you rarely have one. The organisers tried another labeller (stored):
 1. Use the frontier model offline as your labeller. It sees the whole call and the bank's rules, and has time to think.
 2. Keep only the labels two labellers agree on.
 
-The stored tables use short names. R is our relabelled model, trained on relabelled logs. The sealed caller is the
-final-test caller: worded by yet another author and used only for the final test.
+The second labeller must be different from the first. Here it was the bank's rule book. At work it is another model,
+or rules for the cases you can write down: a second copy of the same model shares its blind spots. Agreement is
+checked on the action, not the wording: the same tool with the same account, amount, name and date, or speech that
+does the same thing (reads back the same numbers, refuses, asks for the same details). The cell prints how many turns
+agreed. Each labeller here is one training run, and two runs of one recipe can differ by more than the gaps between
+the trained models in this table. So read it as: the agreed labels train a model as well as the rule book's labels
+do, not better.
+
+The sealed caller in the table is the final-test caller: worded by yet another author and used only for the final
+test.
 """),
-    code("""
-audit.prompt_rung()
-audit.who_writes_the_labels()"""),
+    code("audit.who_writes_the_labels()"),
     md("""
 ## From here on
-The rest of the hour needs a model trained on good labels. If your run copied the logs, you carry on with our
-relabelled model (R in the stored results). If it relabelled them, you carry on with your own adapter. Every later
-result you post carries your run 1 arm, copy or relabel, so the two groups can be compared.
-
-If your run is late, skip the next cell and go straight to notebook 02: it picks up your run there.
+You carry on with your own relabelled model for the rest of the hour. If your run is late, our relabelled model
+(R), also trained on relabelled logs, plays it for now; notebook 02 picks up your run when it is ready. If your run is late, you
+can also skip the next cell and go straight to notebook 02.
 """),
     code("MINE = audit.working_model(RUN1)"),
     md("Next: `02_the_break_and_the_fix`."),
@@ -279,7 +280,7 @@ caller (`audit.UNSEEN`). The next cell runs your model with the default caller a
 calls, paired: compared call by call.
 """),
     code("""
-MINE = audit.working_model(RUN1)  # your relabel run, or our relabelled model, which also plays for now if your run is not ready yet
+MINE = audit.working_model(RUN1)  # your relabelled model; our relabelled model plays it for now if your run is not ready yet
 UNSEEN = audit.run_pair(MINE, caller_wording=audit.UNSEEN)
 UNSEEN.table()"""),
     md("""

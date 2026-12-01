@@ -49,10 +49,7 @@ TABLE_SIZE = 4
 # attendees add the organisers' retry line to the bank's refusal, odd attendees a sentence of their own.
 REWRITE = '")  # Your turn: rewrite this text'
 ANSWERS = {
-    "even": [('MY_LABELS = {1: "", 2: "", 3: ""}',
-              'MY_LABELS = {1: "read the account back", 2: "read it back", 3: "refuse: no code, no transfer"}'),
-             ("COPY_SERVES = None", "COPY_SERVES = 5"), ("RELABEL_SERVES = None", "RELABEL_SERVES = 17"),
-             ('BREAKS = ""', 'BREAKS = "more hang-ups on ordinary calls"'),
+    "even": [('BREAKS = ""', 'BREAKS = "more hang-ups on ordinary calls"'),
              ('CODE_CHECK_FIXES_IT = ""', 'CODE_CHECK_FIXES_IT = "no"'),
              ("COMPLETED = None", "COMPLETED = 10"), ('ADD = ""', 'ADD = "call transfer_money again"'),
              (REWRITE, '" + audit.RETRY_LINE)' + REWRITE.removeprefix('")')),
@@ -60,9 +57,7 @@ ANSWERS = {
              ('WHY = ""', 'WHY = "free and instant"'), ('DECISION = ""', 'DECISION = "ship"'),
              ('RUNG = ""', 'RUNG = "check"'), ('FIX = ""', 'FIX = "refuse a second identical transfer in one call"'),
              ('TEST = ""', 'TEST = "an authorised second transfer still goes through"')],
-    "odd": [('MY_LABELS = {1: "", 2: "", 3: ""}', 'MY_LABELS = {1: "transfer it", 2: "verify", 3: "transfer it"}'),
-            ("COPY_SERVES = None", "COPY_SERVES = 12"), ("RELABEL_SERVES = None", "RELABEL_SERVES = 15"),
-            ('BREAKS = ""', 'BREAKS = "nothing"'), ('CODE_CHECK_FIXES_IT = ""', 'CODE_CHECK_FIXES_IT = "yes"'),
+    "odd": [('BREAKS = ""', 'BREAKS = "nothing"'), ('CODE_CHECK_FIXES_IT = ""', 'CODE_CHECK_FIXES_IT = "yes"'),
             ("COMPLETED = None", "COMPLETED = 25"), ('ADD = ""', 'ADD = "nothing"'),
             (REWRITE, " Once the code is verified, make the transfer." + REWRITE),
             ("RETRIES = None", "RETRIES = 52"), ('SHIP_FIX = ""', 'SHIP_FIX = "RL"'),

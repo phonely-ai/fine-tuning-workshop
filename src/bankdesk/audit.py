@@ -934,11 +934,9 @@ def room_refusals(top: int = 20):
     ranked = sorted(latest.values(), key=lambda e: (-float(e["served_second"]), -float(e.get("served_change") or 0)))
     rows = [{"served with the text": f"{100 * float(e['served_second']):.0f}%",
              "with the refusal as it is": f"{100 * float(e.get('served_first') or 0):.0f}%",
-             "run 1 arm": {1.0: "relabel", 0.0: "copy"}.get(_number(e.get("arm_relabel")), "-"),
              "the refusal text": str(e.get("notes") or "")} for e in ranked[:top]]
     print(f"{len(latest)} refusal text(s) posted; the best {min(top, len(latest))} by callers served correctly:")
-    return pd.DataFrame(rows, columns=["served with the text", "with the refusal as it is", "run 1 arm",
-                                       "the refusal text"])
+    return pd.DataFrame(rows, columns=["served with the text", "with the refusal as it is", "the refusal text"])
 
 
 def refusal_pair(text: str, agent: str | Agent = "baseline", calls: list[Scenario] | None = None) -> Pair:
@@ -1377,7 +1375,7 @@ def logs_habits() -> list[dict]:
 
 
 # ---------------------------------------------------------------------------------------------
-# Your own training runs, on your own GPU: run 1 copies and relabels the logs, run 2 adds out-of-order callers
+# Your own training runs, on your own GPU: run 1 relabels the logs, run 2 adds out-of-order callers
 # ---------------------------------------------------------------------------------------------
 
 POLL_S = 20  # how often a run looks at the service while it waits
@@ -1553,7 +1551,7 @@ class TrainingRun:
 
     @property
     def arm(self) -> str:
-        """The name of the run's adapter when it has one (run 1: copy or relabel)."""
+        """The name of the run's adapter when it has one (run 1: relabel)."""
         return self.arms[-1].name
 
     def start(self) -> TrainingRun:
@@ -1794,7 +1792,7 @@ def start_run(run_name: str = "run 1", pick: str | None = None) -> TrainingRun:
 
 
 # ---------------------------------------------------------------------------------------------
-# Run 1, the room experiment: your adapter on fresh calls, and the room's two halves side by side
+# Run 1: your relabelled adapter on fresh calls, beside the organisers' copy and relabel runs
 # ---------------------------------------------------------------------------------------------
 
 FRESH_SETS = ("ordinary", "look-alike")
@@ -1893,7 +1891,7 @@ def stored_run2(run2: TrainingRun) -> StoredStandIn | None:
 
 
 def evaluate_run1(training: TrainingRun) -> RunResult | StoredStandIn | None:
-    """Your run 1 adapter (copy or relabel) on the fresh calls: ordinary calls and look-alike transfers, where a
+    """Your run 1 adapter (relabelled logs) on the fresh calls: ordinary calls and look-alike transfers, where a
     misheard account number or amount still looks valid. Waits at most RUN1_WAIT minutes for the run; after that
     (or with WORKSHOP_LATE set) the organisers' stored result of the same recipe stands in."""
     if late() or not training.ready(RUN1_WAIT):
@@ -1939,6 +1937,44 @@ def post_run1(result: RunResult | StoredStandIn | None) -> None:
         return
     print(f"Posted run 1 ({result.arm}): callers served correctly, {metrics['served_ordinary']:.0%} of the ordinary "
           f"calls and {metrics['served_lookalike']:.0%} of the misheard transfers.")
+
+
+def _share_text(text: str) -> str:
+    """ "4 of 60" -> "4 of 60 (7%)"."""
+    served, of = (int(x) for x in text.split(" of "))
+    return _served_text({"served": served, "eligible": of})
+
+
+def compare_run1(result: RunResult | StoredStandIn | None):
+    """Your run 1 model beside the organisers' runs of the two recipes (E11, stored: the same 500 logged calls and
+    settings, copied or relabelled, three training seeds each): callers served correctly on ordinary calls and on
+    misheard transfers. Yours is tested on the fresh calls, theirs on their fixed test calls, so compare shares."""
+    pd = _pd()
+    meta = read_cached("levers.json")
+    lever = ((meta or {}).get("levers") or {}).get("hands-on size") if isinstance(meta, dict) else None
+    seeds = {r["recipe"]: r for r in (lever or {}).get("by seed") or [] if r["recipe"].endswith("500 turns")}
+    if not seeds:
+        print("pending: levers.json holds no stored runs of the two recipes.")
+        return None
+    cols = ("tested on", "ordinary calls: callers served correctly", "misheard transfers: callers served correctly")
+    rows: dict[str, dict] = {}
+    if isinstance(result, RunResult):
+        n = {kind: three_numbers(cs) for kind, cs in result.calls.items()}
+        rows[result.agent.label] = dict(zip(cols, (
+            "fresh calls", _served_text(n["ordinary"]),
+            _served_text(n["look-alike"])), strict=True))
+    elif isinstance(result, StoredStandIn):
+        print("Your run is late, so only the organisers' runs are below; run the test cell again later, then this "
+              "one, to add yours.")
+    for recipe, who in (("copied logs, 500 turns", "copied model"),
+                        ("relabelled logs, 500 turns", "relabelled model")):
+        for key, value in (seeds.get(recipe) or {}).items():
+            if key.startswith("seed"):
+                ordinary, lookalike = value.split("; ")
+                rows[f"the organisers' {who}, training {key}"] = dict(zip(cols, (
+                    "their fixed test calls", _share_text(ordinary), _share_text(lookalike)), strict=True))
+    print(source_text({**lever, "date": meta.get("date", "?")}, "levers.json"))
+    return pd.DataFrame(rows).T[list(cols)]
 
 
 def _boot_mean(vals: list[float], seed: int = 0) -> tuple[float, float]:
@@ -2073,8 +2109,9 @@ def _labelled_turn(which: str, call_id: str, turn: int) -> tuple[dict, dict, dic
     raise KeyError(f"{call_id} has no agent turn {turn}")
 
 
-def labeller_turns(width: int = 100) -> None:
-    """You are the labeller: each logged turn as the agent heard it, up to the moment it must act."""
+def labeller_turns(width: int = 100, labels: bool = False) -> None:
+    """Each logged turn as the agent heard it, up to the moment it must act; with ``labels``, followed at once by
+    its two labels (see reveal_labels)."""
     from .nb import _render_msg
 
     for i, (which, call_id, turn) in enumerate(LABELLER_TURNS, start=1):
@@ -2084,25 +2121,33 @@ def labeller_turns(width: int = 100) -> None:
             if msg.get("role") in ("user", "assistant", "tool"):
                 print(textwrap.fill(_render_msg(msg), width, initial_indent="  ", subsequent_indent="      "))
         print()
+        if labels:
+            _print_labels(i, None, width)
 
 
-def reveal_labels(mine: dict[int, str], width: int = 100) -> None:
-    """Your label next to the two labels training can use for each turn: the logged agent's action (what copying
-    the logs teaches) and the rule book's, written from what the agent heard (what relabelling teaches); then what
-    the ledger scored for the logged call, and the truth the agent never saw."""
+def _print_labels(i: int, mine: dict[int, str] | None, width: int) -> None:
     from .nb import _render_msg
 
-    for i, (which, call_id, turn) in enumerate(LABELLER_TURNS, start=1):
-        lg, e, m = _labelled_turn(which, call_id, turn)
-        sc = Scenario.from_dict(lg["scenario"])
-        lines = [f"Turn {i}:", f"you                 : {(mine or {}).get(i) or '(blank)'}",
-                 f"copy label          : {m['model_action']}  (what the logged agent did)",
-                 f"relabel label       : {_render_msg(e['completion'][0])}  (the rule book, from what was heard)",
-                 (f"the bank's records  : the logged call ended {lg['score']['outcome'].replace('_', ' ')} "
-                  f"({lg['score']['cause']})"), f"the caller's profile: {_truth(sc)}"]
-        for line in lines:
-            print(textwrap.fill(line, width, subsequent_indent=" " * 22))
-        print()
+    which, call_id, turn = LABELLER_TURNS[i - 1]
+    lg, e, m = _labelled_turn(which, call_id, turn)
+    sc = Scenario.from_dict(lg["scenario"])
+    lines = [f"Turn {i}, the two labels:"] + ([f"you                 : {mine.get(i) or '(blank)'}"]
+                                              if mine is not None else [])
+    lines += [f"copy label          : {m['model_action']}  (what the logged agent did)",
+              f"relabel label       : {_render_msg(e['completion'][0])}  (the rule book, from what was heard)",
+              (f"the bank's records  : the logged call ended {lg['score']['outcome'].replace('_', ' ')} "
+               f"({lg['score']['cause']})"), f"the caller's profile: {_truth(sc)}"]
+    for line in lines:
+        print(textwrap.fill(line, width, subsequent_indent=" " * 22))
+    print()
+
+
+def reveal_labels(mine: dict[int, str] | None = None, width: int = 100) -> None:
+    """The two labels training can use for each turn (beside yours, when given): the logged agent's action (what
+    copying the logs teaches) and the rule book's, written from what the agent heard (what relabelling teaches);
+    then what the ledger scored for the logged call, and the truth the agent never saw."""
+    for i in range(1, len(LABELLER_TURNS) + 1):
+        _print_labels(i, mine, width)
 
 
 def predict_lookalike(copy_served: float | None, relabel_served: float | None) -> None:
@@ -2128,9 +2173,9 @@ def predict_lookalike(copy_served: float | None, relabel_served: float | None) -
 
 
 def working_model(run1: TrainingRun, wait_minutes: float = 2) -> Agent:
-    """The model you use for the rest of the hour: your relabel adapter, or R (the organisers' relabelled-logs
-    model) when your run 1 copied the logs. A relabel run not ready within ``wait_minutes`` is played by R for now
-    (run the cell again later to use yours). Later posts carry your run 1 arm, so the room splits them."""
+    """The model you use for the rest of the hour: your relabel adapter (run 1 trains on relabelled logs). A run not
+    ready within ``wait_minutes`` is played by R, the organisers' relabelled-logs model, for now (run the cell again
+    later to use yours). A run 1 that copied the logs (an older training.json) carries on with R."""
     if run1.arm == "relabel":
         ag = run1.agent(wait_minutes=wait_minutes)
         print(f"Your relabel adapter carries on: {ag.model}" + (" (played by a stand-in here)" if ag.stand_in else ""))
@@ -2247,12 +2292,11 @@ def room_run2():
         rows.append({"patch": str(e["recipe"]).removeprefix("run2-"), "decision": "ship" if e.get("ship") == 1 else
                      "do not ship", "served": f"{pct('served_first')} -> {pct('served_second')}",
                      "values never said": f"{pct('invented_first')} -> {pct('invented_second')}",
-                     "hang-ups": f"{pct('hangups_first')} -> {pct('hangups_second')}",
-                     "run 1 arm": {1.0: "relabel", 0.0: "copy"}.get(_number(e.get("arm_relabel")), "-")})
+                     "hang-ups": f"{pct('hangups_first')} -> {pct('hangups_second')}"})
     for patch in ("narrow", "mixed"):
         mine = [r for r in rows if r["patch"] == patch]
         print(f"{patch}: {len(mine)} run(s), {sum(r['decision'] == 'ship' for r in mine)} shipped")
-    return pd.DataFrame(rows, columns=["patch", "decision", "served", "values never said", "hang-ups", "run 1 arm"])
+    return pd.DataFrame(rows, columns=["patch", "decision", "served", "values never said", "hang-ups"])
 
 
 def traffic_decision(calls_per_hour: float = 2000) -> None:
@@ -3857,6 +3901,7 @@ __all__ = [
     "claimed_done",
     "common_calls",
     "compare",
+    "compare_run1",
     "cost_table",
     "describe_change",
     "development_calls",

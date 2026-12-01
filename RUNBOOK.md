@@ -169,7 +169,8 @@ small `--users`; `--laptop` checks the runner itself with no service at all.
 2. `content/data/cached/training.json`: the attendees' runs and who trains them. `capacity` is `everyone` (each
    person trains; use it when there are at least about 0.8 GPUs per person) or `one per table` (everyone at a table
    submits the same examples and settings, so the service trains each run once per table and every tablemate gets
-   the adapter). Run 1 trains copy or relabel at 500 examples, half the room each way; run 2 is a list of arms
+   the adapter). Run 1 trains relabel at 500 examples for everyone (the organisers' stored copy runs, E11, are the
+   comparison in notebook 01); run 2 is a list of arms
    (data kind, examples, minutes, start). The notebooks print the sizes and minutes. A changed size trains a new
    adapter (the size is in its name). `WORKSHOP_CAPACITY=...` overrides the capacity for one session, for checking
    both paths;
@@ -225,7 +226,7 @@ workers (see "Changing sizes").
 | Time | What | Organiser and room view |
 |---|---|---|
 | | Notebook 00, start here (about 5 min): the playbook, starts run 1, the ladder, the ledger call, scoring the right thing | Watch the jobs (`./workshop admin`): one run 1 per person (or per table). |
-| | Notebook 01, the labels (about 12 min): the labeller, a prediction, run 1 read and posted, the room, the prompt rung | Leaderboard posts `run1-copy`, `run1-relabel`; predictions `lookalike-served-copy`, `lookalike-served-relabel`. At minute 19, tell late tables to move on: run 1's result cell stops waiting after 9 minutes and shows the organisers' stored result of the same recipe, labelled. |
+| | Notebook 01, the labels (about 12 min): the copy and relabel labels of three logged turns, the prompt change on the copied model, run 1 tested and posted beside the organisers' copy and relabel runs, who writes the labels | Leaderboard posts `run1-relabel`; no predictions. At minute 19, tell late tables to move on: run 1's result cell stops waiting after 9 minutes and shows the organisers' stored result of the same recipe, labelled. |
 | | Notebook 02, the break and the fix (about 20 min): run 2 started (narrow for even tables, mixed for odd), the break, the refusal contest, one failure on four rungs, ship or not | Posts `refusal` (the text in the notes) and `run2-narrow`, `run2-mixed`; predictions `patch-breaks-narrow`, `patch-breaks-mixed`, `code-check-fixes-it`, `refusal-completed-of-30`, `refusal-what-to-add`, `rl-retries`, `ship-fix`, `ship-fix-why`. At minute 39, tell late tables to move on: run 2's result cell stops waiting after 7 minutes and shows the stored result of the same patch. |
 | | Notebook 03, the room, your turn and how much room (about 8 min): the room's refusal texts and run 2 decisions, one failure nobody fixed (rung, fix, test), the ladder as measured, the traffic decision, how much room | Predictions `capstone-rung`, `capstone-fix`, `capstone-test` (the capstone cell lists every table's answers). The speaker projects notebook 03's room cells. |
 | | Close | `./workshop export` after the room empties. |

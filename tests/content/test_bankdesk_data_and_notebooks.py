@@ -75,7 +75,8 @@ def test_notebooks_are_up_to_date_and_valid(tmp_path):
         assert shipped.read_text() == p.read_text(), f"run: python content/build_notebooks.py ({p.name})"
         nbk = nbformat.read(shipped, as_version=4)
         nbformat.validate(nbk)
-        assert "Your turn" in " ".join(c.source for c in nbk.cells)
+        if p.stem != "01_the_labels":  # 01 has nothing to type: attendees read the labels and test their own model
+            assert "Your turn" in " ".join(c.source for c in nbk.cells)
     assert sorted(p.stem for p in (CONTENT / "notebooks").glob("*.ipynb")) == NOTEBOOK_NAMES
     # Nothing is held back or optional any more: the builder leaves those folders without notebooks.
     assert not list((CONTENT / "held" / "notebooks").glob("*.ipynb")) and not list((CONTENT / "extras").glob("*.ipynb"))
@@ -118,13 +119,18 @@ def test_notebook_00_names_the_playbook_starts_run_1_shows_the_ladder_then_score
     assert "Nobody expects" not in nb00
 
 
-def test_notebook_01_is_experiment_1_label_predict_read_the_room():
+def test_notebook_01_is_experiment_1_the_labels_the_prompt_then_your_own_model():
     nb01 = " ".join(c.source for c in _builder().NB01)
-    _in_order(nb01, ("# 1. Experiment 1. Training on examples (SFT): the labels", 'audit.start_run("run 1")', "audit.labeller_turns()", "audit.reveal_labels(MY_LABELS)",
+    _in_order(nb01, ("# 1. Experiment 1. Training on examples (SFT): the labels", 'audit.start_run("run 1")',
+                     "## Look at the labels", "audit.labeller_turns(labels=True)",
                      "The same rule book writes those labels and scores every call",
-                     "audit.predict_lookalike(COPY_SERVES, RELABEL_SERVES)", "audit.evaluate_run1(RUN1)",
-                     "audit.post_run1(RESULT)", "audit.room_run1()", "audit.room_dots()", "audit.prompt_rung()",
-                     "audit.who_writes_the_labels()", "MINE = audit.working_model(RUN1)"))
+                     "## A prompt change, on the copied model", "audit.prompt_rung()", "## Test your model",
+                     "audit.evaluate_run1(RUN1)", "audit.post_run1(RESULT)", "audit.compare_run1(RESULT)",
+                     "## Who writes the labels at work", "audit.who_writes_the_labels()", "## From here on",
+                     "MINE = audit.working_model(RUN1)"))
+    for gone in ("MY_LABELS", "COPY_SERVES", "RELABEL_SERVES", "audit.room_run1()", "audit.room_dots()",
+                 "half the room"):
+        assert gone not in nb01, gone
     assert f"After {audit.RUN1_WAIT} minutes the organisers' stored result" in " ".join(nb01.split())
 
 

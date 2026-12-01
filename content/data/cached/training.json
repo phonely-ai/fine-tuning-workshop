@@ -1,5 +1,5 @@
 {
- "what": "The training runs attendees make: run 1 (started in notebook 00: half the room trains copy, half relabel, by parity) and run 2 (notebook 02: a patch for R, narrow for even tables and mixed for odd ones).",
+ "what": "The training runs attendees make: run 1 (started in notebook 00: everyone trains on relabelled logs; the organisers' stored copy runs, E11, are the comparison in notebook 01) and run 2 (notebook 02: a patch for R, narrow for even tables and mixed for odd ones).",
  "date": "2026-11-29",
  "status": "run 1 from the sizing run E11 and the event-GPU timings E14 and E15; run 2 from the patch run E13 and E15",
  "capacity": "everyone",
@@ -13,23 +13,15 @@
  },
  "runs": {
   "run 1": {
-   "choose": "parity",
+   "choose": "all",
    "arms": [
-    {
-     "name": "copy",
-     "data": "copy",
-     "examples": 500,
-     "start": "base",
-     "minutes": 7,
-     "what": "the bank's logged calls, every reply as the old agent said it (mistakes included)"
-    },
     {
      "name": "relabel",
      "data": "relabel",
      "examples": 500,
      "start": "base",
      "minutes": 7,
-     "what": "the same logged calls, every reply relabelled by the rule book from what the agent heard"
+     "what": "the bank's logged calls, every reply rewritten by the bank's rule book from what the agent heard"
     }
    ]
   },

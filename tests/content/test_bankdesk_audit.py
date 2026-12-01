@@ -180,9 +180,10 @@ def test_the_shipped_models_json_names_the_live_model_r_and_rh_with_stand_ins_th
         "shared/live", "shared/e10-r-s2", "shared/e10-rh-s2")
     training = json.loads((CACHED / "training.json").read_text())
     run1, run2 = training["runs"]["run 1"], training["runs"]["run 2"]
-    assert training["capacity"] in audit.CAPACITY and run1["choose"] == "parity"
+    # Run 1: everyone trains on relabelled logs; the organisers' stored copy runs (E11) are the comparison.
+    assert training["capacity"] in audit.CAPACITY and run1["choose"] == "all"
     assert [(a["name"], a["data"], a["examples"], a["minutes"]) for a in run1["arms"]] == [
-        ("copy", "copy", 500, 7), ("relabel", "relabel", 500, 7)]
+        ("relabel", "relabel", 500, 7)]
     assert [(a["name"], a["minutes"]) for a in run2["arms"]] == [("narrow", 3), ("mixed", 6)]
     assert run2["choose"] == "table parity" and [(a["name"], a["data"], a["examples"], a["start"])
                                                  for a in run2["arms"]] == [
@@ -990,6 +991,23 @@ def test_the_room_puts_both_halves_of_run_1_side_by_side(monkeypatch, capsys):
     assert room.loc["relabel minus copy, across people", "misheard transfers"].startswith("+69.2 points (95% interval")
     assert "seed 2: 99 of 143; 39 of 60" in capsys.readouterr().out
     assert audit.room_dots() is not None
+
+
+def test_your_relabelled_run_1_sits_beside_the_organisers_copy_and_relabel_seeds(capsys):
+    own = audit.RunResult(audit.Agent("03-ana/run-1-relabel-500", "your relabel model"), "relabel",
+                          {"ordinary": calls([True] * 3 + [False]), "look-alike": calls([True, False])})
+    table = audit.compare_run1(own)
+    misheard = table["misheard transfers: callers served correctly"]
+    assert list(table.index)[0] == "your relabel model" and misheard.iloc[0] == "1 of 2 (50%)"
+    assert misheard["the organisers' copied model, training seed 0"] == "4 of 60 (7%)"
+    assert misheard["the organisers' copied model, training seed 2"] == "39 of 60 (65%)"
+    assert misheard["the organisers' relabelled model, training seed 2"] == "53 of 60 (88%)" and len(table) == 7
+    assert "Source: E11" in capsys.readouterr().out
+    late = audit.compare_run1(audit.StoredStandIn("stored", None, "relabel"))
+    assert len(late) == 6 and "Your run is late" in capsys.readouterr().out
+    audit.labeller_turns(labels=True)
+    out = capsys.readouterr().out
+    assert out.count("the two labels") == 3 and "you                 :" not in out and out.count("copy label") == 3
 
 
 # -- the room: each person's run is one repeat ---------------------------------------------------------------
