@@ -65,15 +65,16 @@ Needs AWS CLI v2 and credentials for the account.
 
 [RUNBOOK.md](RUNBOOK.md) has the timeline, every command and troubleshooting.
 
-## Three ways to run it
+## Four ways to run it
 
 | Mode | Where | For |
 |---|---|---|
 | Pool | AWS: one hub machine and N GPU workers | The event |
 | Single machine | One GPU machine runs everything (`bootstrap/single.sh`) | Pilots, dry runs, small groups |
+| HyperPod | One pod on each attendee's own GPU node runs single-machine mode (`bootstrap/hyperpod/`) | Events that give each attendee a cluster. Not yet run on one; no shared room view. |
 | Laptop | Mock models, no GPU, no AWS (`make dev`, `make test`) | Development and tests |
 
-All three run the same code.
+All four run the same code.
 
 ## How many GPUs
 
@@ -131,7 +132,7 @@ changes (including `src/bankdesk/`). People already working pull new notebooks w
 |---|---|
 | `workshop` | Operator command (bash, AWS CLI v2). |
 | `infra/` | CloudFormation: `base.yaml` (bucket), `workshop.yaml` (everything else). |
-| `bootstrap/` | Machine setup: `hub/`, `worker/`, `single.sh`. |
+| `bootstrap/` | Machine setup: `hub/`, `worker/`, `single.sh`, `hyperpod/` (single-machine mode in a Kubernetes pod). |
 | `src/workshop_api/` | The workshop API: queue, routing to GPUs and Bedrock, files, room view. |
 | `src/workshop/` | The library notebooks use (`import workshop as ws`). |
 | `src/workshop_worker/` | GPU worker: training runs and adapter loading. |

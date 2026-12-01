@@ -1,0 +1,62 @@
+# bootstrap/hyperpod/workshop-pod.yaml: single-machine mode in one pod, for a Kubernetes cluster
+# whose one GPU node belongs to one person (for example a SageMaker HyperPod cluster on EKS).
+#
+#   kubectl apply -f bootstrap/hyperpod/workshop-pod.yaml
+#   kubectl logs -f workshop                  # the install; ends with "Done."
+#   bootstrap/hyperpod/connect.sh 07-maria    # then connect the notebooks to it
+#
+# The pod takes the node's GPU and runs bootstrap/single.sh --no-systemd: the workshop API, vLLM and
+# one worker, all on 127.0.0.1 inside the pod. The first start installs about 10 GB of packages and
+# downloads the base model (15 to 25 minutes), so the pod needs outbound internet.
+# Everything lives in the pod: deleting it loses the adapters and the results, and a new pod
+# installs again. RUNBOOK.md, "HyperPod mode", has the rest.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: workshop
+  labels:
+    app: workshop
+spec:
+  restartPolicy: Never   # a failed install stays in Error with its log readable
+  containers:
+    - name: workshop
+      image: public.ecr.aws/docker/library/ubuntu:24.04
+      env:
+        # Branch, tag or commit of this repo that the pod installs.
+        - name: WORKSHOP_REF
+          value: main
+        # Claude is mocked unless the pod can call Bedrock. For the real one, give the pod AWS
+        # credentials that may invoke Claude Haiku 5.5 and uncomment:
+        # - name: CLAUDE_BACKEND
+        #   value: bedrock
+        # - name: AWS_REGION
+        #   value: us-west-2
+      command: ["bash", "-c"]
+      args:
+        - |
+          set -euo pipefail
+          trap 'exit 0' TERM INT
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get -q update
+          apt-get -q install -y --no-install-recommends curl ca-certificates
+          mkdir -p /src
+          curl -fsSL --retry 5 "https://github.com/phonely-ai/fine-tuning-workshop/archive/${WORKSHOP_REF}.tar.gz" |
+            tar -xz --strip-components=1 -C /src
+          bash /src/bootstrap/single.sh --no-systemd
+          touch /tmp/workshop-ready
+          sleep infinity &
+          wait $!
+      readinessProbe:   # ready once the install has finished, not when the container starts
+        exec:
+          command: ["test", "-f", "/tmp/workshop-ready"]
+        periodSeconds: 10
+      resources:
+        limits:
+          nvidia.com/gpu: 1
+      volumeMounts:
+        - name: shm
+          mountPath: /dev/shm
+  volumes:
+    - name: shm   # the default 64 MB of shared memory is too little for PyTorch
+      emptyDir:
+        medium: Memory
