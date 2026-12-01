@@ -13,7 +13,9 @@
 # Connection" page does (EKS access entry, kubeconfig, the G7 device plugin patch).
 #
 # Settings: NAMESPACE (kubectl's current one), and connect.sh's (LOCAL_PORT, WAIT_S,
-# WORKSHOP_STATE_DIR). The pod is always named workshop.
+# WORKSHOP_STATE_DIR). WORKSHOP_IMAGE: an image that already holds the packages and the base model
+# (bootstrap/image/build.sh prints it as WORKSHOP_IMAGE=...); empty keeps the manifest's image. A
+# cluster that cannot pull it starts the pod from the manifest's image instead. The pod is always named workshop.
 set -euo pipefail
 
 say() { printf '%s [hyperpod] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
@@ -25,7 +27,7 @@ POD=${POD:-workshop}
 REPO_URL=${REPO_URL:-https://github.com/phonely-ai/fine-tuning-workshop}
 
 case ${1:-} in
-  -h | --help) sed -n '2,16p' "$0"; exit 0 ;;
+  -h | --help) sed -n '2,18p' "$0"; exit 0 ;;
 esac
 [ $# -eq 1 ] || die "Usage: bootstrap/hyperpod/start.sh NN-name (your table number and first name, for example 07-maria)"
 [[ $1 =~ ^[0-9]{2}-[a-z][a-z0-9]{1,15}$ ]] ||
@@ -34,6 +36,13 @@ command -v kubectl >/dev/null 2>&1 || die "kubectl not found"
 command -v git >/dev/null 2>&1 || die "git not found"
 
 kc() { kubectl ${NAMESPACE:+-n "$NAMESPACE"} "$@"; }
+
+# The pod manifest with this checkout's commit as WORKSHOP_REF; $1, when not empty, replaces its image.
+manifest() {
+  awk -v ref="$ref" '/name: WORKSHOP_REF/ { print; getline; sub(/value: .*/, "value: \"" ref "\"") } { print }' \
+    "$HERE/workshop-pod.yaml" |
+    if [ -n "$1" ]; then sed -E "s|^( *image: ).*|\\1$1|"; else cat; fi
+}
 
 # AWS's "Verify Cluster Connection" steps, done here when kubectl does not reach the cluster yet (each is safe to repeat).
 if ! kc get nodes >/dev/null 2>&1; then
@@ -80,8 +89,23 @@ else
     die "GitHub does not have this checkout's commit $ref. Run git pull (and drop local commits), then this again."
   say "Starting the pod '$POD' with commit ${ref:0:12} on the GPU node"
   # The manifest's WORKSHOP_REF (main) becomes this commit.
-  awk -v ref="$ref" '/name: WORKSHOP_REF/ { print; getline; sub(/value: .*/, "value: \"" ref "\"") } { print }' \
-    "$HERE/workshop-pod.yaml" | kc apply -f -
+  manifest "${WORKSHOP_IMAGE:-}" | kc apply -f -
+  if [ -n "${WORKSHOP_IMAGE:-}" ]; then
+    # A slow healthy pull shows ContainerCreating and is left alone; a registry that refuses us does not recover.
+    for _ in $(seq 1 12); do
+      [ -z "$(kc get pod "$POD" -o jsonpath='{.status.containerStatuses[0].state.running.startedAt}' 2>/dev/null)" ] || break
+      reason=$(kc get pod "$POD" -o jsonpath='{.status.containerStatuses[0].state.waiting.reason}' 2>/dev/null || true)
+      case $reason in
+        ErrImagePull | ImagePullBackOff | InvalidImageName)
+          say "This cluster cannot pull $WORKSHOP_IMAGE ($reason): starting from the standard image instead (the full install, about 12 minutes)"
+          kc delete pod "$POD" --wait=true >/dev/null
+          manifest "" | kc apply -f -
+          break
+          ;;
+      esac
+      sleep 5
+    done
+  fi
 fi
 
 exec "$HERE/connect.sh" "$1"

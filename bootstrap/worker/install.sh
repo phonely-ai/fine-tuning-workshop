@@ -4,6 +4,7 @@
 #   sudo bash bootstrap/worker/install.sh               # systemd: enable and (re)start both services
 #   sudo bash bootstrap/worker/install.sh --no-start    # systemd: install and enable only (AMI baking)
 #   bash bootstrap/worker/install.sh --no-systemd       # containers without systemd: start both with nohup
+#   bash bootstrap/worker/install.sh --deps-only    # container image build: uv, venv and base model only; needs no GPU
 #
 # Other flags: --no-wait (do not wait for vLLM to answer /health), --restart (with --no-systemd:
 # stop both running copies and start them again with the current /etc/workshop/worker.env;
@@ -63,16 +64,27 @@ retry() {
     return 1
 }
 
-SYSTEMD=1 START=1 WAIT=1 RESTART=0 MODEL=1
+# On a container image, `chmod -R` and `chown -R` copy every file they touch into the writable
+# layer (a 10 GB venv, an 8 GB model) even when nothing changes. These two touch only the files
+# whose mode or owner is wrong.
+make_readable() { find "$@" \( -type d ! -perm -a=rx -o -type f ! -perm -a=r -o -type f -perm /a=x ! -perm -a=x \) -exec chmod a+rX {} +; }
+own_tree() {
+    local owner=$1
+    shift
+    find "$@" \( ! -user "$owner" -o ! -group "$owner" \) -exec chown -h "$owner:$owner" {} +
+}
+
+SYSTEMD=1 START=1 WAIT=1 RESTART=0 MODEL=1 DEPS_ONLY=0
 for arg in "$@"; do
     case $arg in
     --no-systemd) SYSTEMD=0 ;;
+    --deps-only) DEPS_ONLY=1 SYSTEMD=0 START=0 ;;
     --no-start) START=0 ;;
     --no-wait) WAIT=0 ;;
     --restart) RESTART=1 ;;
     --skip-model) MODEL=0 ;;
     -h | --help)
-        sed -n '2,12p' "$0"
+        sed -n '2,13p' "$0"
         exit 0
         ;;
     *) die "unknown argument '$arg' (try --help)" ;;
@@ -87,7 +99,7 @@ REPO="$(cd "$HERE/../.." && pwd)"
 for f in requirements.txt vllm-serve worker-agent model-defaults worker.env.example workshop-vllm.service workshop-worker.service; do
     [ -f "$HERE/$f" ] || die "missing $HERE/$f (is the repo checkout complete?)"
 done
-if [ ! -f "$REPO/pyproject.toml" ] || [ ! -d "$REPO/src/workshop_worker" ]; then
+if [ "$DEPS_ONLY" = 0 ] && { [ ! -f "$REPO/pyproject.toml" ] || [ ! -d "$REPO/src/workshop_worker" ]; }; then
     die "$REPO is not the workshop repo"
 fi
 
@@ -122,11 +134,15 @@ log "start: repo $REPO, root $ROOT, mode $MODE"
 # ---------------------------------------------------------------------------------------
 # 1. checks and directories
 # ---------------------------------------------------------------------------------------
-command -v nvidia-smi >/dev/null 2>&1 || die "nvidia-smi not found: this machine has no NVIDIA driver"
-GPU=$(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>&1 | head -n1) ||
-    die "nvidia-smi failed: $GPU"
 OS=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"' || true)
-log "1/8 machine: $OS; GPU: $GPU"
+if [ "$DEPS_ONLY" = 1 ]; then
+    log "1/8 machine: $OS; GPU check skipped (--deps-only)"
+else
+    command -v nvidia-smi >/dev/null 2>&1 || die "nvidia-smi not found: this machine has no NVIDIA driver"
+    GPU=$(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>&1 | head -n1) ||
+        die "nvidia-smi failed: $GPU"
+    log "1/8 machine: $OS; GPU: $GPU"
+fi
 if [ "$SYSTEMD" = 1 ]; then
     if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then
         die "systemd is not running here (a container?): use --no-systemd"
@@ -139,63 +155,71 @@ if [ "$SYSTEMD" = 1 ]; then
 else
     OWNER=$(id -un)
 fi
-install -d -m 0755 "$ENV_DIR" "$ROOT" "$ROOT/bin" "$ROOT/uv" "$ROOT/logs"
+install -d -m 0755 "$ROOT" "$ROOT/bin" "$ROOT/uv" "$ROOT/logs"
+if [ "$DEPS_ONLY" = 0 ]; then
+    install -d -m 0755 "$ENV_DIR"
+fi
 install -d -m 0755 -o "$OWNER" -g "$OWNER" "$HF_DIR" "$ROOT/adapters" "$ROOT/work"
 
 # ---------------------------------------------------------------------------------------
 # 2. worker.env
 # ---------------------------------------------------------------------------------------
-if [ ! -f "$ENV_FILE" ]; then
-    install -m 0640 "$HERE/worker.env.example" "$ENV_FILE"
-    log "2/8 config: created $ENV_FILE from worker.env.example (edit API_URL)"
+if [ "$DEPS_ONLY" = 1 ]; then
+    BASE_MODEL=${BASE_MODEL:-$BASE_MODEL_DEFAULT}
+    log "2/8 config: skipped (--deps-only)"
 else
-    log "2/8 config: $ENV_FILE exists"
-fi
-# Settings passed in the environment win over the file. The CloudFormation user data and
-# bootstrap/single.sh pass API_URL, WORKER_TOKEN and the rest this way.
-set_env_value() {
-    local key=$1 val=$2 tmp
-    tmp=$(mktemp "$ENV_DIR/.worker.env.XXXXXX")
-    grep -v -E "^$key=" "$ENV_FILE" >"$tmp" || true
-    printf '%s=%s\n' "$key" "$val" >>"$tmp"
-    mv -f "$tmp" "$ENV_FILE"
-}
-for key in API_URL WORKER_TOKEN BASE_MODEL WORKER_ID VLLM_GPU_FRACTION VLLM_PUBLIC_URL VLLM_URL VLLM_HOST VLLM_PORT \
-    TRAINER ADAPTER_DIR CHAT_TEMPLATE_KWARGS MAX_CONCURRENT_JOBS MIN_FREE_GPU_GB TRAIN_MIN_FREE_GPU_GB \
-    VLLM_TOOL_CALL_PARSER VLLM_EXTRA_ARGS VLLM_MAX_MODEL_LEN; do
-    val=${!key:-}
-    if [ -n "$val" ]; then
-        set_env_value "$key" "$val"
-        log "    $key taken from the environment"
-    fi
-done
-if ! grep -Eq '^WORKER_TOKEN=.+' "$ENV_FILE"; then
-    token=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
-    if grep -q '^WORKER_TOKEN=' "$ENV_FILE"; then
-        sed -i "s/^WORKER_TOKEN=.*/WORKER_TOKEN=$token/" "$ENV_FILE"
+    if [ ! -f "$ENV_FILE" ]; then
+        install -m 0640 "$HERE/worker.env.example" "$ENV_FILE"
+        log "2/8 config: created $ENV_FILE from worker.env.example (edit API_URL)"
     else
-        printf 'WORKER_TOKEN=%s\n' "$token" >>"$ENV_FILE"
+        log "2/8 config: $ENV_FILE exists"
     fi
-    log "    WORKER_TOKEN was empty: wrote a random one (it must match the API's for a real pool)"
+    # Settings passed in the environment win over the file. The CloudFormation user data and
+    # bootstrap/single.sh pass API_URL, WORKER_TOKEN and the rest this way.
+    set_env_value() {
+        local key=$1 val=$2 tmp
+        tmp=$(mktemp "$ENV_DIR/.worker.env.XXXXXX")
+        grep -v -E "^$key=" "$ENV_FILE" >"$tmp" || true
+        printf '%s=%s\n' "$key" "$val" >>"$tmp"
+        mv -f "$tmp" "$ENV_FILE"
+    }
+    for key in API_URL WORKER_TOKEN BASE_MODEL WORKER_ID VLLM_GPU_FRACTION VLLM_PUBLIC_URL VLLM_URL VLLM_HOST VLLM_PORT \
+        TRAINER ADAPTER_DIR CHAT_TEMPLATE_KWARGS MAX_CONCURRENT_JOBS MIN_FREE_GPU_GB TRAIN_MIN_FREE_GPU_GB \
+        VLLM_TOOL_CALL_PARSER VLLM_EXTRA_ARGS VLLM_MAX_MODEL_LEN; do
+        val=${!key:-}
+        if [ -n "$val" ]; then
+            set_env_value "$key" "$val"
+            log "    $key taken from the environment"
+        fi
+    done
+    if ! grep -Eq '^WORKER_TOKEN=.+' "$ENV_FILE"; then
+        token=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+        if grep -q '^WORKER_TOKEN=' "$ENV_FILE"; then
+            sed -i "s/^WORKER_TOKEN=.*/WORKER_TOKEN=$token/" "$ENV_FILE"
+        else
+            printf 'WORKER_TOKEN=%s\n' "$token" >>"$ENV_FILE"
+        fi
+        log "    WORKER_TOKEN was empty: wrote a random one (it must match the API's for a real pool)"
+    fi
+    chown "root:$OWNER" "$ENV_FILE"
+    chmod 0640 "$ENV_FILE"
+    # Read KEY=VALUE lines without executing anything.
+    env_value() {
+        local line
+        line=$(grep -E "^$1=" "$ENV_FILE" | tail -n1 || true)
+        line=${line#*=}
+        line=${line%\"}
+        line=${line#\"}
+        printf '%s' "$line"
+    }
+    BASE_MODEL=$(env_value BASE_MODEL)
+    BASE_MODEL=${BASE_MODEL:-$BASE_MODEL_DEFAULT}
+    defaults=$("$HERE/model-defaults" "$BASE_MODEL" | tr '\n' ' ')
+    log "    defaults for $BASE_MODEL: ${defaults:-none} (worker.env wins)"
+    API_URL=$(env_value API_URL)
+    # The example's placeholder address counts as "not configured yet".
+    api_configured() { [ -n "$API_URL" ] && [ "$API_URL" != "http://10.0.0.10:8090" ]; }
 fi
-chown "root:$OWNER" "$ENV_FILE"
-chmod 0640 "$ENV_FILE"
-# Read KEY=VALUE lines without executing anything.
-env_value() {
-    local line
-    line=$(grep -E "^$1=" "$ENV_FILE" | tail -n1 || true)
-    line=${line#*=}
-    line=${line%\"}
-    line=${line#\"}
-    printf '%s' "$line"
-}
-BASE_MODEL=$(env_value BASE_MODEL)
-BASE_MODEL=${BASE_MODEL:-$BASE_MODEL_DEFAULT}
-defaults=$("$HERE/model-defaults" "$BASE_MODEL" | tr '\n' ' ')
-log "    defaults for $BASE_MODEL: ${defaults:-none} (worker.env wins)"
-API_URL=$(env_value API_URL)
-# The example's placeholder address counts as "not configured yet".
-api_configured() { [ -n "$API_URL" ] && [ "$API_URL" != "http://10.0.0.10:8090" ]; }
 
 # ---------------------------------------------------------------------------------------
 # 3. uv
@@ -272,7 +296,8 @@ else
     retry 3 20 "$UV_BIN" venv --python "$PYTHON_VERSION" --managed-python "$VENV" ||
         die "uv could not create $VENV with CPython $PYTHON_VERSION"
     retry 3 30 "$UV_BIN" pip install --python "$VENV/bin/python" -r "$REQ" || die "uv pip install -r $REQ failed"
-    chmod -R a+rX "$VENV" "$UV_PYTHON_INSTALL_DIR"
+    retry 3 30 "$UV_BIN" pip install --python "$VENV/bin/python" "hatchling>=1.27" || die "could not install hatchling into $VENV"
+    make_readable "$VENV" "$UV_PYTHON_INSTALL_DIR"
     timeout 900 "$VENV/bin/python" -c 'import torch, vllm, transformers, peft, trl, datasets, httpx' ||
         die "the new venv cannot import the stack"
     printf '%s\n' "$REQ_SHA" >"$VENV_MARKER"
@@ -284,12 +309,20 @@ printf '#include <Python.h>\nint main(void) { return 0; }\n' | gcc -fsyntax-only
 # ---------------------------------------------------------------------------------------
 # 6. our package
 # ---------------------------------------------------------------------------------------
-"$UV_BIN" pip install --python "$VENV/bin/python" --no-deps --reinstall --quiet "$REPO" ||
-    die "could not install the workshop package from $REPO"
-chmod -R a+rX "$VENV"
-[ -x "$VENV/bin/workshop-worker" ] || die "workshop-worker is missing after installing $REPO"
-"$VENV/bin/python" -c 'import workshop_worker.agent, workshop_worker.train' || die "workshop_worker does not import"
-log "6/8 package: installed $REPO into $VENV ($("$VENV/bin/python" -c 'import torch; print("torch", torch.__version__, "cuda", torch.version.cuda)'))"
+if [ "$DEPS_ONLY" = 1 ]; then
+    log "6/8 package: skipped (--deps-only)"
+else
+    # hatchling is the build backend; installing it lets the package build without a package index.
+    "$VENV/bin/python" -c 'import hatchling' 2>/dev/null ||
+        retry 3 30 "$UV_BIN" pip install --python "$VENV/bin/python" --quiet "hatchling>=1.27" ||
+        die "could not install hatchling into $VENV"
+    "$UV_BIN" pip install --python "$VENV/bin/python" --no-deps --reinstall --no-build-isolation --quiet "$REPO" ||
+        die "could not install the workshop package from $REPO"
+    make_readable "$VENV"
+    [ -x "$VENV/bin/workshop-worker" ] || die "workshop-worker is missing after installing $REPO"
+    "$VENV/bin/python" -c 'import workshop_worker.agent, workshop_worker.train' || die "workshop_worker does not import"
+    log "6/8 package: installed $REPO into $VENV ($("$VENV/bin/python" -c 'import torch; print("torch", torch.__version__, "cuda", torch.version.cuda)'))"
+fi
 
 # ---------------------------------------------------------------------------------------
 # 7. base model
@@ -329,7 +362,13 @@ else
     printf '%s\n' "$BASE_MODEL" >"$MODEL_MARKER"
     log "    model ready at $where"
 fi
-chown -R "$OWNER:$OWNER" "$HF_DIR" "$ROOT/adapters" "$ROOT/work"
+own_tree "$OWNER" "$HF_DIR" "$ROOT/adapters" "$ROOT/work"
+
+if [ "$DEPS_ONLY" = 1 ]; then
+    log "8/8 launchers and services: skipped (--deps-only)"
+    log "done in $((SECONDS - T0))s"
+    exit 0
+fi
 
 # ---------------------------------------------------------------------------------------
 # 8. launchers and services

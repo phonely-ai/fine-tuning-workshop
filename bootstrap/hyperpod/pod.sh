@@ -27,9 +27,13 @@ bash "$ROOT/bootstrap/single.sh" --no-systemd
 
 say "Step 2 of 3: the organisers' adapters from $ADAPTERS_URL"
 mkdir -p "$DEST"
-while read -r _sum file; do
+while read -r sum file; do
   file=${file#\*}
   [ -n "$file" ] || continue
+  if [ -f "$DEST/$file" ] && [ "$(sha256sum "$DEST/$file" | cut -d' ' -f1)" = "$sum" ]; then
+    say "    $file (already here)"
+    continue
+  fi
   if curl -fsSL --retry 5 --retry-delay 3 -o "$DEST/$file.part" "$ADAPTERS_URL/$file"; then
     mv "$DEST/$file.part" "$DEST/$file"
     say "    $file"

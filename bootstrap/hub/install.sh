@@ -2,11 +2,13 @@
 # bootstrap/hub/install.sh: set up or update the hub machine (JupyterHub + workshop API).
 # Ubuntu 24.04, run as root. Safe to run again: it updates what changed and restarts services.
 #
-# Usage: bootstrap/hub/install.sh [--no-systemd] [--content-only] [--release-dir DIR] [--version NAME]
+# Usage: bootstrap/hub/install.sh [--no-systemd] [--content-only] [--deps-only] [--release-dir DIR] [--version NAME]
 #
 #   --no-systemd     containers without systemd (single-machine mode): start the API and
 #                    JupyterHub with nohup and use SPAWNER=simple (one shared OS user).
 #   --content-only   only install the content of the release and switch /opt/workshop/content/current.
+#   --deps-only      container image build: install system packages, Node.js, the proxy and both
+#                    virtual environments, then stop before the content and the services.
 #   --release-dir    the unpacked release (default: the repo this script is in).
 #   --version        name of this release (default: first line of RELEASE in the release, else a timestamp).
 #
@@ -46,15 +48,17 @@ die() { say "ERROR: $*"; exit 1; }
 
 NO_SYSTEMD=0
 CONTENT_ONLY=0
+DEPS_ONLY=0
 RELEASE_DIR=$(cd "$(dirname "$0")/../.." && pwd)
 VERSION=""
 while [ $# -gt 0 ]; do
   case $1 in
     --no-systemd) NO_SYSTEMD=1 ;;
     --content-only) CONTENT_ONLY=1 ;;
+    --deps-only) DEPS_ONLY=1 ;;
     --release-dir) RELEASE_DIR=$(cd "${2:?--release-dir needs a path}" && pwd); shift ;;
     --version) VERSION=${2:?--version needs a name}; shift ;;
-    -h | --help) sed -n '2,25p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,27p' "$0"; exit 0 ;;
     *) die "unknown argument: $1 (see --help)" ;;
   esac
   shift
@@ -124,13 +128,22 @@ fi
 
 # ---------------------------------------------------------------- system packages
 
+APT_PACKAGES=(python3 python3-venv build-essential curl ca-certificates xz-utils sqlite3 passwd)
 if command -v apt-get >/dev/null 2>&1; then
-  say "Installing system packages (apt)"
-  export DEBIAN_FRONTEND=noninteractive
-  apt_get() { apt-get -o DPkg::Lock::Timeout=600 -q "$@"; }
-  apt_get update
-  apt_get install -y --no-install-recommends python3 python3-venv build-essential \
-    curl ca-certificates xz-utils sqlite3 passwd
+  apt_missing=0
+  for p in "${APT_PACKAGES[@]}"; do
+    # shellcheck disable=SC2016  # ${Status} is a dpkg-query format field, not a shell variable
+    dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q '^install ok installed$' || apt_missing=1
+  done
+  if [ "$apt_missing" = 1 ]; then
+    say "Installing system packages (apt)"
+    export DEBIAN_FRONTEND=noninteractive
+    apt_get() { apt-get -o DPkg::Lock::Timeout=600 -q "$@"; }
+    apt_get update
+    apt_get install -y --no-install-recommends "${APT_PACKAGES[@]}"
+  else
+    say "System packages already installed"
+  fi
 fi
 
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)' ||
@@ -177,23 +190,41 @@ fi
 
 # ---------------------------------------------------------------- Python environments
 
+# find, not chmod -R: on a container image chmod -R copies every file it touches into the
+# writable layer even when nothing changes.
+make_readable() { find "$@" \( -type d ! -perm -a=rx -o -type f ! -perm -a=r -o -type f -perm /a=x ! -perm -a=x \) -exec chmod a+rX {} +; }
 make_venv() {
   [ -x "$1/bin/python" ] || { say "Creating $1"; python3 -m venv "$1"; }
   "$1/bin/python" -m pip install -q --upgrade pip
 }
 
+export PIP_DISABLE_PIP_VERSION_CHECK=1
+# The environments' dependencies change only with pyproject.toml or the pinned versions above.
+DEPS_SHA=$({ cat "$RELEASE_DIR/pyproject.toml"; printf '%s\n' "$JUPYTERHUB_VERSION $SYSTEMDSPAWNER_VERSION $JUPYTERLAB_VERSION"; } | sha256sum | cut -d' ' -f1)
+deps_current() { [ -x "$1/bin/python" ] && [ "$(cat "$1/.workshop-deps.sha256" 2>/dev/null)" = "$DEPS_SHA" ]; }
+
 say "Installing the hub environment ($HUB_VENV)"
-make_venv "$HUB_VENV"
-"$HUB_VENV/bin/pip" install -q "${RELEASE_DIR}[api,hub]" \
-  "jupyterhub==$JUPYTERHUB_VERSION" "jupyterhub-systemdspawner==$SYSTEMDSPAWNER_VERSION"
+if deps_current "$HUB_VENV"; then
+  say "    dependencies already installed"
+else
+  make_venv "$HUB_VENV"
+  "$HUB_VENV/bin/pip" install -q "${RELEASE_DIR}[api,hub]" \
+    "jupyterhub==$JUPYTERHUB_VERSION" "jupyterhub-systemdspawner==$SYSTEMDSPAWNER_VERSION" "hatchling>=1.27"
+  printf '%s\n' "$DEPS_SHA" >"$HUB_VENV/.workshop-deps.sha256"
+fi
 # The package version does not change between releases, so force our code in.
-"$HUB_VENV/bin/pip" install -q --no-deps --force-reinstall "$RELEASE_DIR"
+"$HUB_VENV/bin/pip" install -q --no-deps --force-reinstall --no-build-isolation "$RELEASE_DIR"
 
 say "Installing the notebook environment ($USER_VENV)"
-make_venv "$USER_VENV"
-"$USER_VENV/bin/pip" install -q "$RELEASE_DIR" "jupyterlab==$JUPYTERLAB_VERSION" \
-  "jupyterhub==$JUPYTERHUB_VERSION" ipykernel ipywidgets pandas matplotlib openai
-"$USER_VENV/bin/pip" install -q --no-deps --force-reinstall "$RELEASE_DIR"
+if deps_current "$USER_VENV"; then
+  say "    dependencies already installed"
+else
+  make_venv "$USER_VENV"
+  "$USER_VENV/bin/pip" install -q "$RELEASE_DIR" "jupyterlab==$JUPYTERLAB_VERSION" \
+    "jupyterhub==$JUPYTERHUB_VERSION" ipykernel ipywidgets pandas matplotlib openai "hatchling>=1.27"
+  printf '%s\n' "$DEPS_SHA" >"$USER_VENV/.workshop-deps.sha256"
+fi
+"$USER_VENV/bin/pip" install -q --no-deps --force-reinstall --no-build-isolation "$RELEASE_DIR"
 # JupyterLab defaults for everyone: no "get Jupyter news?" prompt and no update checks.
 mkdir -p "$USER_VENV/share/jupyter/lab/settings"
 cat >"$USER_VENV/share/jupyter/lab/settings/overrides.json" <<'JSON'
@@ -201,7 +232,12 @@ cat >"$USER_VENV/share/jupyter/lab/settings/overrides.json" <<'JSON'
   "@jupyterlab/apputils-extension:notification": {"checkForUpdates": false, "fetchNews": "false"}
 }
 JSON
-chmod -R a+rX "$USER_VENV"
+make_readable "$USER_VENV"
+
+if [ "$DEPS_ONLY" = 1 ]; then
+  say "Dependencies installed (--deps-only)"
+  exit 0
+fi
 
 install_content
 
