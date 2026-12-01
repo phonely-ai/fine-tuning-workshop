@@ -55,14 +55,14 @@ trap 'echo WORKSHOP_BAKE_RESULT=failed >/dev/console; shutdown -h now' ERR
 mkdir -p /opt/workshop/releases/bake
 curl -fsSL --retry 5 "https://github.com/phonely-ai/fine-tuning-workshop/archive/$WORKSHOP_REF.tar.gz" |
   tar -xz --strip-components=1 -C /opt/workshop/releases/bake
-args=(--no-start)
-if [ "$SKIP_MODEL" = 1 ]; then
-  args+=(--skip-model)
-fi
 if [ -n "$BASE_MODEL" ]; then
   export BASE_MODEL
 fi
-bash /opt/workshop/releases/bake/bootstrap/worker/install.sh "${args[@]}"
+if [ "$SKIP_MODEL" = 1 ]; then
+  bash /opt/workshop/releases/bake/bootstrap/worker/install.sh --no-start --skip-model
+else
+  bash /opt/workshop/releases/bake/bootstrap/worker/install.sh --no-start
+fi
 # Otherwise vLLM starts at boot with a stale token and is restarted by the stack's user data.
 systemctl disable workshop-vllm.service workshop-worker.service
 rm -f /etc/workshop/worker.env # holds a random token
