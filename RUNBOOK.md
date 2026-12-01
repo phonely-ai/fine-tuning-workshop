@@ -363,34 +363,31 @@ SageMaker HyperPod cluster on EKS with a SageMaker Studio space next to it. One 
 node runs single-machine mode (the API, vLLM and one worker). The notebooks run where `kubectl`
 reaches the cluster, and reach the API through a port-forward.
 
-**Status: written from the single-machine installer and not yet run on a HyperPod cluster.** The
-times below are the single-machine ones.
+**Status: run on the AWS dry-run event on 2026-12-01** (SageMaker HyperPod EKS, one ml.g7.2xlarge:
+RTX PRO 4500 Blackwell 32 GB, driver 595.112; Code Editor on ml.t3.medium, 2 vCPUs and 3 GB).
 
-The cluster must show the GPU to Kubernetes (`nvidia.com/gpu: 1` on one node, at least 32 GB of GPU
-memory) and let pods reach the internet (GitHub, PyPI, Hugging Face, nodejs.org, the Ubuntu
-archive). From a checkout of this repo:
-
-```bash
-kubectl apply -f bootstrap/hyperpod/workshop-pod.yaml   # the first start takes 15 to 25 minutes
-kubectl logs -f workshop                                 # the install; it ends with "Done."
-bootstrap/hyperpod/connect.sh 07-maria                   # notebook environment, port-forward, token
-```
-
-Then open `content/notebooks/00_start_here.ipynb` and choose the kernel `.venv` in the checkout.
-`connect.sh` waits for the pod, so it can run right after the `apply`. Run it again whenever
-notebooks cannot reach the API (the port-forward stops with the pod).
-
-Check it end to end, then run `prepare` before notebook 02 (the same commands as single-machine
-mode, inside the pod), and copy the results next to the notebooks:
+The cluster must let pods reach the internet (GitHub, PyPI, Hugging Face, nodejs.org, an Ubuntu
+mirror). In Code Editor's terminal, from the checkout (the event's Code Editor clones this repo when
+it is created, so pull first):
 
 ```bash
-kubectl exec workshop -- bash -c 'set -a; . /etc/workshop/hub.env; set +a; /opt/workshop/hub-venv/bin/python -m workshop_hub.ops smoke'
-kubectl exec workshop -- bash -c 'set -a; . /etc/workshop/hub.env; set +a; /opt/workshop/hub-venv/bin/python -m workshop_hub.ops prepare --seeds 0'
-kubectl cp workshop:/opt/workshop/results/baselines.json content/data/baselines.json
+cd ~/fine-tuning-workshop && git pull
+bootstrap/hyperpod/start.sh 07-maria      # table number and first name
 ```
 
-The last command replaces the sample results in the checkout (`git checkout content/data/baselines.json`
-brings them back). On one GPU `prepare --seeds 0` trains for about 40 minutes and then scores.
+`start.sh` does what AWS's "Verify Cluster Connection" page does when it was skipped (EKS access
+entry, kubeconfig, the patch that shows G7 GPUs to Kubernetes), starts the pod with this checkout's
+commit, and runs `connect.sh`: the notebook environment (.venv, built while the pod installs), then it
+waits for the pod, forwards http://127.0.0.1:8090 to the API in the pod and saves the token. Then open
+`content/notebooks/00_start_here.ipynb` and choose the kernel `.venv` in the checkout. Run
+`bootstrap/hyperpod/connect.sh 07-maria` again whenever notebooks cannot reach the API (the
+port-forward stops with the pod).
+
+The pod (`bootstrap/hyperpod/pod.sh`) runs single-machine mode, downloads the organisers' adapters
+from the release `event-adapters-v1` and runs `prepare` (each archive checked against its sha256,
+the live model trained, every model checked). Measured on the dry run: hub and API up 74 s after the
+pod started, vLLM answering at 6.5 minutes, the six adapters downloaded in 18 s, ready at about 12
+minutes. `kubectl logs -f workshop` shows the install.
 
 What this mode does not have:
 

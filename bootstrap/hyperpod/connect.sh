@@ -29,6 +29,7 @@ WAIT_S=${WAIT_S:-2700}
 STATE=${WORKSHOP_STATE_DIR:-$HOME/.workshop}
 API_URL="http://127.0.0.1:$LOCAL_PORT"
 USERNAME=01-attendee
+KERNEL=fine-tuning-workshop
 
 while [ $# -gt 0 ]; do
   case $1 in
@@ -62,6 +63,9 @@ PY=$ROOT/.venv/bin/python
 [ -x "$PY" ] || run_uv venv "$ROOT/.venv" --python 3.12
 run_uv pip install --python "$PY" -q -e "$ROOT" pandas matplotlib ipywidgets ipykernel
 "$PY" -c 'import workshop, bankdesk' || die "The workshop packages do not import from $ROOT/.venv"
+# A named kernel: Code Editor's kernel picker lists it under "Jupyter Kernel..." whichever folder is open
+# (its Python list shows a .venv only when the checkout is the open folder, and recommends conda).
+"$PY" -m ipykernel install --user --name "$KERNEL" --display-name "$KERNEL (.venv)" >/dev/null
 
 # ---------------------------------------------------------------- 2. the pod
 
@@ -135,7 +139,8 @@ WORKSHOP_API_URL=$API_URL WORKSHOP_TOKEN=$(cat "$STATE/token") \
   "$PY" -c 'import workshop as ws; me = ws.me(); print("    you are", me["user"], "at table", me["table"])' ||
   die "The token was saved to $STATE/token but the API does not accept it"
 
-say "Done. Open content/notebooks/00_start_here.ipynb and choose the kernel $ROOT/.venv"
+say "Done. Open $ROOT/content/notebooks/00_start_here.ipynb (File > Open File), then"
+say "Select Kernel > Jupyter Kernel... > $KERNEL (.venv) (press the refresh arrow if it is not listed)"
 if [ "$LOCAL_PORT" != 8090 ] || [ "$STATE" != "$HOME/.workshop" ]; then
   say "Not the defaults the notebooks look for: start them with WORKSHOP_API_URL=$API_URL and WORKSHOP_TOKEN set to the contents of $STATE/token"
 else
