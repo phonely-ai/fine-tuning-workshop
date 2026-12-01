@@ -105,7 +105,7 @@ def test_the_card_reads_each_measured_cell_from_its_stored_file_and_marks_the_re
     assert summary.loc["misheard account or amount", "SFT"] == "better"  # E20 is not tied to one failure
     assert summary.loc["value never said", "tools"] == "worse, example date better"
     assert summary.loc["value never said", "code checks"] == "no clear difference"
-    assert summary.loc["value never said", "SFT"] == "our final model: better; mixed patch: better, hang-ups worse"
+    assert summary.loc["value never said", "SFT"] == "RH: better; mixed patch: better, hang-ups worse"
     assert summary.loc["Done without the transfer", "tools"] == "better"
     assert summary.loc["Done without the transfer", "RL"] == "pending"
 
@@ -140,7 +140,7 @@ def test_results_to_come_fill_the_card_and_how_much_room_when_their_files_are_th
     table = audit.how_much_room()
     out = capsys.readouterr().out
     assert list(table.index) == ["RH + RL, 3 training seeds (E21)", "Claude Haiku 5.5, best prompt",
-                                 "our final model (final run)", "the student, a sample (E20)", "R + RL, a sample (E16)",
+                                 "RH, trained on examples only (E10)", "the student, a sample (E20)", "R + RL, a sample (E16)",
                                  "a bigger sample (E17)"]
     assert table.loc["R + RL, a sample (E16)", "callers served correctly"] == "131 of 143 (92%)"
     assert table.loc["a bigger sample (E17)", "price per call"] == f"${2.52 / 3000:.5f} at full use"
@@ -152,16 +152,16 @@ def test_how_much_room_keeps_rows_by_experiment_whatever_a_file_calls_them(cache
     no_room(monkeypatch)
     write_samples(cached)
     meta = json.loads((cached / "e17.json").read_text())
-    meta["headline"]["row"]["label"] = "our final model (final run)"
+    meta["headline"]["row"]["label"] = "RH, trained on examples only (E10)"
     (cached / "e17.json").write_text(json.dumps(meta))
     table = audit.how_much_room()
     e10 = json.loads((CACHED / "e10.json").read_text())
     rh = next(r["pooled"] for r in e10["rows"] if (r["arm"], r["condition"], r["set"]) == ("RH", "sealed caller",
                                                                                            "ordinary"))
-    assert table.loc["our final model (final run)", "callers served correctly"].startswith(
+    assert table.loc["RH, trained on examples only (E10)", "callers served correctly"].startswith(
         f"{rh['served']} of {rh['eligible']}")
-    assert "our final model (final run) (E17)" in table.index
-    assert table.loc["our final model (final run) (E17)", "callers served correctly"] == "137 of 143 (96%)"
+    assert "RH, trained on examples only (E10) (E17)" in table.index
+    assert table.loc["RH, trained on examples only (E10) (E17)", "callers served correctly"] == "137 of 143 (96%)"
 
 
 @pytest.mark.parametrize("break_it, says", [
@@ -236,7 +236,7 @@ def test_the_shipped_results_to_come_follow_the_format_and_fill_their_cells(monk
     e17 = json.loads((CACHED / "e17.json").read_text())
     for row in e17["headline"]["rows"]:
         assert f"{row['label']} (E17)" in table.index
-    assert table.loc["our final model (final run)", "callers served correctly"].startswith("260 of 286")
+    assert table.loc["RH, trained on examples only (E10)", "callers served correctly"].startswith("260 of 286")
     assert e17["headline"]["note"] in out and "Who writes the labels (E20)" in out
     # Where the playbook ends comes first, right above Haiku, with its note.
     e21 = json.loads((CACHED / "e21.json").read_text())["headline"]
@@ -337,7 +337,7 @@ def test_one_failure_on_four_rungs_reads_every_number_from_its_stored_file(monke
     from bankdesk.data import load_logs
 
     code, reached = audit._logged_code_first(load_logs())
-    assert f"followed in {code} of the {reached} logged large transfers" in out and "The room predicted 30" in out
+    assert f"followed in {code} of the {reached} logged large transfers" in out and "The posted predictions average 30" in out
     assert "The test: tell the model at the moment it decides" in out and "- information:" in out and "- habit:" in out
 
 

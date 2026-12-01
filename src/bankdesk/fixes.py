@@ -47,7 +47,6 @@ import hashlib
 import math
 import random
 import re
-import textwrap
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -411,36 +410,6 @@ def describe(data: Examples, failure_id: str | Failure | None = None) -> dict:
         "kinds of calls": dict(Counter(calls.values()).most_common()),
     })
     return out
-
-
-def show_examples(data: Examples, k: int = 2, source: str | None = None, width: int = 100) -> None:
-    """Print ``k`` examples (one per block first): the end of the prompt and the reply the model learns."""
-    from .nb import _render_msg
-
-    picks: list[int] = []
-    order = [s for s in sources(data) if source in (None, s)]
-    for s in order:  # one from each block, then more from the same blocks in turn
-        picks += [i for i, m in enumerate(data.meta) if m.get("source") == s][:k]
-    seen: list[int] = []
-    for round_ in range(k):
-        for s in order:
-            mine = [i for i in picks if data.meta[i].get("source") == s]
-            if round_ < len(mine) and len(seen) < k:
-                seen.append(mine[round_])
-    if not seen:
-        print("No examples to show.")
-        return
-    for i in seen:
-        e, m = data[i], data.meta[i]
-        tag = " (a correction)" if m.get("correction") else ""
-        print("=" * min(width, 100))
-        print(f"{m.get('source')} | call {m['call_id']} ({m.get('kind')}), agent turn {m['turn']}{tag}")
-        for msg in e["prompt"][-3:]:
-            if msg["role"] != "system":
-                print("  " + textwrap.shorten(_render_msg(msg), width))
-        if m.get("relabeled") and m.get("logged_action"):
-            print(f"  LOGGED : {textwrap.shorten(m['logged_action'], width)}")
-        print(f"  LEARNS : {textwrap.shorten(_render_msg(e['completion'][0]), width)}")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1025,7 +994,6 @@ __all__ = [
     "recipe_string",
     "relabeled",
     "reveal",
-    "show_examples",
     "show_failure",
     "side_by_side",
     "test_calls",

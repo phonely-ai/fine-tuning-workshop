@@ -7,13 +7,13 @@
 #   NN-name   your workshop username: table number and first name, for example 07-maria
 #
 # The pod installs this checkout's commit from GitHub, so both sides run the same code (git pull first:
-# the commit must be on GitHub). Its first start takes 20 to 30 minutes; this script waits for it and
+# the commit must be on GitHub). Its first start takes about 12 minutes on the event GPU; this script waits for it and
 # prints progress. If the pod exists already, it is left alone and only connect.sh runs. If kubectl
 # does not reach the cluster yet, or no node shows its GPU, it first does what AWS's "Verify Cluster
 # Connection" page does (EKS access entry, kubeconfig, the G7 device plugin patch).
 #
-# Settings: POD (workshop), NAMESPACE (kubectl's current one), REPO_URL (this repo on GitHub), and
-# connect.sh's (LOCAL_PORT, WAIT_S, WORKSHOP_STATE_DIR).
+# Settings: NAMESPACE (kubectl's current one), and connect.sh's (LOCAL_PORT, WAIT_S,
+# WORKSHOP_STATE_DIR). The pod is always named workshop.
 set -euo pipefail
 
 say() { printf '%s [hyperpod] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
@@ -35,7 +35,7 @@ command -v git >/dev/null 2>&1 || die "git not found"
 
 kc() { kubectl ${NAMESPACE:+-n "$NAMESPACE"} "$@"; }
 
-# AWS's "Verify Cluster Connection" steps, done here when they were skipped (each is safe to repeat).
+# AWS's "Verify Cluster Connection" steps, done here when kubectl does not reach the cluster yet (each is safe to repeat).
 if ! kc get nodes >/dev/null 2>&1; then
   say "kubectl does not reach the cluster yet: connecting it (AWS's 'Verify Cluster Connection' steps)"
   command -v aws >/dev/null 2>&1 || die "aws CLI not found"

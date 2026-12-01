@@ -105,7 +105,7 @@ def _in_order(text: str, steps: tuple[str, ...]) -> None:
 def test_notebook_00_names_the_playbook_starts_run_1_shows_the_ladder_then_scores_one_call():
     nb00 = " ".join(c.source for c in _builder().NB00)
     _in_order(nb00, ("the playbook for beating a frontier model with an open one",
-                     "serves more callers than Claude Haiku 5.5", "The **room view** is the shared board",
+                     "serves more callers than Claude Haiku 5.5",
                      "audit.headline()", "audit.setup()",
                      "code checks", 'RUN1 = audit.start_run("run 1")', "## The ladder: where should a behaviour live?",
                      *(f"| {name} | {line} |" for _, name, line in audit.RUNGS),
@@ -167,7 +167,7 @@ def test_notebook_03_shows_the_room_once_then_the_capstone_the_ladder_and_how_mu
     _in_order(nb03, ("*About 8 minutes.*", "audit.room_refusals()", "audit.room_run2()",
                      "## Your turn: one failure we never fixed for you", 'audit.show_independent_call("follow-up")',
                      "audit.post_capstone(RUNG, FIX, TEST)", "## The ladder, measured", "audit.ladder_card()",
-                     "Our final model is our relabelled model trained with extra calls",
+                     "before our final model (RH + RL)",
                      "event GPUs (the GPUs rented for today)",
                      "audit.traffic_decision(TRAFFIC)", "## How much room", "audit.how_much_room()"))
     # The room boards notebook 01 already shows, the votes and the recap are gone (the slides carry the recap).

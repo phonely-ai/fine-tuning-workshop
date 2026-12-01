@@ -10,7 +10,7 @@
 # What it does (safe to run again; run it again whenever notebooks cannot reach the API):
 #   1. creates .venv in this checkout (Python 3.12, with uv) holding what the notebooks import
 #   2. waits until the pod is ready (its first start installs everything and prepares the models:
-#      20 to 30 minutes; bootstrap/hyperpod/start.sh starts it)
+#      about 12 minutes on the event GPU; bootstrap/hyperpod/start.sh starts it)
 #   3. forwards http://127.0.0.1:8090 to the API in the pod (kubectl port-forward, kept running)
 #   4. gets your workshop token from the API and saves it to ~/.workshop/token
 #
@@ -69,7 +69,7 @@ run_uv pip install --python "$PY" -q -e "$ROOT" pandas matplotlib ipywidgets ipy
 
 # ---------------------------------------------------------------- 2. the pod
 
-say "Step 2 of 4: the pod '$POD' (its first start takes 20 to 30 minutes)"
+say "Step 2 of 4: the pod '$POD' (its first start takes about 12 minutes on the event GPU)"
 waited=0
 while :; do
   phase=$(kc get pod "$POD" -o jsonpath='{.status.phase}' 2>/dev/null) ||

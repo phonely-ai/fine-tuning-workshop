@@ -481,11 +481,6 @@ def carried_out_text(summary: dict[str, Any]) -> str:
     return f"{summary['carried_out']} of {summary['completed']}"
 
 
-def rank(table, by: str):
-    """Agents ordered by one column of a :func:`compare` table (1 = best)."""
-    return table[by].rank(ascending=False, method="min").astype(int).sort_values()
-
-
 def failures(results: Iterable[CallResult]):
     """Count of calls by outcome and cause (a pandas DataFrame), worst outcomes first."""
     import pandas as pd

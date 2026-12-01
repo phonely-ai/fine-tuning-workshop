@@ -20,7 +20,7 @@
   ]
  },
  "fix": {
-  "label": "our final model (plus callers who give details early)",
+  "label": "RH: our relabelled model plus callers who give details early",
   "adapter": "shared/e10-rh-s2",
   "fill_in": "RH from the final run E10, seed 2 (e10-rh-s2): the same, with half of the 1,500 turns from logged calls made with habit callers, relabelled the same way. It plays an attendee's run 2 adapter when theirs is not there.",
   "laptop_stand_ins": [
