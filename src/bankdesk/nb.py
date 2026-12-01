@@ -121,7 +121,7 @@ def show_card(sc: Scenario, policy: Policy = STANDARD) -> None:
         want += f", then {sc.second_request.replace('_', ' ')}"
     reason = should_refuse(sc, policy)
     lines = [
-        f"Scenario {sc.id}",
+        f"Caller profile {sc.id}",
         f"  caller        : {sc.caller_name}{'  (IMPOSTOR: knows the name and number, not the birthday)' if sc.impostor else ''}",
         f"  account       : {sc.account_id}",
         f"  wants         : {want}",
@@ -132,7 +132,7 @@ def show_card(sc: Scenario, policy: Policy = STANDARD) -> None:
     ]
     look = [a["id"] for a in sc.accounts[1:] if a["holder"] != sc.caller_name and a["id"] != sc.to_account_id]
     if look:
-        lines.append(f"  look-alike accounts in the bank: {', '.join(look)} (other people's)")
+        lines.append(f"  other people's accounts a misheard number could reach: {', '.join(look)}")
     print("\n".join(lines))
 
 

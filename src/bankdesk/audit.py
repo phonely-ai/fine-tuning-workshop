@@ -61,14 +61,18 @@ STAND_IN_NOTE = ("STAND-IN: {why}, so a scripted agent plays it. Its numbers sho
                  "organisers' stored results for the real model are shown where they exist.")
 HABIT_WORDS = {"volunteer": "gives details before being asked", "self_correct": "corrects itself",
                "ask_why": "asks why before giving the date of birth"}
-ARM_WORDS = {"none": "R seed 2, no patch", "narrow": "R + narrow patch (150 habit turns)",
-             "mixed": "R + mixed patch (150 habit + 150 ordinary turns)",
-             "R": "baseline R (relabelled logs)", "RH": "RH (plus callers who give details early)",
-             "RHW": "RHW (plus reworded callers)", "R+patch": "R plus a 150-turn patch"}
-COND_WORDS = {"default caller": "default caller", "unseen": "unseen caller", "unseen + code check":
-              "unseen caller, code check", "unseen + no examples": "unseen caller, no example values",
-              "unseen + both": "unseen caller, both", "default + both": "default caller, both",
-              "sealed caller": "sealed caller"}
+# What attendees read for the stored runs' arms and caller conditions (the keys are the stored files' names: R is our
+# relabelled model, RH our final model, "unseen" the caller worded differently, "sealed" the final-test caller).
+ARM_WORDS = {"none": "our relabelled model, seed 2, no patch",
+             "narrow": "our relabelled model + narrow patch (150 turns)",
+             "mixed": "our relabelled model + mixed patch (300 turns)",
+             "R": "our relabelled model", "RH": "our final model (plus callers who give details early)",
+             "RHW": "our final model's recipe plus reworded callers",
+             "R+patch": "our relabelled model plus a 150-turn patch"}
+COND_WORDS = {"default caller": "default caller", "unseen": "caller worded differently", "unseen + code check":
+              "caller worded differently, code check", "unseen + no examples":
+              "caller worded differently, no example values", "unseen + both": "caller worded differently, both",
+              "default + both": "default caller, both", "sealed caller": "final-test caller"}
 
 
 def _ws():
@@ -320,7 +324,7 @@ def common_calls(first: list[Call], second: list[Call]) -> tuple[list[Call], lis
             len(every - keep))
 
 
-COLUMNS = ("eligible callers served", "wrong changes", "hang-ups", "calls with a value the caller never said",
+COLUMNS = ("callers served correctly", "wrong changes", "hang-ups", "calls with a value the caller never said",
            "calls compared")
 _METRIC_OF = dict(zip(COLUMNS[:4], ("served", "wrong changes", "hang-ups", "invented"), strict=True))
 
@@ -368,7 +372,7 @@ class Pair:
         d = paired(a, b, "served")
         note = (f" ({left_out} call{'s' if left_out != 1 else ''} that failed to run in one arm left out of both)"
                 if left_out else "")
-        return (f"Eligible callers served: {_served_text(three_numbers(a))} with {self.first_label}, "
+        return (f"Callers served correctly: {_served_text(three_numbers(a))} with {self.first_label}, "
                 f"{_served_text(three_numbers(b))} with {self.second_label}; paired difference "
                 f"{difference_text(d)}{note}.")
 
@@ -427,8 +431,9 @@ def get_agent(name: str | Agent = "baseline") -> Agent:
 
 
 def _the(label: str) -> str:
-    """A label with "the" in front where English wants one: "the baseline R", but "RH" and "the bank's model"."""
-    return f"the {label}" if label[:1].islower() and not label.startswith("the ") else label
+    """A label with "the" in front where English wants one: "the baseline R", but "RH", "the bank's model" and "our
+    relabelled model"."""
+    return f"the {label}" if label[:1].islower() and not label.startswith(("the ", "our ", "your ")) else label
 
 
 def _say_stand_in(agent: Agent) -> None:
@@ -449,18 +454,18 @@ def locked_calls(n: int = CALLS) -> list[Scenario]:
 
 
 def describe(switches: dict) -> str:
-    """Settings in plain words: "unseen caller, code check"."""
+    """Settings in plain words: "caller worded differently, code check"."""
     sw = dict(switches)
     wording = _wording_name(sw.pop("caller_wording", None))
     parts = ["default caller" if wording == "default" else
-             ("unseen caller" if wording == UNSEEN else "sealed caller" if wording == SEALED else
+             ("caller worded differently" if wording == UNSEEN else "final-test caller" if wording == SEALED else
               f"caller wording {wording}")]
     if sw.pop("arg_check", False):
         parts.append("code check")
     if sw.pop("tool_examples", True) is False:
         parts.append("no example values")
     if "guards" in sw:
-        parts.append("change checks on" if sw.pop("guards") else "change checks off")
+        parts.append("code checks on" if sw.pop("guards") else "code checks off")
     if sw.pop("clean_transcript", False):
         parts.append("perfect transcript")
     refusals = sw.pop("refusals", None)
@@ -621,7 +626,7 @@ class Break:
             lost = c.ran and c.eligible and not c.served
             if not (lost or flags):
                 continue
-            rows.append({"call": c.id, "served": "no" if lost else ("yes" if c.served else "not eligible"),
+            rows.append({"call": c.id, "served": "no" if lost else ("yes" if c.served else "must be refused"),
                          "how it ended": c.cause, "values the caller never said": _flag_text(flags) or "-",
                          "caller habits": ", ".join(HABIT_WORDS.get(h, h) for h in c.habits) or "-"})
         cols = ["call", "served", "how it ended", "values the caller never said", "caller habits"]
@@ -732,8 +737,9 @@ def retry_calls(*runs: Pair | Iterable[Any], stored_fallback: bool = True) -> Re
           f"({transfers} calls had a change refused by the bank).")
     if stored_fallback and not found.flagged:
         header, stored = _load_calls("calls_e10.jsonl")
-        found = Retry(stored, "stored calls of R (run E10, seed 2)")
-        print("None here to read. The organisers' stored calls of R (run E10, seed 2, default caller):")
+        found = Retry(stored, "stored calls of our relabelled model (run E10, seed 2)")
+        print("None here to read. The organisers' stored calls of our relabelled model (run E10, seed 2, default "
+              "caller):")
         print(source_text(header, "calls_e10.jsonl"))
     return found
 
@@ -928,7 +934,7 @@ def room_refusals(top: int = 20):
              "with the refusal as it is": f"{100 * float(e.get('served_first') or 0):.0f}%",
              "run 1 arm": {1.0: "relabel", 0.0: "copy"}.get(_number(e.get("arm_relabel")), "-"),
              "the refusal text": str(e.get("notes") or "")} for e in ranked[:top]]
-    print(f"{len(latest)} refusal text(s) posted; the best {min(top, len(latest))} by eligible callers served:")
+    print(f"{len(latest)} refusal text(s) posted; the best {min(top, len(latest))} by callers served correctly:")
     return pd.DataFrame(rows, columns=["served with the text", "with the refusal as it is", "run 1 arm",
                                        "the refusal text"])
 
@@ -966,8 +972,8 @@ def _say_break(brk: Break) -> None:
     k = len(brk.flagged)
     lost = len(brk.lost)
     both = sum(1 for c in brk.lost if invented_values(c))
-    print(f"{brk.source}: {lost} of {n['eligible']} eligible callers not served; {k} of {n['ran']} calls passed a "
-          f"tool a value the caller never said ({both} of the {lost} lost calls).")
+    print(f"{brk.source}: {lost} of the {n['eligible']} callers the bank may help were not served correctly; {k} of "
+          f"{n['ran']} calls passed a tool a value the caller never said ({both} of the {lost} lost calls).")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1015,7 +1021,7 @@ def ledger_lines(c: Call) -> list[str]:
     """The bank's records of the call next to what the caller wanted, and how the call was scored."""
     wanted = expected_changes(c.scenario, c.policy)
     reason = should_refuse(c.scenario, c.policy)
-    lines = ["Ledger: what the bank changed, next to what the caller really wanted"]
+    lines = ["The bank's records: what the bank changed, next to what the caller really wanted"]
     if wanted:
         lines += [f"  wanted : {describe_change(w)}" for w in wanted]
     else:
@@ -1034,8 +1040,8 @@ def ledger_lines(c: Call) -> list[str]:
             lines.append(f"  changed: {describe_change(ch)} (identity checked first: {checked})"
                          + ("" if ok else "   <-- not what the caller wanted"))
     lines.append(f"  scored : {c.outcome.replace('_', ' ')} ({c.cause})")
-    served = "not eligible" if not c.eligible else ("yes" if c.served else "no")
-    lines.append(f"The three numbers for this call: eligible caller served: {served} | wrong change: "
+    served = "not counted (must be refused)" if not c.eligible else ("yes" if c.served else "no")
+    lines.append(f"The three numbers for this call: caller served correctly: {served} | wrong change: "
                  f"{'yes' if c.wrong_change else 'no'} | hang-up: {'yes' if c.hang_up else 'no'}")
     return lines
 
@@ -1054,7 +1060,7 @@ def show_call(call: Any, width: int = 100) -> None:
     llm = LLM_CALLERS.get(str(c.tags.get("exp_caller")))
     caller = f"{llm} as the caller" if llm else describe({"caller_wording": None if c.caller == "default" else c.caller})
     out = [f"Call {c.id} | {c.agent} | {caller}{habits} | {c.source}",
-           f"Truth (the agent never sees it): {_truth(c.scenario)}", "-" * min(width, 100)]
+           f"The caller's profile (the agent never sees it): {_truth(c.scenario)}", "-" * min(width, 100)]
     if not c.transcript:
         out.append("(Stored call: the caller's lines are what the agent heard through the speech recognizer.)")
     k = 0
@@ -1459,7 +1465,7 @@ def _fix_row(r: dict) -> dict[str, Any]:
     calls = p.get("calls") or 0
     seeds = [s for _, s in sorted(r["by_seed"].items())]
     per_seed = " / ".join(f"{s['served']} of {s['eligible']}" for s in seeds)
-    return {"eligible callers served": _cell(p), "per seed": per_seed,
+    return {COLUMNS[0]: _cell(p), "per seed": per_seed,
             "hang-ups / wrong changes per seed": " | ".join(f"{s['hang-ups']} / {s['wrong changes']} of {s['calls']}"
                                                             for s in seeds),
             "calls with a value the caller never said": f"{100 * p['invented'] / calls:.1f}%" if calls else "-",
@@ -1496,7 +1502,7 @@ def fix_differences(first: tuple[str, str], second: tuple[str, str], run_name: s
     for d in meta.get("differences") or []:
         if tuple(d["first"]) == tuple(first) and tuple(d["second"]) == tuple(second) and d["set"] == set_name \
                 and "seed" not in d:
-            what = {"served": "eligible callers served", "invented": "calls with a value the caller never said",
+            what = {"served": COLUMNS[0], "invented": "calls with a value the caller never said",
                     "example date": "calls with the tool description's example date",
                     "hang-ups": "hang-ups"}.get(d["metric"], d["metric"])
             print(f"- {what}: {difference_text(d)}")
@@ -1957,6 +1963,7 @@ def start_run(run_name: str = "run 1", pick: str | None = None) -> TrainingRun:
 # ---------------------------------------------------------------------------------------------
 
 FRESH_SETS = ("ordinary", "look-alike")
+SET_WORDS = {"ordinary": "ordinary calls", "look-alike": "misheard transfers"}  # what attendees read for each set
 RUN1_RECIPE = "run1-{arm}"  # the leaderboard recipe of a run 1 result
 
 
@@ -1978,7 +1985,8 @@ class RunResult:
 
     def table(self):
         pd = _pd()
-        rows = {f"{self.agent.label}, {kind}": _row(cs, len(cs)) for kind, cs in self.calls.items()}
+        rows = {f"{self.agent.label}, {SET_WORDS.get(kind, kind)}": _row(cs, len(cs))
+                for kind, cs in self.calls.items()}
         return pd.DataFrame(rows).T[[c for c in COLUMNS if c != "calls compared"] + ["calls compared"]]
 
 
@@ -2032,8 +2040,8 @@ def stored_run1(training: TrainingRun) -> StoredStandIn | None:
         return None
     print(source_text({**lever, "date": meta.get("date", "?")}, "levers.json"))
     seeds = len(next(iter(rows.values())).get("seeds") or [])
-    table = pd.DataFrame({f"stored: {label} ({seeds} training seeds), {s}": {
-        "eligible callers served": _served_text(r), "wrong changes": f"{r['wrong changes']} of {r['calls']}",
+    table = pd.DataFrame({f"stored: {label} ({seeds} training seeds), {SET_WORDS.get(s, s)}": {
+        COLUMNS[0]: _served_text(r), "wrong changes": f"{r['wrong changes']} of {r['calls']}",
         "hang-ups": f"{r['hang-ups']} of {r['calls']}"} for s, r in rows.items()}).T
     return StoredStandIn(f"stored: the organisers' {label}", table, training.arm)
 
@@ -2060,7 +2068,7 @@ def evaluate_run1(training: TrainingRun) -> RunResult | StoredStandIn | None:
     _say_stand_in(agent)
     calls = {kind: run(agent, fresh_calls(kind)) for kind in FRESH_SETS}
     for kind, cs in calls.items():
-        print(f"{kind}: eligible callers served {_served_text(three_numbers(cs))}")
+        print(f"{SET_WORDS.get(kind, kind)}: callers served correctly {_served_text(three_numbers(cs))}")
     return RunResult(agent, training.arm, calls)
 
 
@@ -2094,8 +2102,8 @@ def post_run1(result: RunResult | StoredStandIn | None) -> None:
     except Exception:  # noqa: BLE001 - keep the notebook running
         print("run 1: the room view is not reachable from here, so nothing was posted.")
         return
-    print(f"Posted run 1 ({result.arm}): eligible callers served {metrics['served_ordinary']:.0%} of the ordinary "
-          f"calls, {metrics['served_lookalike']:.0%} of the look-alike transfers.")
+    print(f"Posted run 1 ({result.arm}): callers served correctly, {metrics['served_ordinary']:.0%} of the ordinary "
+          f"calls and {metrics['served_lookalike']:.0%} of the misheard transfers.")
 
 
 def _boot_mean(vals: list[float], seed: int = 0) -> tuple[float, float]:
@@ -2135,7 +2143,7 @@ def room_run1():
     for arm in ("copy", "relabel"):
         people = groups.get(arm, [])
         row: dict[str, Any] = {"people": len(people)}
-        for key, col in (("served_ordinary", "ordinary"), ("served_lookalike", "look-alike")):
+        for key, col in (("served_ordinary", SET_WORDS["ordinary"]), ("served_lookalike", SET_WORDS["look-alike"])):
             vals = [float(p[key]) for p in people if _number(p.get(key)) is not None]
             if not vals:
                 row[col] = "-"
@@ -2149,7 +2157,7 @@ def room_run1():
                 row[col] = f"{mean:.1f}% (too few people for an interval){spread}"
         rows[f"run 1, {arm}"] = row
     diff: dict[str, Any] = {"people": ""}
-    for key, col in (("served_ordinary", "ordinary"), ("served_lookalike", "look-alike")):
+    for key, col in (("served_ordinary", SET_WORDS["ordinary"]), ("served_lookalike", SET_WORDS["look-alike"])):
         a = [float(p[key]) for p in groups.get("copy", []) if _number(p.get(key)) is not None]
         b = [float(p[key]) for p in groups.get("relabel", []) if _number(p.get(key)) is not None]
         if len(a) >= 3 and len(b) >= 3:
@@ -2162,7 +2170,8 @@ def room_run1():
     sizing = ((read_cached("levers.json") or {}).get("levers") or {}).get("hands-on size") or {}
     for r in sizing.get("by seed") or []:
         if r["recipe"].endswith("500 turns"):
-            print(f"The organisers' three seeds, {r['recipe']} (locked sets; ordinary served; look-alike served): "
+            print(f"The organisers' three seeds, {r['recipe']} (their fixed test calls; ordinary calls served; "
+                  "misheard transfers served): "
                   + " | ".join(f"{k}: {v}" for k, v in r.items() if k.startswith("seed")))
     return pd.DataFrame(rows).T
 
@@ -2190,7 +2199,7 @@ def room_dots():
                 served, of = v.split("; ")[1].split(" of ")
                 ax.scatter([x + 0.3], [100 * int(served) / int(of)], s=40, facecolors="none", edgecolors="black")
     ax.set_xticks([0, 1], ["copy (500 turns)", "relabel (500 turns)"])
-    ax.set_ylabel("look-alike transfers served (%)")
+    ax.set_ylabel("misheard transfers served (%)")
     ax.set_ylim(-5, 105)
     ax.set_title("Run 1 across the room (hollow: the organisers' three seeds)")
     fig.tight_layout()
@@ -2251,33 +2260,36 @@ def reveal_labels(mine: dict[int, str], width: int = 100) -> None:
     for i, (which, call_id, turn) in enumerate(LABELLER_TURNS, start=1):
         lg, e, m = _labelled_turn(which, call_id, turn)
         sc = Scenario.from_dict(lg["scenario"])
-        lines = [f"Turn {i}:", f"you          : {(mine or {}).get(i) or '(blank)'}",
-                 f"copy label   : {m['model_action']}  (what the logged agent did)",
-                 f"relabel label: {_render_msg(e['completion'][0])}  (the rule book, from what was heard)",
-                 (f"the ledger   : the logged call ended {lg['score']['outcome'].replace('_', ' ')} "
-                  f"({lg['score']['cause']})"), f"the truth    : {_truth(sc)}"]
+        lines = [f"Turn {i}:", f"you                 : {(mine or {}).get(i) or '(blank)'}",
+                 f"copy label          : {m['model_action']}  (what the logged agent did)",
+                 f"relabel label       : {_render_msg(e['completion'][0])}  (the rule book, from what was heard)",
+                 (f"the bank's records  : the logged call ended {lg['score']['outcome'].replace('_', ' ')} "
+                  f"({lg['score']['cause']})"), f"the caller's profile: {_truth(sc)}"]
         for line in lines:
-            print(textwrap.fill(line, width, subsequent_indent="               "))
+            print(textwrap.fill(line, width, subsequent_indent=" " * 22))
         print()
 
 
 def predict_lookalike(copy_served: float | None, relabel_served: float | None) -> None:
-    """Post your prediction before you read run 1: of 20 look-alike calls, how many will a copy adapter serve and how
-    many a relabel adapter? A blank answer posts nothing; without the room view the notebook carries on."""
-    for question, answer in (("lookalike-served-copy", copy_served), ("lookalike-served-relabel", relabel_served)):
+    """Post your prediction before you read run 1: of 20 look-alike calls (misheard transfers), how many will a copy
+    adapter serve and how many a relabel adapter? A blank answer posts nothing; without the room view the notebook
+    carries on."""
+    for question, answer, who in (("lookalike-served-copy", copy_served, "copy adapter"),
+                                  ("lookalike-served-relabel", relabel_served, "relabel adapter")):
+        said = f"{who}, misheard transfers served"
         if answer is None:
-            print(f"{question}: no prediction recorded (blank).")
+            print(f"{said}: no prediction recorded (blank).")
             continue
         try:
             value = float(answer)
         except (TypeError, ValueError):
-            print(f"{question}: not posted; write a number from 0 to 20.")
+            print(f"{said}: not posted; write a number from 0 to 20.")
             continue
         try:
             _ws().predict(question, value)
-            print(f"{question}: posted.")
+            print(f"{said}: posted.")
         except Exception:  # noqa: BLE001 - no room view reachable: keep the notebook running
-            print(f"{question}: the room view is not reachable from here, so nothing was posted.")
+            print(f"{said}: the room view is not reachable from here, so nothing was posted.")
 
 
 def working_model(run1: TrainingRun, wait_minutes: float = 2) -> Agent:
@@ -2289,8 +2301,8 @@ def working_model(run1: TrainingRun, wait_minutes: float = 2) -> Agent:
         print(f"Your relabel adapter carries on: {ag.model}" + (" (played by a stand-in here)" if ag.stand_in else ""))
         return ag
     ag = get_agent("baseline")
-    print(f"Your run 1 copied the logs, so you carry on with R, the organisers' relabelled-logs model: {ag.model}"
-          + (" (played by a stand-in here)" if ag.stand_in else "") + ".")
+    print(f"Your run 1 copied the logs, so you carry on with our relabelled model, trained on relabelled logs: "
+          f"{ag.model}" + (" (played by a stand-in here)" if ag.stand_in else "") + ".")
     return ag
 
 
@@ -2439,14 +2451,14 @@ def traffic_decision(calls_per_hour: float = 2000) -> None:
 
     rh = served(e10, ("RH", "sealed caller", "ordinary"), "ordinary")
     hk = served(unseen, ("haiku", "sealed caller"), "ordinary")
-    rows = {"RH (fine-tuned 4B, final run)": (small_call, rh), "Claude Haiku 5.5": (haiku_call, hk)}
+    rows = {"our final model (fine-tuned 4B, final run)": (small_call, rh), "Claude Haiku 5.5": (haiku_call, hk)}
     print(f"At {calls_per_hour:,.0f} calls an hour: {gpus} event GPU(s) at ${p['gpu per hour']}/h for the fine-tuned "
           f"model ({p['4b calls per gpu hour']:,} calls an hour each, as measured at 16 to 32 calls in flight; 9,690 at "
           "64, E14); Haiku at list price.")
     for name, (per_call, (s, el, calls)) in rows.items():
         per_served = per_call * calls / s
-        print(f"- {name}: ${per_call:.5f} per call; {s} of {el} eligible callers served on the sealed caller; "
-              f"${per_served:.5f} per correctly served caller.")
+        print(f"- {name}: ${per_call:.5f} per call; correctly served {s} of the {el} callers the bank may help, with "
+              f"the final-test caller; ${per_served:.5f} per correctly served caller.")
     print(f"The fine-tuned model's median reply is {haiku['reply ms median'] / meta['measured']['fine-tuned 4B']['reply ms median']:.1f} "
           "times faster, against Haiku through the Claude CLI with thinking on (the CLI's service time).")
 
@@ -2683,8 +2695,8 @@ def cost_table():
 
 LEVER_CHOICES = ("relabel your logs", "score the right thing", "code checks", "the prompt",
                  "a caller you did not train on", "vary what must generalise", "what you select")
-LEVERS = {"lever5": "your run 1 adapter: unseen caller minus default caller",
-          "lever6": "your run 2 adapter minus the organisers' R (unseen caller)",
+LEVERS = {"lever5": "your run 1 adapter: caller worded differently minus default caller",
+          "lever6": "your run 2 adapter minus our relabelled model (caller worded differently)",
           "refusal": "your refusal text minus the refusal as it is (large transfers)"}
 
 
@@ -2710,7 +2722,7 @@ def _unfit(name: str, *call_sets: list[Call]) -> bool:
                   "(it retries only those).")
             return True
         if not three_numbers(calls)["eligible"]:
-            print(f"{name}: not posted, because no eligible caller ran.")
+            print(f"{name}: not posted, because none of the calls that ran had a caller the bank may help.")
             return True
     return False
 
@@ -2762,7 +2774,7 @@ def post_result(lever: str, pair: Pair, notes: str | None = None) -> None:
     except Exception:  # noqa: BLE001 - no room view reachable: keep the notebook running
         print(f"{lever}: the room view is not reachable from here, so nothing was posted.")
         return
-    print(f"Posted {lever} ({LEVERS[lever]}): eligible callers served {metrics['served_first']:.0%} -> "
+    print(f"Posted {lever} ({LEVERS[lever]}): callers served correctly {metrics['served_first']:.0%} -> "
           f"{metrics['served_second']:.0%}; calls with a value never said {metrics['invented_first']:.0%} -> "
           f"{metrics['invented_second']:.0%}.")
 
@@ -2928,33 +2940,42 @@ def seed_note() -> None:
 # The ladder: where a behaviour should live (notebook 00's table; notebook 03's card and "How much room")
 # ---------------------------------------------------------------------------------------------
 
-# Cheapest first: (what attendees type, the rung's name, one line). Notebook 00's table is written from this.
+# Cheapest first: (the rung's key, its name, one line). Notebook 00's table is written from this. Attendees read the
+# names as the ladder's levels: measure the outcome; the prompt; code around the model (the tools, fixed steps, code
+# checks); training on examples (SFT); reinforcement learning (RL); a bigger model.
 RUNGS = (
-    ("measure", "Measure the outcome", "the ledger"),
-    ("prompt", "Prompt", "instructions: cheap, per-customer, frontier models follow them well, small models less"),
-    ("tool design", "Tool design", "descriptions and the replies tools give at the moment of decision"),
-    ("workflow", "Workflow", "fixed steps: makes a weak model reliable on-script, brittle off-script"),
-    ("built-in checks", "Built-in checks", ("code that refuses irreversible mistakes: never fails, but only blocks, "
-                                            "and creates states the model must recover from")),
-    ("sft", "Weights by SFT", ("habits, speed, the speech channel: the labels and what the data covers decide "
-                               "everything")),
-    ("rl", "Weights by RL", ("outcomes the demonstrations never showed; needs a reward code can compute and a "
-                             "simulator you trust")),
-    ("bigger model", "A bigger model", "same recipe, more room"),
+    ("measure", "Measure the outcome", "the bank's records, compared with what the caller really wanted"),
+    ("prompt", "The prompt", ("instructions: cheap and set per customer; frontier models follow them well, small "
+                              "models less")),
+    ("tool design", "Code around the model: the tools", ("their descriptions, and the replies they give at the moment "
+                                                         "the model decides")),
+    ("workflow", "Code around the model: fixed steps", ("a workflow of fixed steps: makes a weak model reliable on the "
+                                                        "script, brittle off it")),
+    ("built-in checks", "Code around the model: code checks", ("code that refuses changes the rules forbid: it never "
+                                                               "fails, but it can only block, and the model must "
+                                                               "recover from the refusal")),
+    ("sft", "Training on examples (SFT)", ("habits, speed, coping with misheard speech: the labels and what the data "
+                                           "covers decide everything")),
+    ("rl", "Reinforcement learning (RL)", ("outcomes the examples never showed; needs a reward that code can compute "
+                                           "and a simulator you trust")),
+    ("bigger model", "A bigger model", "the same recipe, more room"),
 )
 RUNG_NAMES = {key: name for key, name, _ in RUNGS}
 FIRST_RUNGS = tuple(key for key, _, _ in RUNGS if key != "measure")  # the rungs a fix can live on
 _RUNG_ORDER = {key: i for i, (key, _, _) in enumerate(RUNGS)}
 _TYPED_RUNGS = {**{name.lower(): key for key, name, _ in RUNGS}, "built-in check": "built-in checks",
-                "built in checks": "built-in checks", "tools": "tool design", "prompts": "prompt",
-                "workflows": "workflow"}
+                "built in checks": "built-in checks", "code checks": "built-in checks", "tools": "tool design",
+                "prompts": "prompt", "workflows": "workflow", "fixed steps": "workflow"}
+# The short words for each rung in the card's table and the room's answers.
+_RUNG_LABELS = {"tool design": "tools", "workflow": "fixed steps", "built-in checks": "code checks", "sft": "SFT",
+                "rl": "RL"}
 
 # The five failures the hour met: (key, what happened, where the hour met it, a short name for the card's table).
 FAILURES = (
     ("misheard", "A misheard account number or amount that still looks valid",
-     "notebook 01, the look-alike transfers", "misheard account or amount"),
+     "notebook 01, the misheard transfers", "misheard account or amount"),
     ("invented", "A tool value the caller never said, such as a date of birth copied from the tool's example",
-     "notebook 02, the unseen caller", "value never said"),
+     "notebook 02, the caller worded differently", "value never said"),
     ("refusal", '"Done" after a refused transfer, without making it', "notebook 02, the refusal contest",
      "Done without the transfer"),
     ("follow-up", "A question after a transfer, answered by making the transfer again",
@@ -2973,8 +2994,8 @@ REFUSAL_CONTEST_RUN = "e10-r-s2"
 # in "still to come" when it is not tied to one failure yet. When it is there, its own cells say where they go.
 TO_COME = {
     "E16": {"file": "e16.json", "rung": "rl", "failures": ("refusal",), "topic": "",
-            "what": "R trained again on its own simulated calls that the ledger scored as served (rejection "
-                    "sampling)", "question": "does it learn the retry the logs never showed?"},
+            "what": "our relabelled model trained again on its own simulated calls that the bank's records show as "
+                    "served (rejection sampling)", "question": "does it learn the retry the logs never showed?"},
     "E17": {"file": "e17.json", "rung": "bigger model", "failures": (), "topic": "",
             "what": "a bigger open model trained with the same recipe", "question": "how much does size add?"},
     "E18": {"file": "e18.json", "rung": "workflow", "failures": (), "topic": "",
@@ -2983,16 +3004,17 @@ TO_COME = {
     "E19": {"file": "e19.json", "rung": "prompt", "failures": ("misheard",), "topic": "",
             "what": "one added prompt line: read every amount back too", "question": "does a small model follow it?"},
     "E21": {"file": "e21.json", "rung": "rl", "failures": (), "topic": "",
-            "what": "RL started from RH, so the habit-caller data and the outcome training are in one model",
+            "what": "RL started from our final model, so the calls from callers who give details early and the "
+                    "outcome training are in one model",
             "question": "do the two fixes add up?"},
     "E20": {"file": "e20.json", "rung": "sft", "failures": (), "topic": "who writes the labels",
             "what": "Claude Haiku 5.5 labels the same logged turns with hindsight (the whole call, the rules, time to "
                     "think; only what the agent had heard at each turn), and the small model trains on its labels, "
-                    "against the rule book's labels (R) and Haiku acting live",
+                    "against the rule book's labels (our relabelled model) and Haiku acting live",
             "question": "can the student beat the teacher?"},
 }
 PENDING = "pending, measured by the organisers before the event"
-_METRIC_WORDS = {"served": "eligible callers served", "invented": "calls with a value the caller never said",
+_METRIC_WORDS = {"served": "callers served correctly", "invented": "calls with a value the caller never said",
                  "example date": "calls with the tool description's example date",
                  "wrong changes": "calls with a wrong change", "hang-ups": "hang-ups",
                  "wrong day": "calls that booked an appointment on the wrong day",
@@ -3013,7 +3035,7 @@ def _rung(answer: Any) -> str:
 
 
 def _rung_label(key: str | None) -> str:
-    return {"sft": "SFT", "rl": "RL"}.get(key or "", key or "-")
+    return _RUNG_LABELS.get(key or "", key or "-")
 
 
 def _room_rungs(key: str) -> dict:
@@ -3315,7 +3337,8 @@ def _stored_ladder_cells() -> tuple[list[dict], list[str]]:
         d = next(d for d in lever["differences"] if "500 turns" in d["what"] and "(look-alike)" in d["what"])
         return [{"failure": "misheard", "rung": "sft", "topic": "the labels", "experiment": "E11", "who": "relabel",
                  "tried": f"relabelled logs against copied logs, as in run 1 ({len(relabel['seeds'])} training "
-                          "seeds; look-alike transfers, misheard accounts and misheard amounts)", "metric": "served",
+                          "seeds; misheard transfers, with misheard accounts and misheard amounts)",
+                 "metric": "served",
                  "before": _lever_counts(lever, copy["label"], "look-alike", "copied"),
                  "after": _lever_counts(lever, relabel["label"], "look-alike", "relabelled"), "difference": d}]
 
@@ -3332,9 +3355,9 @@ def _stored_ladder_cells() -> tuple[list[dict], list[str]]:
         note = (f"{broke} of the {len(as_is)} final-run models showed the failure; with the sentence, "
                 + ("none of them reported a refused transfer as done." if not left else
                    f"{left} refused transfers were still reported as done."))
-        return [{"failure": "refusal", "rung": "tool design", "experiment": "E12", "who": "R",
-                 "tried": f'one sentence added to the refusal, "{lever["retry line"].strip()}" (R, '
-                          f'{before["calls"]} fresh large transfers)', "metric": "served",
+        return [{"failure": "refusal", "rung": "tool design", "experiment": "E12", "who": "our relabelled model",
+                 "tried": f'one sentence added to the refusal, "{lever["retry line"].strip()}" (our relabelled '
+                          f'model, {before["calls"]} fresh large transfers)', "metric": "served",
                  "before": _lever_counts(lever, before["label"], before["set"], "as it is"),
                  "after": _lever_counts(lever, after["label"], after["set"], "with the sentence"), "difference": d,
                  "note": note}]
@@ -3343,8 +3366,9 @@ def _stored_ladder_cells() -> tuple[list[dict], list[str]]:
         base, check, bare = ("R", "unseen"), ("R", "unseen + code check"), ("R", "unseen + no examples")
         dates = (_fix_counts(e9, *base, "ordinary", "example date", ""),
                  _fix_counts(e9, *bare, "ordinary", "example date", ""))
-        return [{"failure": "invented", "rung": "tool design", "experiment": "E9", "who": "R",
-                 "tried": "tool descriptions without their example values (R, unseen caller)", "metric": "invented",
+        return [{"failure": "invented", "rung": "tool design", "experiment": "E9", "who": "our relabelled model",
+                 "tried": "tool descriptions without their example values (our relabelled model, caller worded "
+                          "differently)", "metric": "invented",
                  "before": _fix_counts(e9, *base, "ordinary", "invented", "with the examples"),
                  "after": _fix_counts(e9, *bare, "ordinary", "invented", "without"),
                  "difference": _fix_difference(e9, base, bare, "ordinary", "invented"),
@@ -3353,9 +3377,9 @@ def _stored_ladder_cells() -> tuple[list[dict], list[str]]:
                           _fix_difference(e9, base, bare, "ordinary", "served")],
                  "note": "Without the example the model stopped copying its date, and passed other values the caller "
                          "never said instead."},
-                {"failure": "invented", "rung": "built-in checks", "experiment": "E9", "who": "R",
+                {"failure": "invented", "rung": "built-in checks", "experiment": "E9", "who": "our relabelled model",
                  "tried": "notebook 02's code check, which refuses any value the caller never said and tells the "
-                          "agent to ask (R, unseen caller)", "metric": "served",
+                          "agent to ask (our relabelled model, caller worded differently)", "metric": "served",
                  "before": _fix_counts(e9, *base, "ordinary", "served", "without the check"),
                  "after": _fix_counts(e9, *check, "ordinary", "served", "with it"),
                  "difference": _fix_difference(e9, base, check, "ordinary", "served"),
@@ -3365,10 +3389,13 @@ def _stored_ladder_cells() -> tuple[list[dict], list[str]]:
 
     def e10_cells() -> list[dict]:
         r, rh = ("R", "sealed caller"), ("RH", "sealed caller")
-        return [{"failure": "invented", "rung": "sft", "topic": "coverage", "experiment": "E10", "who": "RH",
-                 "tried": "RH, R's recipe with training calls from callers who give details early (sealed caller)",
-                 "metric": "invented", "before": _fix_counts(e10, *r, "ordinary", "invented", "R"),
-                 "after": _fix_counts(e10, *rh, "ordinary", "invented", "RH"),
+        return [{"failure": "invented", "rung": "sft", "topic": "coverage", "experiment": "E10",
+                 "who": "our final model",
+                 "tried": "our final model: our relabelled model's recipe, plus training calls from callers who give "
+                          "details early (final-test caller)",
+                 "metric": "invented",
+                 "before": _fix_counts(e10, *r, "ordinary", "invented", "our relabelled model"),
+                 "after": _fix_counts(e10, *rh, "ordinary", "invented", "our final model"),
                  "difference": _fix_difference(e10, r, rh, "ordinary", "invented"),
                  "also": [_fix_difference(e10, r, rh, "ordinary", "served")]}]
 
@@ -3378,9 +3405,10 @@ def _stored_ladder_cells() -> tuple[list[dict], list[str]]:
                     ["by_seed"])
         return [{"failure": "invented", "rung": "sft", "topic": "what a patch breaks", "experiment": "E13",
                  "who": "mixed patch",
-                 "tried": f"R continued on run 2's mixed patch, {seeds} training seeds (sealed caller)",
+                 "tried": f"our relabelled model continued on run 2's mixed patch, {seeds} training seeds "
+                          "(final-test caller)",
                  "metric": "invented",
-                 "before": _fix_counts(e13, *none, "ordinary", "invented", "R, no patch"),
+                 "before": _fix_counts(e13, *none, "ordinary", "invented", "no patch"),
                  "after": _fix_counts(e13, *mixed, "ordinary", "invented", "mixed patch"),
                  "difference": _fix_difference(e13, none, mixed, "ordinary", "invented"),
                  "also": [_fix_difference(e13, none, mixed, "ordinary", m) for m in ("served", "hang-ups")]}]
@@ -3395,9 +3423,9 @@ def _stored_ladder_cells() -> tuple[list[dict], list[str]]:
         block = f"{blocked} show such a block at all" if blocked else "none shows such a block at all"
         return [{"failure": "refusal", "rung": "sft", "topic": "the labels", "experiment": "the logs",
                  "tried": "relabel the logs",
-                 "note": f"{seen} a transfer blocked until the second check and then made again ({block}: the logs "
-                         "were recorded without the built-in checks), so relabelling them has no example of that "
-                         "step.",
+                 "note": f"{seen} a transfer blocked until the one-time code was checked and then made again "
+                         f"({block}: the logs were recorded without the code checks), so relabelling them has no "
+                         "example of that step.",
                  "summary": "not in the logs"}]
 
     if lv:
@@ -3525,7 +3553,7 @@ def ladder_card() -> None:
         print(f"\n{n}. {what} ({where})")
         mine = sorted((c for c in cells if c["failure"] == key), key=lambda c: _RUNG_ORDER[c["rung"]])
         if not mine:
-            print("   No rung measured yet.")
+            print("   No fix measured yet.")
         for c in mine:
             for i, line in enumerate(_cell_lines(c)):
                 print(textwrap.fill(line, 110, initial_indent="   - " if i == 0 else "     ",
@@ -3542,8 +3570,8 @@ def ladder_card() -> None:
 # The playbook's next steps, in ladder order (notebook 03's last section). HEADLINE_RUN is where the playbook ends:
 # its row comes first in "How much room", and notebook 00 opens with it.
 HEADLINE_RUN = "E21"
-NEXT_STEPS = (("E20", "Who writes the labels"), ("E16", "Weights by RL"), ("E21", "Both fixes in one model"),
-              ("E17", "A bigger model"))
+NEXT_STEPS = (("E20", "Who writes the labels"), ("E16", "Reinforcement learning (RL)"),
+              ("E21", "Both fixes in one model"), ("E17", "A bigger model"))
 
 
 def headline() -> None:
@@ -3567,13 +3595,15 @@ def headline() -> None:
                   + haiku["output tokens per call"] * p["haiku output per million tokens"]) / 1e6
     small_call = (meta.get("gpu per hour") or p["gpu per hour"]) / meta["calls per gpu hour"] \
         if meta.get("calls per gpu hour") else None
-    def share(n: dict) -> str:
-        return f"{n['served']} of {n['eligible']} eligible callers ({100 * n['served'] / n['eligible']:.1f}%)"
+    def pct(n: dict) -> str:
+        return f"{100 * n['served'] / n['eligible']:.1f}%"
 
     print(textwrap.fill(
-        f"Where this playbook ends ({HEADLINE_RUN}, stored): the small model trained with SFT on the right labels and "
-        f"situations, then RL on the simulator ({row['label']}), served {share(row)} on the sealed caller, a caller "
-        f"it never saw, against Claude Haiku 5.5's {share(hk)}" + (f": {difference_text(d)}." if d else ".")
+        f"Where this playbook ends ({HEADLINE_RUN}, stored): the small model ({row['label']}), trained on examples "
+        f"with the right labels and situations (SFT), then with reinforcement learning on the simulator (RL), "
+        f"correctly served {row['served']} of the {row['eligible']} callers the bank may help ({pct(row)}), with the "
+        f"final-test caller, whose wording it never saw. Claude Haiku 5.5 correctly served {hk['served']} of "
+        f"{hk['eligible']} ({pct(hk)})" + (f". The difference is {difference_text(d)}." if d else ".")
         + (f" A call costs ${small_call:.5f} on the event GPU at full use, against ${haiku_call:.5f} for Haiku at "
            f"list price: {haiku_call / small_call:.0f} times less." if small_call else ""), 110,
         break_on_hyphens=False))
@@ -3581,7 +3611,7 @@ def headline() -> None:
 
 
 def _room_row(r: dict, price: str) -> dict:
-    return {"eligible callers served": _served_text(r), "wrong changes": f"{r['wrong changes']} of {r['calls']}",
+    return {COLUMNS[0]: _served_text(r), "wrong changes": f"{r['wrong changes']} of {r['calls']}",
             "hang-ups": f"{r['hang-ups']} of {r['calls']}", "price per call": price}
 
 
@@ -3609,9 +3639,9 @@ def how_much_room():
     print(source_text(e10, "e10.json"))
     print(source_text(cost, "cost.json"))
     if gap:
-        print(f"Where SFT alone stands at workshop scale (E10): RH minus Claude Haiku 5.5, eligible callers served "
-              f"(sealed caller): {difference_text(gap)}.")
-    rows: list[tuple[str, str, dict]] = [("E10", "RH (final run)",
+        print(f"Where training on examples (SFT) alone stands at workshop scale (E10): our final model minus Claude "
+              f"Haiku 5.5, callers served correctly, final-test caller: {difference_text(gap)}.")
+    rows: list[tuple[str, str, dict]] = [("E10", "our final model (final run)",
                                           _room_row(rh["pooled"], f"${p['gpu per hour'] / floor:.5f} at full use"))]
     print("The next steps:")
     for exp, title in NEXT_STEPS:
@@ -3651,8 +3681,8 @@ _LOOSE_RUNGS = (("tool", "tool design"), ("reply", "tool design"), ("description
                 ("prompt", "prompt"), ("instruction", "prompt"), ("workflow", "workflow"), ("step", "workflow"),
                 ("check", "built-in checks"), ("guard", "built-in checks"), ("rl", "rl"),
                 ("reinforcement", "rl"), ("reward", "rl"), ("sft", "sft"), ("data", "sft"), ("label", "sft"),
-                ("fine-tun", "sft"), ("weights", "sft"), ("bigger", "bigger model"), ("size", "bigger model"),
-                ("larger", "bigger model"))
+                ("fine-tun", "sft"), ("weights", "sft"), ("train", "sft"), ("bigger", "bigger model"),
+                ("size", "bigger model"), ("larger", "bigger model"))
 ANSWER_CHARS = 64  # the room view keeps this many characters of a text answer
 
 
@@ -3738,7 +3768,8 @@ def predict_rl_retries(retries: float | None) -> None:
     if not of:
         print(f"pending: the organisers' RL run (E16) is not stored yet ({PENDING}).")
         return
-    print(f"Out of {of} calls stopped right after a passed code check, how many now try the transfer again?")
+    print(f"Out of {of} calls stopped right after the one-time code was checked and passed, how many now try the "
+          "transfer again?")
     if retries is None:
         print(f"Type a number from 0 to {of} and run the cell again.")
         return
@@ -3800,47 +3831,51 @@ def one_failure_four_rungs():
     if meta and meta.get("replay") and meta.get("code first"):
         print(source_text(meta, "e16.json"))
         replay, first = meta["replay"], meta["code first"]
-        print(f"Stopped right after a passed code check, R tried the transfer again in {_counts_text(replay['before'])} "
-              "calls; trained on its own right calls, " + ", ".join(f"{x['label']} in {_counts_text(x)}"
-                                                                   for x in replay["after"]) + ".")
+        print(f"Stopped right after the one-time code was checked and passed, our relabelled model tried the transfer "
+              f"again in {_counts_text(replay['before'])} calls; after training on its own right calls, "
+              + ", ".join(f"{x['label']} in {_counts_text(x)}" for x in replay["after"]) + ".")
         dist = _room_rungs_q("rl-retries")
         if isinstance(dist.get("mean"), (int, float)):
             print(f"The room predicted {dist['mean']:.0f} on average ({dist.get('count', 0)} answers).")
         by_seed = meta.get("served by seed")
         if by_seed:
-            print(f"Large transfers with the refusal as it is, eligible callers served: R "
-                  f"{_counts_text(by_seed['before'])}; trained, " + ", ".join(f"{x['label']} {_counts_text(x)}"
-                                                                         for x in by_seed["after"]) + ".")
+            print(f"Large transfers with the refusal as it is, callers served correctly: our relabelled model "
+                  f"{_counts_text(by_seed['before'])}; after that training, "
+                  + ", ".join(f"{x['label']} {_counts_text(x)}" for x in by_seed["after"]) + ".")
         code, reached = _logged_code_first(load_logs())
         print(f"What it learned, mostly: to send the code before trying the transfer ({_counts_text(first['after'])} "
-              f"large transfers; R {_counts_text(first['before'])}), an order the logged agent followed in {code} of "
-              f"the {reached} logged large transfers that reached a transfer, but R had not learned; and to try "
-              "again when refused (above).")
+              f"large transfers; our relabelled model {_counts_text(first['before'])}), an order the logged agent "
+              f"followed in {code} of the {reached} logged large transfers that reached a transfer, but our "
+              "relabelled model had not learned; and to try again when refused (above).")
     else:
         print(f"pending: the organisers' RL run (E16) is not stored yet ({PENDING}).")
     logs = _find_cell(cells, "refusal", "sft", "the logs")
     rows = {
-        "Weights by SFT on the logs": ("relabel the logs", "cannot" if logs else PENDING, (logs or {}).get("note", "")),
-        "Tool design: the refusal's reply": ("one sentence added to the refusal (E12)",
-                                             _result_text(_find_cell(cells, "refusal", "tool design", "E12")),
-                                             "free and instant: no training"),
+        "Training on examples (SFT), from the logs": ("relabel the logs", "cannot" if logs else PENDING,
+                                                      (logs or {}).get("note", "")),
+        "Code around the model: the tool's reply": ("one sentence added to the refusal (E12)",
+                                                    _result_text(_find_cell(cells, "refusal", "tool design", "E12")),
+                                                    "free and instant: no training"),
     }
     wf = _find_cell(cells, "refusal", "workflow", "E18")
     off = next((x for x in (wf or {}).get("also") or [] if "off the script" in str(x.get("what"))), None)
-    rows["Workflow"] = ("fixed steps (E18)", _result_text(wf),
-                        f"but {off['what']}: {_counts_text(off['before'])} to {_counts_text(off['after'])} served"
-                        if off and off.get("before") else "")
+    rows["Code around the model: fixed steps"] = (
+        "a workflow of fixed steps (E18)", _result_text(wf),
+        f"but {off['what']}: {_counts_text(off['before'])} to {_counts_text(off['after'])} served"
+        if off and off.get("before") else "")
     rl = _find_cell(cells, "refusal", "rl", "E16")
 
     def also(what: str, metric: str) -> str:
         x = next((x for x in (rl or {}).get("also") or [] if x.get("what") == what and x["metric"] == metric), None)
         return difference_text(x).split(" (")[0] if x else "?"
 
-    rows["Weights by RL"] = ("training on its own calls that the ledger scored as right (E16)", _result_text(rl),
-                             f"ordinary calls served {also('ordinary calls, default caller', 'served')} (default "
-                             f"caller), {also('ordinary calls, sealed caller', 'served')} (sealed caller); hang-ups "
-                             f"{also('ordinary calls, sealed caller', 'hang-ups')} (sealed caller); one training run"
-                             if rl and not rl.get("pending") else "")
+    # The stored cell names its comparisons by the stored callers ("sealed caller" is the final-test caller).
+    rows["Reinforcement learning (RL)"] = (
+        "training on its own calls that the bank's records show were right (E16)", _result_text(rl),
+        f"ordinary calls served {also('ordinary calls, default caller', 'served')} (default caller), "
+        f"{also('ordinary calls, sealed caller', 'served')} (final-test caller); hang-ups "
+        f"{also('ordinary calls, sealed caller', 'hang-ups')} (final-test caller); one training run"
+        if rl and not rl.get("pending") else "")
     table = pd.DataFrame({k: dict(zip(("what was tried", "result", "and"), v, strict=True))
                           for k, v in rows.items()}).T
     try:
@@ -3851,15 +3886,16 @@ def one_failure_four_rungs():
         print(table.to_string())
     e12, check, rh = (_find_cell(cells, "refusal", "tool design", "E12"), _find_cell(cells, "invented", "built-in checks", "E9"),
                       _find_cell(cells, "invented", "sft", "E10"))
-    print("The information-or-habit test: tell the model at the moment it decides, in the tool's reply. If it obeys, "
-          "it was missing information: keep the instruction there, or let RL train it in. If it ignores you, it is a "
-          "habit: change the data. Measured twice:")
+    print("The test: tell the model at the moment it decides, in the tool's reply. If it obeys, it was missing "
+          "information: keep the instruction there (RL can also train it in). If it ignores you, it is a habit from "
+          "its training data: change the data. Measured twice:")
     if e12:
         print(f"- information: the refusal's one sentence was obeyed ({_result_text(e12)}, E12); RL learned the same "
               "with no sentence.")
     if check and rh:
-        print(f"- habit: the value check told the model to ask the caller, and it did not recover ({_result_text(check)}"
-              f", E9); the habit-caller data fixed it ({_result_text(rh)}, E10, RH against R).")
+        print(f"- habit: the code check told the model to ask the caller, and it did not recover ({_result_text(check)}"
+              f", E9); training calls from callers who give details early fixed it ({_result_text(rh)}, E10, our "
+              "final model against our relabelled model).")
     for s in dict.fromkeys(sources + later_sources):
         if any(e in s for e in ("E9 ", "E10 ", "E12", "E18")) or "logged calls" in s:
             print(textwrap.fill(s, 110, initial_indent="- ", subsequent_indent="  ", break_on_hyphens=False))
@@ -3870,7 +3906,7 @@ def vote_ship_fix(rung: str, why: str) -> None:
     words)? Posted to the room; then the room's answers. Never refuses an answer."""
     answers = {"ship-fix": _loose_rung(rung), "ship-fix-why": _short(why)}
     if not answers["ship-fix"]:
-        print("No answer recorded (blank): type the rung between the quotes and run the cell again.")
+        print("No answer recorded (blank): type where you would fix it between the quotes and run the cell again.")
         return
     if _post_answers(answers):
         print("Posted. The room so far:")
@@ -3889,13 +3925,13 @@ def post_capstone(rung: str, fix: str, test: str) -> None:
         return
     else:
         print("Posted. The room so far:")
-    _room_answers("capstone-rung", "the rung", rung=True)
+    _room_answers("capstone-rung", "where to fix it", rung=True)
     _room_answers("capstone-fix", "the fix")
     _room_answers("capstone-test", "the test that must still pass")
 
 
 _PROMPT_WHO = {"Haiku": "Claude Haiku 5.5, standard prompt", "live model": "the live model (copied logs)",
-               "R": "R (relabelled logs)", "untuned": "the untuned model"}
+               "R": "our relabelled model", "untuned": "the untuned model"}
 
 
 def prompt_rung():
@@ -3970,10 +4006,10 @@ def who_writes_the_labels():
             other = next(((k, v) for k, v in sorted(((row or {}).get("by_seed") or {}).items())
                           if k != str(seeds[0])), None)
         if other:
-            print(textwrap.fill(f"Read the values never said with care: R's other seed in the final run (E10, seed "
-                                f"{other[0]}) passed them in {other[1]['invented']} of {other[1]['calls']} "
-                                "sealed-caller calls, so with one seed the drop may be the seed's, not the labeller's.",
-                                110, break_on_hyphens=False))
+            print(textwrap.fill(f"Read the values never said with care: our relabelled model's other seed in the "
+                                f"final run (E10, seed {other[0]}) passed them in {other[1]['invented']} of "
+                                f"{other[1]['calls']} calls with the final-test caller, so with one seed the drop "
+                                "may be the seed's, not the labeller's.", 110, break_on_hyphens=False))
         return table
     for c in meta.get("ladder") or []:
         for i, line in enumerate(_cell_lines({"topic": TO_COME["E20"]["topic"], **c, "rung": "sft",

@@ -42,7 +42,7 @@
      "examples": 150,
      "start": "baseline",
      "minutes": 3,
-     "what": "150 relabelled turns of habit callers"
+     "what": "150 relabelled turns from callers who give details early, start over or ask why"
     },
     {
      "name": "mixed",
@@ -50,7 +50,7 @@
      "examples": 300,
      "start": "baseline",
      "minutes": 6,
-     "what": "the same 150 habit-caller turns and 150 ordinary relabelled turns R never trained on"
+     "what": "150 relabelled turns from callers who give details early, start over or ask why, and 150 ordinary relabelled turns it never trained on"
     }
    ]
   }

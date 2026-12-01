@@ -79,16 +79,18 @@ def test_the_card_reads_each_measured_cell_from_its_stored_file_and_marks_the_re
     out = " ".join(capsys.readouterr().out.split())
     copy, relabel = lookalike["copied logs, 500 turns"], lookalike["relabelled logs, 500 turns"]
     assert f"{copy['served']} of {copy['eligible']} (copied) to {relabel['served']} of {relabel['eligible']}" in out
-    for words in ("Tool design (E9)", "Built-in checks (E9)", "Weights by SFT, coverage (E10)",
-                  "Weights by SFT, what a patch breaks (E13)", "Tool design (E12)", "the logs"):
+    for words in ("Code around the model: the tools (E9)", "Code around the model: code checks (E9)",
+                  "Training on examples (SFT), coverage (E10)", "Training on examples (SFT), what a patch breaks (E13)",
+                  "Code around the model: the tools (E12)", "the logs"):
         assert words in out, words
     # Results still to come: pending where they belong, or not yet tied to one failure.
     for exp in ("E16", "E19", "E20"):
         assert f"({exp}):" in out
     assert out.count("Pending, measured by the organisers before the event.") == 6
-    assert "Still to come, not yet tied to one failure: - A bigger model (E17)" in out and "Workflow (E18)" in out
-    assert "Weights by RL (E21)" in out
-    assert out.count("No rung measured yet.") == 2  # the two failures only an independent caller found
+    assert "Still to come, not yet tied to one failure: - A bigger model (E17)" in out
+    assert "Code around the model: fixed steps (E18)" in out
+    assert "Reinforcement learning (RL) (E21)" in out
+    assert out.count("No fix measured yet.") == 2  # the two failures only an independent caller found
     # The tool descriptions without examples: the copied example date went, other invented values came.
     e9 = json.loads((CACHED / "e9.json").read_text())
     rows = {(r["arm"], r["condition"]): r["pooled"] for r in e9["rows"] if r["set"] == "ordinary"}
@@ -97,13 +99,14 @@ def test_the_card_reads_each_measured_cell_from_its_stored_file_and_marks_the_re
             f"{without['example date']} of {without['calls']}") in out
     assert f"{with_ex['invented']} of {with_ex['calls']} (with the examples) to {without['invented']}" in out
     # The logs hold other tool errors, but no transfer blocked until the second check and then made again.
-    assert "None of the 2,000 logged calls shows a transfer blocked until the second check and then made again" in out
+    assert ("None of the 2,000 logged calls shows a transfer blocked until the one-time code was checked and then "
+            "made again") in out
     summary = audit.ladder_summary()
     assert summary.loc["misheard account or amount", "SFT"] == "better"  # E20 is not tied to one failure
-    assert summary.loc["value never said", "tool design"] == "worse, example date better"
-    assert summary.loc["value never said", "built-in checks"] == "no clear difference"
-    assert summary.loc["value never said", "SFT"] == "RH: better; mixed patch: better, hang-ups worse"
-    assert summary.loc["Done without the transfer", "tool design"] == "better"
+    assert summary.loc["value never said", "tools"] == "worse, example date better"
+    assert summary.loc["value never said", "code checks"] == "no clear difference"
+    assert summary.loc["value never said", "SFT"] == "our final model: better; mixed patch: better, hang-ups worse"
+    assert summary.loc["Done without the transfer", "tools"] == "better"
     assert summary.loc["Done without the transfer", "RL"] == "pending"
 
 
@@ -126,19 +129,20 @@ def test_results_to_come_fill_the_card_and_how_much_room_when_their_files_are_th
     audit.ladder_card()
     out = " ".join(capsys.readouterr().out.split())
     assert "Pending" not in out and "Still to come" not in out  # E21 is shipped
-    assert "8 of 60 (before) to 47 of 60 (after)" in out and "Weights by RL (E16)" in out
-    assert "A bigger model (E17)" in out and "Workflow (E18)" in out and "Prompt (E19)" in out
-    assert "Weights by SFT, who writes the labels (E20)" in out
-    assert out.count("No rung measured yet.") == 1  # the workflow sample measured the appointment without a day
+    assert "8 of 60 (before) to 47 of 60 (after)" in out and "Reinforcement learning (RL) (E16)" in out
+    assert "A bigger model (E17)" in out and "Code around the model: fixed steps (E18)" in out
+    assert "The prompt (E19)" in out and "Training on examples (SFT), who writes the labels (E20)" in out
+    assert out.count("No fix measured yet.") == 1  # the workflow sample measured the appointment without a day
     summary = audit.ladder_summary()
     assert summary.loc["Done without the transfer", "RL"] == "better"
-    assert summary.loc["appointment, no day", "workflow"] == "better"
+    assert summary.loc["appointment, no day", "fixed steps"] == "better"
 
     table = audit.how_much_room()
     out = capsys.readouterr().out
-    assert list(table.index) == ["RH + RL, 3 training seeds (E21)", "Claude Haiku 5.5, best prompt", "RH (final run)",
-                                 "the student, a sample (E20)", "R + RL, a sample (E16)", "a bigger sample (E17)"]
-    assert table.loc["R + RL, a sample (E16)", "eligible callers served"] == "131 of 143 (92%)"
+    assert list(table.index) == ["RH + RL, 3 training seeds (E21)", "Claude Haiku 5.5, best prompt",
+                                 "our final model (final run)", "the student, a sample (E20)", "R + RL, a sample (E16)",
+                                 "a bigger sample (E17)"]
+    assert table.loc["R + RL, a sample (E16)", "callers served correctly"] == "131 of 143 (92%)"
     assert table.loc["a bigger sample (E17)", "price per call"] == f"${2.52 / 3000:.5f} at full use"
     assert table.loc["the student, a sample (E20)", "price per call"] == "not measured"  # no throughput in its file
     assert "can the student beat the teacher?" in out.lower() and "R + RL, a sample minus R" in out
@@ -148,15 +152,16 @@ def test_how_much_room_keeps_rows_by_experiment_whatever_a_file_calls_them(cache
     no_room(monkeypatch)
     write_samples(cached)
     meta = json.loads((cached / "e17.json").read_text())
-    meta["headline"]["row"]["label"] = "RH (final run)"
+    meta["headline"]["row"]["label"] = "our final model (final run)"
     (cached / "e17.json").write_text(json.dumps(meta))
     table = audit.how_much_room()
     e10 = json.loads((CACHED / "e10.json").read_text())
     rh = next(r["pooled"] for r in e10["rows"] if (r["arm"], r["condition"], r["set"]) == ("RH", "sealed caller",
                                                                                            "ordinary"))
-    assert table.loc["RH (final run)", "eligible callers served"].startswith(f"{rh['served']} of {rh['eligible']}")
-    assert "RH (final run) (E17)" in table.index and table.loc["RH (final run) (E17)", "eligible callers served"] \
-        == "137 of 143 (96%)"
+    assert table.loc["our final model (final run)", "callers served correctly"].startswith(
+        f"{rh['served']} of {rh['eligible']}")
+    assert "our final model (final run) (E17)" in table.index
+    assert table.loc["our final model (final run) (E17)", "callers served correctly"] == "137 of 143 (96%)"
 
 
 @pytest.mark.parametrize("break_it, says", [
@@ -180,7 +185,7 @@ def test_a_wrong_file_is_a_problem_of_that_file_never_a_crash(cached, monkeypatc
     assert any(says in p for p in audit.check_to_come("e16.json")), audit.check_to_come("e16.json")
     audit.ladder_card()  # the other results still show; this one is pending and says why
     out = " ".join(capsys.readouterr().out.split())
-    assert "e16.json does not follow the format" in out and "Prompt (E19)" in out
+    assert "e16.json does not follow the format" in out and "The prompt (E19)" in out
     assert audit.how_much_room() is not None
 
 
@@ -197,7 +202,7 @@ def test_a_result_that_breaks_the_format_shows_as_pending_and_says_why(cached, m
     audit.ladder_card()
     out = " ".join(capsys.readouterr().out.split())
     assert "e16.json does not follow the format" in out and "e19.json could not be read" in out
-    assert "Weights by RL (E16): R trained again" in out and "Pending" in out
+    assert "Reinforcement learning (RL) (E16): our relabelled model trained again" in out and "Pending" in out
     assert audit.check_to_come("e18.json") == [] and audit.check_to_come("missing.json") == []
     elsewhere = json.loads((cached / "e17.json").read_text())
     elsewhere["headline"]["condition"] = "default caller"
@@ -216,12 +221,12 @@ def test_the_shipped_results_to_come_follow_the_format_and_fill_their_cells(monk
     haiku = next(c for c in e19["ladder"] if c["who"] == "Haiku")
     assert (f"{haiku['before']['count']} of {haiku['before']['of']} (without the line) to "
             f"{haiku['after']['count']} of {haiku['after']['of']} (with the line)") in out
-    assert "Workflow (E18)" in out and "Fixed steps break when callers go off script" in out
-    assert "Weights by RL (E16)" in out and "each trained seed in 52 of 52" in out
+    assert "Code around the model: fixed steps (E18)" in out and "Fixed steps break when callers go off script" in out
+    assert "Reinforcement learning (RL) (E16)" in out and "each trained seed in 52 of 52" in out
     summary = audit.ladder_summary()
     assert summary.loc["misheard account or amount", "prompt"].startswith("Haiku: better; live model: ")
-    assert summary.loc["Done without the transfer", "workflow"] == "better"
-    assert summary.loc["value never said", "workflow"] == "no clear difference"
+    assert summary.loc["Done without the transfer", "fixed steps"] == "better"
+    assert summary.loc["value never said", "fixed steps"] == "no clear difference"
     assert summary.loc["Done without the transfer", "RL"] == "better"
     # A bigger model: the seeds disagree on values never said; the appointment without a day gets worse.
     assert summary.loc["value never said", "bigger model"] == "better in one seed, worse in the other"
@@ -231,7 +236,7 @@ def test_the_shipped_results_to_come_follow_the_format_and_fill_their_cells(monk
     e17 = json.loads((CACHED / "e17.json").read_text())
     for row in e17["headline"]["rows"]:
         assert f"{row['label']} (E17)" in table.index
-    assert table.loc["RH (final run)", "eligible callers served"].startswith("260 of 286")
+    assert table.loc["our final model (final run)", "callers served correctly"].startswith("260 of 286")
     assert e17["headline"]["note"] in out and "Who writes the labels (E20)" in out
     # Where the playbook ends comes first, right above Haiku, with its note.
     e21 = json.loads((CACHED / "e21.json").read_text())["headline"]
@@ -243,8 +248,9 @@ def test_notebook_00_opens_with_where_the_playbook_ends(capsys):
     audit.headline()
     out = " ".join(capsys.readouterr().out.split())
     row = json.loads((CACHED / "e21.json").read_text())["headline"]["rows"][0]
-    assert f"served {row['served']} of {row['eligible']} eligible callers ({100 * row['served'] / row['eligible']:.1f}%)" in out
-    assert "Claude Haiku 5.5's 414 of 428 eligible callers (96.7%)" in out and "times less" in out
+    assert (f"correctly served {row['served']} of the {row['eligible']} callers the bank may help "
+            f"({100 * row['served'] / row['eligible']:.1f}%), with the final-test caller") in out
+    assert "Claude Haiku 5.5 correctly served 414 of 428 (96.7%)" in out and "times less" in out
 
 
 @pytest.mark.skipif(not (RUNS / "e18_rungs" / "cells").is_dir(), reason="needs the organisers' runs folder")
@@ -262,7 +268,7 @@ def test_the_refusal_contest_is_found_by_its_experiment_not_the_adapter_name(cac
     (cached / "models.json").write_text(json.dumps(models))
     audit.ladder_card()
     out = " ".join(capsys.readouterr().out.split())
-    assert "Tool design (E12)" in out and "to 59 of 60 (with the sentence)" in out
+    assert "Code around the model: the tools (E12)" in out and "to 59 of 60 (with the sentence)" in out
 
 
 def test_the_room_shows_every_rung_that_shares_the_top_count():
@@ -289,7 +295,9 @@ def test_the_capstone_and_the_ship_vote_take_loose_words_and_never_refuse(monkey
     assert "capstone-test" not in posted  # blank: nothing posted for it
     audit.post_capstone("", "", "")  # all blank: the room's answers, nothing posted
     for loose, rung in (("tool", "tool design"), ("change the data", "sft"), ("RL", "rl"), ("bigger", "bigger model"),
-                        ("prompt", "prompt"), ("workflow", "workflow"), ("something else", "something else")):
+                        ("prompt", "prompt"), ("workflow", "workflow"), ("something else", "something else"),
+                        ("code checks", "built-in checks"), ("fixed steps", "workflow"),
+                        ("training on examples", "sft"), ("RL training", "rl")):
         audit.vote_ship_fix(loose, "because")
         assert posted["ship-fix"] == rung and posted["ship-fix-why"] == "because"
     out = capsys.readouterr().out
@@ -304,7 +312,8 @@ def test_the_rl_prediction_asks_out_of_the_stored_count_and_posts_a_number(monke
     monkeypatch.setattr(audit, "_ws", lambda: room(posted))
     of = json.loads((CACHED / "e16.json").read_text())["replay"]["before"]["of"]
     audit.predict_rl_retries(None)
-    assert f"Out of {of} calls stopped right after a passed code check" in capsys.readouterr().out and not posted
+    assert f"Out of {of} calls stopped right after the one-time code was checked and passed" in \
+        capsys.readouterr().out and not posted
     audit.predict_rl_retries(of + 1)
     assert not posted and "nothing was posted" in capsys.readouterr().out
     audit.predict_rl_retries(20)
@@ -319,15 +328,17 @@ def test_one_failure_on_four_rungs_reads_every_number_from_its_stored_file(monke
     out = " ".join(capsys.readouterr().out.split())
     e16 = json.loads((CACHED / "e16.json").read_text())
     rp, first = e16["replay"], e16["code first"]
-    assert f"R tried the transfer again in {rp['before']['count']} of {rp['before']['of']} calls" in out
+    assert (f"our relabelled model tried the transfer again in {rp['before']['count']} of {rp['before']['of']} "
+            "calls") in out
     for x in rp["after"]:
         assert f"{x['label']} in {x['count']} of {x['of']}" in out
-    assert f"({first['after']['count']} of {first['after']['of']} large transfers; R {first['before']['count']}" in out
+    assert (f"({first['after']['count']} of {first['after']['of']} large transfers; our relabelled model "
+            f"{first['before']['count']}") in out
     from bankdesk.data import load_logs
 
     code, reached = audit._logged_code_first(load_logs())
     assert f"followed in {code} of the {reached} logged large transfers" in out and "The room predicted 30" in out
-    assert "The information-or-habit test" in out and "- information:" in out and "- habit:" in out
+    assert "The test: tell the model at the moment it decides" in out and "- information:" in out and "- habit:" in out
 
 
 def test_the_prompt_rung_and_who_writes_the_labels_in_notebook_01(capsys):
@@ -340,7 +351,8 @@ def test_the_prompt_rung_and_who_writes_the_labels_in_notebook_01(capsys):
     out = " ".join(capsys.readouterr().out.split())
     e20 = json.loads((CACHED / "e20.json").read_text())["labels"]
     assert list(labels.index) == [r["label"] for r in e20["rows"]] and "Who writes the labels (E20)" in out
-    assert f"{e20['agree']} of them the same action as the rule book's" in out and "R's other seed" in out
+    assert f"{e20['agree']} of them the same action as the rule book's" in out
+    assert "our relabelled model's other seed" in out
 
 
 def test_logged_refusals_count_only_a_blocked_transfer_and_a_retry_after_it():

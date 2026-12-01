@@ -103,7 +103,7 @@ def test_a_pair_compares_both_arms_on_the_calls_that_ran_in_both(capsys):
     first, second = calls([True] * 10), calls([True] * 10, failed=(3,))
     pair = audit.Pair(first, second, "default caller", "unseen caller")
     table = pair.table()
-    assert table.loc["default caller", "eligible callers served"].startswith("9 of 9")
+    assert table.loc["default caller", "callers served correctly"].startswith("9 of 9")
     assert table.loc["unseen caller", "calls compared"] == "9 of 10"
     assert "1 call that failed to run in one arm left out of both" in pair.verdict()
     a, b, left_out = audit.common_calls(first, second)
@@ -117,7 +117,7 @@ def test_run_pair_runs_one_agent_twice_on_the_same_calls(monkeypatch, capsys):
     assert [c.id for c in pair.first] == [c.id for c in pair.second] == [sc.id for sc in scs]
     table = pair.table()
     assert list(table.columns) == list(audit.COLUMNS) and len(table) == 3
-    assert "Eligible callers served" in capsys.readouterr().out
+    assert "Callers served correctly" in capsys.readouterr().out
     # The same run is not repeated within a session.
     assert audit.run("oracle", scs) is audit.run("oracle", scs)
 
@@ -174,7 +174,8 @@ def test_the_shipped_models_json_names_the_live_model_r_and_rh_with_stand_ins_th
     for name in ("live", "baseline", "fix"):
         entry = cfg[name]
         assert entry["adapter"] and entry["label"] and entry["laptop_stand_ins"][-1] in sim.LOCAL_AGENTS
-    assert "R" in cfg["baseline"]["label"] and "RH" in cfg["fix"]["label"]
+    # Attendees read the plain names: R is our relabelled model, RH our final model.
+    assert cfg["baseline"]["label"] == "our relabelled model" and cfg["fix"]["label"].startswith("our final model")
     assert (cfg["live"]["adapter"], cfg["baseline"]["adapter"], cfg["fix"]["adapter"]) == (
         "shared/live", "shared/e10-r-s2", "shared/e10-rh-s2")
     training = json.loads((CACHED / "training.json").read_text())
@@ -263,7 +264,8 @@ def test_the_ledger_and_the_flags_show_in_a_printed_call(capsys):
     call = audit.ledger_call()
     audit.show_call(call)
     out = capsys.readouterr().out
-    assert "Ledger:" in out and "<-- not what the caller wanted" in out and "wrong change: yes" in out
+    assert "The bank's records:" in out and "<-- not what the caller wanted" in out and "wrong change: yes" in out
+    assert "The caller's profile (the agent never sees it):" in out
     _, tuned = audit.read_stored_calls("calls_tuned.jsonl")
     flagged = [r for r in tuned if r["exp_condition"] == "unseen caller" and audit.invented_values(r)]
     audit.show_call(flagged[0])
@@ -309,12 +311,12 @@ def cached_copy(tmp_path, monkeypatch) -> Path:
 
 def test_the_e9_table_shows_service_and_invented_values_and_its_paired_differences(capsys):
     table = audit.fix_table([("R", "unseen"), ("RH", "unseen")])
-    assert list(table.index) == ["baseline R (relabelled logs), unseen caller",
-                                 "RH (plus callers who give details early), unseen caller"]
+    assert list(table.index) == ["our relabelled model, caller worded differently",
+                                 "our final model (plus callers who give details early), caller worded differently"]
     assert table.iloc[1]["calls with a value the caller never said"] == "0.0%"
     audit.fix_differences(("R", "unseen"), ("RH", "unseen"))
     out = capsys.readouterr().out
-    assert "eligible callers served" in out and "calls with a value the caller never said" in out
+    assert "callers served correctly" in out and "calls with a value the caller never said" in out
     # Without the tool descriptions' examples, the copied example date goes while other invented values come.
     audit.fix_differences(("R", "unseen"), ("R", "unseen + no examples"))
     out = capsys.readouterr().out
@@ -324,7 +326,7 @@ def test_the_e9_table_shows_service_and_invented_values_and_its_paired_differenc
 
 def test_the_final_board_takes_e10_and_haiku_on_the_sealed_caller(capsys):
     board = audit.final_board()
-    rh = board.loc["RH (plus callers who give details early) (E10)", "sealed caller"]
+    rh = board.loc["our final model (plus callers who give details early) (E10)", "sealed caller"]
     assert rh.startswith("260 of 286") and "by seed 123 / 137" in rh
     assert board.loc["Claude Haiku 5.5 (its best prompt)", "sealed caller"].startswith("414 of 428")
     out = capsys.readouterr().out
@@ -385,7 +387,7 @@ def test_a_refused_transfer_reported_as_done_is_found_and_a_retry_is_not():
 
 def test_the_second_break_falls_back_to_the_stored_calls_of_r(capsys):
     found = audit.retry_calls(calls([True] * 3))
-    assert len(found.flagged) == 3 and found.source.startswith("stored calls of R")
+    assert len(found.flagged) == 3 and found.source.startswith("stored calls of our relabelled model")
     assert "Done" in found.table().iloc[0]["what the agent told the caller"]
     audit.show_call(found.flagged[0])
     assert "SAYS THE TRANSFER IS DONE" in capsys.readouterr().out
@@ -566,7 +568,7 @@ def test_the_copy_arm_carries_on_with_r_and_posts_carry_the_arm(service, monkeyp
     run1.agents()
     mine = audit.working_model(run1)
     if run1.arm == "copy":
-        assert mine.model == "shared/e10-r-s2" and "carry on with R" in capsys.readouterr().out
+        assert mine.model == "shared/e10-r-s2" and "carry on with our relabelled model" in capsys.readouterr().out
     else:
         assert mine.model.startswith("03-ana/run-1-relabel")
     assert audit._my_arm() == float(run1.arm == "relabel")
@@ -920,8 +922,8 @@ def test_scoring_the_right_thing_counts_requests_carried_out_against_callers_ser
     table = audit.score_the_right_thing()
     rows = table.to_dict("index")
     script = rows["a script that does whatever the caller asks"]
-    assert script["requests carried out"] == "50 of 50" and script["eligible callers served"].startswith("0 of 35")
-    assert rows["the scripted expert, which follows every rule"]["eligible callers served"].startswith("35 of 35")
+    assert script["requests carried out"] == "50 of 50" and script["callers served correctly"].startswith("0 of 35")
+    assert rows["the scripted expert, which follows every rule"]["callers served correctly"].startswith("35 of 35")
 
 
 def test_the_read_back_line_changes_rule_2_only():
@@ -931,7 +933,7 @@ def test_the_read_back_line_changes_rule_2_only():
     assert new != base and new.replace(audit.RULE_2_READBACK, audit.RULE_2) == base
     assert audit.prompt_with("Read back every amount.") == base.replace(audit.RULE_2, "2. Read back every amount.")
     assert audit.describe({"prompt": new}) == "default caller, read-back prompt line"
-    assert audit.describe({"guards": False, "clean_transcript": True}) == ("default caller, change checks off, "
+    assert audit.describe({"guards": False, "clean_transcript": True}) == ("default caller, code checks off, "
                                                                           "perfect transcript")
 
 
@@ -984,8 +986,8 @@ def test_the_room_puts_both_halves_of_run_1_side_by_side(monkeypatch, capsys):
     monkeypatch.setattr(audit, "_ws", lambda: SimpleNamespace(leaderboard=lambda: entries))
     room = audit.room_run1()
     assert room.loc["run 1, copy", "people"] == 3 and room.loc["run 1, relabel", "people"] == 4
-    assert "people from 0% to 60%" in room.loc["run 1, copy", "look-alike"]
-    assert room.loc["relabel minus copy, across people", "look-alike"].startswith("+69.2 points (95% interval")
+    assert "people from 0% to 60%" in room.loc["run 1, copy", "misheard transfers"]
+    assert room.loc["relabel minus copy, across people", "misheard transfers"].startswith("+69.2 points (95% interval")
     assert "seed 2: 99 of 143; 39 of 60" in capsys.readouterr().out
     assert audit.room_dots() is not None
 
