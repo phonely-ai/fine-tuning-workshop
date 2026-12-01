@@ -8,7 +8,9 @@
 #
 # The pod installs this checkout's commit from GitHub, so both sides run the same code (git pull first:
 # the commit must be on GitHub). Its first start takes 20 to 30 minutes; this script waits for it and
-# prints progress. If the pod exists already, it is left alone and only connect.sh runs.
+# prints progress. If the pod exists already, it is left alone and only connect.sh runs. If kubectl
+# does not reach the cluster yet, or no node shows its GPU, it first does what AWS's "Verify Cluster
+# Connection" page does (EKS access entry, kubeconfig, the G7 device plugin patch).
 #
 # Settings: POD (workshop), NAMESPACE (kubectl's current one), REPO_URL (this repo on GitHub), and
 # connect.sh's (LOCAL_PORT, WAIT_S, WORKSHOP_STATE_DIR).
@@ -23,7 +25,7 @@ POD=${POD:-workshop}
 REPO_URL=${REPO_URL:-https://github.com/phonely-ai/fine-tuning-workshop}
 
 case ${1:-} in
-  -h | --help) sed -n '2,15p' "$0"; exit 0 ;;
+  -h | --help) sed -n '2,16p' "$0"; exit 0 ;;
 esac
 [ $# -eq 1 ] || die "Usage: bootstrap/hyperpod/start.sh NN-name (your table number and first name, for example 07-maria)"
 [[ $1 =~ ^[0-9]{2}-[a-z][a-z0-9]{1,15}$ ]] ||
@@ -32,6 +34,43 @@ command -v kubectl >/dev/null 2>&1 || die "kubectl not found"
 command -v git >/dev/null 2>&1 || die "git not found"
 
 kc() { kubectl ${NAMESPACE:+-n "$NAMESPACE"} "$@"; }
+
+# AWS's "Verify Cluster Connection" steps, done here when they were skipped (each is safe to repeat).
+if ! kc get nodes >/dev/null 2>&1; then
+  say "kubectl does not reach the cluster yet: connecting it (AWS's 'Verify Cluster Connection' steps)"
+  command -v aws >/dev/null 2>&1 || die "aws CLI not found"
+  region=${AWS_REGION:-${AWS_DEFAULT_REGION:-us-west-2}}
+  cluster=${EKS_CLUSTER_NAME:-$(aws eks list-clusters --region "$region" --query 'clusters[0]' --output text)}
+  [ -n "$cluster" ] && [ "$cluster" != None ] || die "No EKS cluster in $region. Is this the event's account?"
+  role=$(aws sts get-caller-identity --query Arn --output text |
+    sed -e 's/:sts:/:iam:/' -e 's/:assumed-role\//:role\//' | cut -d/ -f1-2)
+  aws eks create-access-entry --region "$region" --cluster-name "$cluster" --principal-arn "$role" \
+    --type STANDARD >/dev/null 2>&1 || true # it exists already
+  aws eks associate-access-policy --region "$region" --cluster-name "$cluster" --principal-arn "$role" \
+    --policy-arn arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy \
+    --access-scope type=cluster >/dev/null 2>&1 || true
+  aws eks update-kubeconfig --region "$region" --name "$cluster" >/dev/null
+  for _ in $(seq 1 24); do
+    kc get nodes >/dev/null 2>&1 && break
+    sleep 5
+  done
+  kc get nodes >/dev/null 2>&1 || die "kubectl still does not reach $cluster. Do AWS's 'Verify Cluster Connection' page, then this again."
+fi
+gpus() { kubectl get nodes -o jsonpath='{range .items[*]}{.status.allocatable.nvidia\.com/gpu}{"\n"}{end}' | grep -c '^[1-9]' || true; }
+if [ "$(gpus)" = 0 ]; then
+  # The device plugin of the HyperPod Helm chart leaves out G7 nodes (AWS's page has the same patch).
+  say "No node shows its GPU to Kubernetes: adding the G7 types to the NVIDIA device plugin"
+  command -v jq >/dev/null 2>&1 || die "jq not found"
+  kubectl -n kube-system get ds dependencies-nvidia-device-plugin -o json |
+    jq '(.spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[].matchExpressions[] | select(.key=="node.kubernetes.io/instance-type" and .operator=="In") | .values) |= (. + (["ml.g7.2xlarge","ml.g7.8xlarge","ml.g7.12xlarge"] - .))' |
+    kubectl replace -f - >/dev/null
+  for _ in $(seq 1 36); do
+    [ "$(gpus)" = 0 ] || break
+    sleep 5
+  done
+  [ "$(gpus)" != 0 ] || die "Still no GPU after 3 minutes: kubectl -n kube-system get pods | grep nvidia"
+  say "    the GPU is visible"
+fi
 
 if kc get pod "$POD" >/dev/null 2>&1; then
   say "The pod '$POD' exists already: not starting another (to start over: kubectl delete pod $POD)"
