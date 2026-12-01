@@ -129,7 +129,7 @@ if command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
   apt_get() { apt-get -o DPkg::Lock::Timeout=600 -q "$@"; }
   apt_get update
-  apt_get install -y --no-install-recommends python3 python3-venv python3-dev build-essential \
+  apt_get install -y --no-install-recommends python3 python3-venv build-essential \
     curl ca-certificates xz-utils sqlite3 passwd
 fi
 

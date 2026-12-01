@@ -60,6 +60,11 @@ spec:
               -e "s|http://security.ubuntu.com/ubuntu/\?|$mirror/|g" /etc/apt/sources.list.d/ubuntu.sources
             echo "apt: $mirror"
           fi
+          # Every package the pod installs is in Ubuntu's main archive, so fetch only its package lists,
+          # not the much larger community ones (the mirror ran at 70 to 900 kB/s on 2026-12-01).
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sed -i 's/^Components: .*/Components: main/' /etc/apt/sources.list.d/ubuntu.sources
+          fi
           apt-get -q update
           apt-get -q install -y --no-install-recommends curl ca-certificates
           mkdir -p /src
