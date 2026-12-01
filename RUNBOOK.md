@@ -402,10 +402,12 @@ What this mode does not have:
 
 | What you see | Likely cause | What to do |
 |---|---|---|
-| The pod stays `Pending` | Kubernetes sees no free GPU | `kubectl describe pod workshop`. "Insufficient nvidia.com/gpu": the NVIDIA device plugin does not cover this node type, or another pod holds the GPU. |
+| The pod stays `Pending` | Kubernetes sees no free GPU | `kubectl describe pod workshop`. "Insufficient nvidia.com/gpu": the NVIDIA device plugin does not cover this node type (`start.sh` adds the G7 types when no node shows a GPU), or another pod holds the GPU. |
 | The log stops with `nvidia-smi not found` | The pod got no GPU | The same causes as above. |
 | The log stops with "vLLM did not answer" | The driver is too old for the pinned CUDA, or the GPU is too small | `kubectl exec workshop -- tail -50 /opt/workshop/logs/vllm.log`. |
-| The pod is in `Error` | The install failed | `kubectl logs workshop`, fix the cause, `kubectl delete pod workshop`, apply again. |
+| The pod is in `Error` | The install failed | `kubectl logs workshop`, fix the cause, `kubectl delete pod workshop`, then `bootstrap/hyperpod/start.sh NN-name` again. |
+| The kernel picker does not list `fine-tuning-workshop (.venv)` | The list is stale, or `connect.sh` did not finish | Select Kernel > Jupyter Kernel... > the refresh arrow; else run `connect.sh` again. Not conda: it lacks the workshop packages. |
+| `git pull` says the branch has no upstream, or the checkout has no `bootstrap/hyperpod` | The event cloned an older version | `git fetch origin main && git checkout -B main FETCH_HEAD` |
 
 ## Troubleshooting
 

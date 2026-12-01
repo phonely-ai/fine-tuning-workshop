@@ -72,7 +72,7 @@ Needs AWS CLI v2 and credentials for the account.
 |---|---|---|
 | Pool | AWS: one hub machine and N GPU workers | The event |
 | Single machine | One GPU machine runs everything (`bootstrap/single.sh`) | Pilots, dry runs, small groups |
-| HyperPod | One pod on each attendee's own GPU node runs single-machine mode (`bootstrap/hyperpod/`) | Events that give each attendee a cluster. Not yet run on one; no shared room view. |
+| HyperPod | One pod on each attendee's own GPU node runs single-machine mode (`bootstrap/hyperpod/`) | Events that give each attendee a cluster (run on the AWS dry run, 2026-12-01: ready 12 minutes after `start.sh`). No shared room view. |
 | Laptop | Mock models, no GPU, no AWS (`make dev`, `make test`) | Development and tests |
 
 All four run the same code.
