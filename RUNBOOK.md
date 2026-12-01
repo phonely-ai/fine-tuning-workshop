@@ -356,6 +356,60 @@ sudo bash -c 'set -a; . /etc/workshop/hub.env; set +a; /opt/workshop/hub-venv/bi
 sudo bash -c 'set -a; . /etc/workshop/hub.env; set +a; /opt/workshop/hub-venv/bin/python -m workshop_hub.ops smoke'
 ```
 
+## HyperPod mode
+
+For events where each attendee has their own Kubernetes cluster with one GPU node, for example a
+SageMaker HyperPod cluster on EKS with a SageMaker Studio space next to it. One pod on the GPU
+node runs single-machine mode (the API, vLLM and one worker). The notebooks run where `kubectl`
+reaches the cluster, and reach the API through a port-forward.
+
+**Status: written from the single-machine installer and not yet run on a HyperPod cluster.** The
+times below are the single-machine ones.
+
+The cluster must show the GPU to Kubernetes (`nvidia.com/gpu: 1` on one node, at least 32 GB of GPU
+memory) and let pods reach the internet (GitHub, PyPI, Hugging Face, nodejs.org, the Ubuntu
+archive). From a checkout of this repo:
+
+```bash
+kubectl apply -f bootstrap/hyperpod/workshop-pod.yaml   # the first start takes 15 to 25 minutes
+kubectl logs -f workshop                                 # the install; it ends with "Done."
+bootstrap/hyperpod/connect.sh 07-maria                   # notebook environment, port-forward, token
+```
+
+Then open `content/notebooks/00_start_here.ipynb` and choose the kernel `.venv` in the checkout.
+`connect.sh` waits for the pod, so it can run right after the `apply`. Run it again whenever
+notebooks cannot reach the API (the port-forward stops with the pod).
+
+Check it end to end, then run `prepare` before notebook 02 (the same commands as single-machine
+mode, inside the pod), and copy the results next to the notebooks:
+
+```bash
+kubectl exec workshop -- bash -c 'set -a; . /etc/workshop/hub.env; set +a; /opt/workshop/hub-venv/bin/python -m workshop_hub.ops smoke'
+kubectl exec workshop -- bash -c 'set -a; . /etc/workshop/hub.env; set +a; /opt/workshop/hub-venv/bin/python -m workshop_hub.ops prepare --seeds 0'
+kubectl cp workshop:/opt/workshop/results/baselines.json content/data/baselines.json
+```
+
+The last command replaces the sample results in the checkout (`git checkout content/data/baselines.json`
+brings them back). On one GPU `prepare --seeds 0` trains for about 40 minutes and then scores.
+
+What this mode does not have:
+
+- **A room.** Each pod has its own API, so the room view (`http://127.0.0.1:8090/leaderboard` after
+  `connect.sh`), the predictions and the table comparisons show one person only.
+- **Anything kept.** The adapters, the results and the installed software live in the pod. Deleting
+  the pod loses them, and a new pod installs from scratch.
+- **Claude, unless the pod can call Bedrock.** It is mocked by default; the manifest says how to
+  turn the real one on.
+- **A shared GPU.** The pod holds the node's only GPU, so nothing else on the cluster can use it
+  while the pod runs.
+
+| What you see | Likely cause | What to do |
+|---|---|---|
+| The pod stays `Pending` | Kubernetes sees no free GPU | `kubectl describe pod workshop`. "Insufficient nvidia.com/gpu": the NVIDIA device plugin does not cover this node type, or another pod holds the GPU. |
+| The log stops with `nvidia-smi not found` | The pod got no GPU | The same causes as above. |
+| The log stops with "vLLM did not answer" | The driver is too old for the pinned CUDA, or the GPU is too small | `kubectl exec workshop -- tail -50 /opt/workshop/logs/vllm.log`. |
+| The pod is in `Error` | The install failed | `kubectl logs workshop`, fix the cause, `kubectl delete pod workshop`, apply again. |
+
 ## Troubleshooting
 
 | What you see | Likely cause | What to do |
