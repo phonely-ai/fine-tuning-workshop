@@ -21,7 +21,11 @@ spec:
   restartPolicy: Never   # a failed install stays in Error with its log readable
   containers:
     - name: workshop
-      image: public.ecr.aws/docker/library/ubuntu:24.04
+      # Ubuntu 24.04 with the C and C++ build tools already installed (Docker's official buildpack-deps
+      # image, pinned to the digest tested on 2026-12-01), so the hub install's apt step fetches about
+      # ten packages instead of 86. That day the in-Region Ubuntu mirror ran at 60 to 900 kB/s and the
+      # 86 packages took over 15 minutes; this image pulled from ECR Public in 8 seconds.
+      image: public.ecr.aws/docker/library/buildpack-deps:noble@sha256:a4263e5271f82031e7f6697f9ffa0321e70686399465539defaf8b4a3bb3cbb0
       env:
         # Branch, tag or commit of this repo that the pod installs.
         - name: WORKSHOP_REF
