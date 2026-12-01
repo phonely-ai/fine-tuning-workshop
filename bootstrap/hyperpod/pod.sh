@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# bootstrap/hyperpod/pod.sh: what the workshop pod runs once this repo is unpacked in it
+# (bootstrap/hyperpod/workshop-pod.yaml). Run as root.
+#
+#   1. bootstrap/single.sh --no-systemd: the API, vLLM and one GPU worker, all on 127.0.0.1
+#   2. the organisers' adapter archives (src/workshop_hub/event_adapters.sha256) from the GitHub release
+#      at ADAPTERS_URL into /opt/workshop/adapters
+#   3. workshop_hub.ops prepare: checks each archive against its sha256 and publishes it, trains the live
+#      model, checks that every model the notebooks run answers, waits until the GPU holds the preloaded ones
+#
+# Settings: ADAPTERS_URL (default: this repo's release event-adapters-v1).
+set -euo pipefail
+
+say() { printf '%s [pod] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+die() { say "ERROR: $*"; exit 1; }
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/../.." && pwd)
+ADAPTERS_URL=${ADAPTERS_URL:-https://github.com/phonely-ai/fine-tuning-workshop/releases/download/event-adapters-v1}
+SUMS=$ROOT/src/workshop_hub/event_adapters.sha256
+DEST=/opt/workshop/adapters
+[ -f "$SUMS" ] || die "$SUMS not found"
+began=$(date +%s)
+
+say "Step 1 of 3: single-machine mode (bootstrap/single.sh --no-systemd)"
+bash "$ROOT/bootstrap/single.sh" --no-systemd
+
+say "Step 2 of 3: the organisers' adapters from $ADAPTERS_URL"
+mkdir -p "$DEST"
+while read -r _sum file; do
+  file=${file#\*}
+  [ -n "$file" ] || continue
+  if curl -fsSL --retry 5 --retry-delay 3 -o "$DEST/$file.part" "$ADAPTERS_URL/$file"; then
+    mv "$DEST/$file.part" "$DEST/$file"
+    say "    $file"
+  else
+    rm -f "$DEST/$file.part"
+    say "    could not download $file (prepare refuses to go on without a required one)"
+  fi
+done <"$SUMS"
+
+say "Step 3 of 3: prepare (checks and publishes the adapters, trains the live model, checks every model)"
+set -a
+# shellcheck disable=SC1091  # written by bootstrap/hub/install.sh
+. /etc/workshop/hub.env
+set +a
+/opt/workshop/hub-venv/bin/python -m workshop_hub.ops prepare --adapters "$DEST"
+
+say "Done in $((($(date +%s) - began) / 60)) minutes. Connect the notebooks: bootstrap/hyperpod/connect.sh NN-name"

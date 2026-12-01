@@ -1,13 +1,14 @@
 # bootstrap/hyperpod/workshop-pod.yaml: single-machine mode in one pod, for a Kubernetes cluster
 # whose one GPU node belongs to one person (for example a SageMaker HyperPod cluster on EKS).
 #
-#   kubectl apply -f bootstrap/hyperpod/workshop-pod.yaml
+#   bootstrap/hyperpod/start.sh 07-maria      # applies this with WORKSHOP_REF = the checkout's commit,
+#                                             # then connects the notebooks (connect.sh)
 #   kubectl logs -f workshop                  # the install; ends with "Done."
-#   bootstrap/hyperpod/connect.sh 07-maria    # then connect the notebooks to it
 #
-# The pod takes the node's GPU and runs bootstrap/single.sh --no-systemd: the workshop API, vLLM and
-# one worker, all on 127.0.0.1 inside the pod. The first start installs about 10 GB of packages and
-# downloads the base model (15 to 25 minutes), so the pod needs outbound internet.
+# The pod takes the node's GPU and runs bootstrap/hyperpod/pod.sh: bootstrap/single.sh --no-systemd
+# (the workshop API, vLLM and one worker, all on 127.0.0.1 inside the pod), then the organisers'
+# adapters from the GitHub release and workshop_hub.ops prepare. The first start installs about 10 GB
+# of packages and downloads the base model, so the pod needs outbound internet.
 # Everything lives in the pod: deleting it loses the adapters and the results, and a new pod
 # installs again. RUNBOOK.md, "HyperPod mode", has the rest.
 apiVersion: v1
@@ -25,6 +26,15 @@ spec:
         # Branch, tag or commit of this repo that the pod installs.
         - name: WORKSHOP_REF
           value: main
+        # Where pod.sh downloads the organisers' adapter archives (checked against
+        # src/workshop_hub/event_adapters.sha256 before they are published).
+        - name: ADAPTERS_URL
+          value: https://github.com/phonely-ai/fine-tuning-workshop/releases/download/event-adapters-v1
+        # Ubuntu packages from AWS's mirror in the cluster's Region: from a HyperPod pod in us-west-2,
+        # security.ubuntu.com sent 31 KB/s and this mirror 5.9 MB/s (2026-12-01). Used only if it
+        # answers within 5 s; empty keeps Ubuntu's own servers.
+        - name: APT_MIRROR
+          value: http://us-west-2.ec2.archive.ubuntu.com/ubuntu
         # Claude is mocked unless the pod can call Bedrock. For the real one, give the pod AWS
         # credentials that may invoke Claude Haiku 5.5 and uncomment:
         # - name: CLAUDE_BACKEND
@@ -37,12 +47,21 @@ spec:
           set -euo pipefail
           trap 'exit 0' TERM INT
           export DEBIAN_FRONTEND=noninteractive
+          mirror=${APT_MIRROR:-}
+          host=${mirror#*://}
+          host=${host%%/*}
+          if [ -n "$host" ] && [ -f /etc/apt/sources.list.d/ubuntu.sources ] &&
+            timeout 5 bash -c "exec 3<>/dev/tcp/$host/80" 2>/dev/null; then
+            sed -i -e "s|http://archive.ubuntu.com/ubuntu/\?|$mirror/|g" \
+              -e "s|http://security.ubuntu.com/ubuntu/\?|$mirror/|g" /etc/apt/sources.list.d/ubuntu.sources
+            echo "apt: $mirror"
+          fi
           apt-get -q update
           apt-get -q install -y --no-install-recommends curl ca-certificates
           mkdir -p /src
           curl -fsSL --retry 5 "https://github.com/phonely-ai/fine-tuning-workshop/archive/${WORKSHOP_REF}.tar.gz" |
             tar -xz --strip-components=1 -C /src
-          bash /src/bootstrap/single.sh --no-systemd
+          bash /src/bootstrap/hyperpod/pod.sh
           touch /tmp/workshop-ready
           sleep infinity &
           wait $!

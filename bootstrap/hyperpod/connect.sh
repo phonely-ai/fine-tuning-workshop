@@ -8,8 +8,9 @@
 #   NN-name   your workshop username: table number and first name (default 01-attendee)
 #
 # What it does (safe to run again; run it again whenever notebooks cannot reach the API):
-#   1. waits until the pod is ready (its first start installs everything: 15 to 25 minutes)
-#   2. creates .venv in this checkout (Python 3.12, with uv) holding what the notebooks import
+#   1. creates .venv in this checkout (Python 3.12, with uv) holding what the notebooks import
+#   2. waits until the pod is ready (its first start installs everything and prepares the models:
+#      20 to 30 minutes; bootstrap/hyperpod/start.sh starts it)
 #   3. forwards http://127.0.0.1:8090 to the API in the pod (kubectl port-forward, kept running)
 #   4. gets your workshop token from the API and saves it to ~/.workshop/token
 #
@@ -31,7 +32,7 @@ USERNAME=01-attendee
 
 while [ $# -gt 0 ]; do
   case $1 in
-    -h | --help) sed -n '2,17p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,18p' "$0"; exit 0 ;;
     -*) die "unknown argument: $1 (see --help)" ;;
     *) USERNAME=$1 ;;
   esac
@@ -45,32 +46,12 @@ command -v curl >/dev/null 2>&1 || die "curl not found"
 kc() { kubectl ${NAMESPACE:+-n "$NAMESPACE"} "$@"; }
 api_answers() { curl -fsS -o /dev/null --max-time 3 "$API_URL/healthz" 2>/dev/null; }
 
-# ---------------------------------------------------------------- 1. the pod
+# ---------------------------------------------------------------- 1. the notebook environment
 
-say "Step 1 of 4: the pod '$POD'"
-waited=0
-while :; do
-  phase=$(kc get pod "$POD" -o jsonpath='{.status.phase}' 2>/dev/null) ||
-    die "No pod '$POD' here. Start it first: kubectl apply -f bootstrap/hyperpod/workshop-pod.yaml"
-  ready=$(kc get pod "$POD" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
-  [ "$ready" = True ] && break
-  case $phase in
-    Failed | Succeeded) die "The pod stopped ($phase). Read why: kubectl logs $POD. Then delete it and apply the manifest again." ;;
-  esac
-  [ "$waited" -lt "$WAIT_S" ] ||
-    die "The pod is not ready after $WAIT_S s (phase $phase). See: kubectl describe pod $POD; kubectl logs $POD"
-  if [ $((waited % 60)) -eq 0 ]; then
-    last=$(kc logs "$POD" --tail=1 2>/dev/null || true)
-    say "    waiting (${waited}s, phase $phase)${last:+: $last}"
-  fi
-  sleep 10
-  waited=$((waited + 10))
-done
-say "    ready"
-
-# ---------------------------------------------------------------- 2. the notebook environment
-
-say "Step 2 of 4: the notebook environment ($ROOT/.venv)"
+# First, while the pod installs: it needs only this checkout.
+say "Step 1 of 4: the notebook environment ($ROOT/.venv)"
+kc get pod "$POD" >/dev/null 2>&1 ||
+  die "No pod '$POD' here. Start it first: bootstrap/hyperpod/start.sh $USERNAME"
 if ! command -v uv >/dev/null 2>&1; then
   say "    uv missing: installing it with pip"
   python3 -m pip install -q uv || die "Could not install uv. Install it (https://docs.astral.sh/uv/) and run this again."
@@ -81,6 +62,29 @@ PY=$ROOT/.venv/bin/python
 [ -x "$PY" ] || run_uv venv "$ROOT/.venv" --python 3.12
 run_uv pip install --python "$PY" -q -e "$ROOT" pandas matplotlib ipywidgets ipykernel
 "$PY" -c 'import workshop, bankdesk' || die "The workshop packages do not import from $ROOT/.venv"
+
+# ---------------------------------------------------------------- 2. the pod
+
+say "Step 2 of 4: the pod '$POD' (its first start takes 20 to 30 minutes)"
+waited=0
+while :; do
+  phase=$(kc get pod "$POD" -o jsonpath='{.status.phase}' 2>/dev/null) ||
+    die "No pod '$POD' here. Start it first: bootstrap/hyperpod/start.sh $USERNAME"
+  ready=$(kc get pod "$POD" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+  [ "$ready" = True ] && break
+  case $phase in
+    Failed | Succeeded) die "The pod stopped ($phase). Read why: kubectl logs $POD. Then: kubectl delete pod $POD; bootstrap/hyperpod/start.sh $USERNAME" ;;
+  esac
+  [ "$waited" -lt "$WAIT_S" ] ||
+    die "The pod is not ready after $WAIT_S s (phase $phase). See: kubectl describe pod $POD; kubectl logs $POD"
+  if [ $((waited % 60)) -eq 0 ]; then
+    last=$(kc logs "$POD" --tail=1 2>/dev/null | cut -c1-160 || true)
+    say "    waiting (${waited}s, phase $phase)${last:+: $last}"
+  fi
+  sleep 10
+  waited=$((waited + 10))
+done
+say "    ready"
 
 # ---------------------------------------------------------------- 3. the port-forward
 
