@@ -383,6 +383,15 @@ waits for the pod, forwards http://127.0.0.1:8090 to the API in the pod and save
 `bootstrap/hyperpod/connect.sh 07-maria` again whenever notebooks cannot reach the API (the
 port-forward stops with the pod).
 
+**Coding agents.** `connect.sh` also installs Claude Code and OpenAI's Codex CLI for the attendee
+(`bootstrap/hyperpod/agents.sh`: each vendor's installer, into `~/.local/bin`, about 15 seconds and
+900 MB of the space's disk). Nobody is signed in: the attendee opens a new terminal, runs `claude` or
+`codex` in the checkout and signs in with their own account. Both read `AGENTS.md` there, which tells
+the agent how to check the setup, the common fixes, and not to delete the pod without asking. A failed
+install is a warning (the space must reach claude.ai, downloads.claude.ai and chatgpt.com).
+`INSTALL_AGENTS=none bootstrap/hyperpod/start.sh 07-maria` skips it; `claude` or `codex` in place of
+`none` installs one.
+
 The pod (`bootstrap/hyperpod/pod.sh`) runs single-machine mode, downloads the organisers' adapters
 from the release `event-adapters-v1` and runs `prepare` (each archive checked against its sha256,
 the live model trained, every model checked). Measured on the dry run: hub and API up 74 s after the

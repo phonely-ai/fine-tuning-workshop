@@ -14,6 +14,7 @@ MANIFEST = HERE / "workshop-pod.yaml"
 CONNECT = HERE / "connect.sh"
 START = HERE / "start.sh"
 POD_SCRIPT = HERE / "pod.sh"
+AGENTS = HERE / "agents.sh"
 BIN = Path(sys.executable).parent
 
 
@@ -63,7 +64,7 @@ def test_pod_script_installs_then_fetches_the_adapters_then_prepares():
     assert len(sums) == 12  # six archives: sha256 and name
 
 
-@pytest.mark.parametrize("script", [CONNECT, START, POD_SCRIPT], ids=lambda p: p.name)
+@pytest.mark.parametrize("script", [CONNECT, START, POD_SCRIPT, AGENTS], ids=lambda p: p.name)
 def test_scripts_pass_shellcheck(script):
     exe = BIN / "shellcheck"
     found = str(exe) if exe.exists() else shutil.which("shellcheck")
@@ -114,3 +115,64 @@ def test_connect_help_and_username_check_need_no_cluster():
     r = subprocess.run(["bash", str(CONNECT), "Maria"], capture_output=True, text=True, env=env, check=False)
     assert r.returncode == 1
     assert "not a workshop username" in r.stderr
+
+
+def run_agents(home: Path, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+    base = {"PATH": "/usr/bin:/bin", "HOME": str(home)}
+    return subprocess.run(["bash", str(AGENTS), *args], capture_output=True, text=True, env=base | env, check=False)
+
+
+def fake_installer(path: Path, command: str) -> str:
+    """A stand-in for a vendor's installer: it puts an executable in ~/.local/bin, as theirs do."""
+    path.write_text(f'mkdir -p "$HOME/.local/bin"\nprintf "#!/bin/sh\\n" >"$HOME/.local/bin/{command}"\n'
+                    f'chmod +x "$HOME/.local/bin/{command}"\n')
+    return path.as_uri()
+
+
+def test_agents_installs_both_once_and_puts_them_on_the_path(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    urls = {"CLAUDE_INSTALL_URL": fake_installer(tmp_path / "claude.sh", "claude"),
+            "CODEX_INSTALL_URL": fake_installer(tmp_path / "codex.sh", "codex")}
+    r = run_agents(home, **urls)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert os.access(home / ".local/bin/claude", os.X_OK)
+    assert os.access(home / ".local/bin/codex", os.X_OK)
+    assert "AGENTS.md" in r.stdout
+    bashrc = (home / ".bashrc").read_text()
+    assert bashrc.count(".local/bin") == 1
+    # Again: nothing is downloaded (the URLs are gone) and .bashrc gets no second line.
+    r = run_agents(home, CLAUDE_INSTALL_URL="file:///nonexistent", CODEX_INSTALL_URL="file:///nonexistent")
+    assert r.returncode == 0
+    assert r.stdout.count("installed already") == 2
+    assert (home / ".bashrc").read_text() == bashrc
+
+
+def test_agents_never_fails_the_caller_and_can_be_skipped(tmp_path):
+    """connect.sh runs it: an installer that cannot be fetched, or that fails, is a warning."""
+    broken = tmp_path / "broken.sh"
+    broken.write_text("echo no network >&2\nexit 7\n")
+    r = run_agents(tmp_path, CLAUDE_INSTALL_URL="file:///nonexistent", CODEX_INSTALL_URL=broken.as_uri())
+    assert r.returncode == 0
+    assert r.stdout.count("could not install it") == 2
+    assert "no network" in r.stdout
+    assert not (tmp_path / ".local").exists()
+    assert not (tmp_path / ".bashrc").exists()
+    # One only, and none (as INSTALL_AGENTS=none in front of start.sh or connect.sh).
+    r = run_agents(tmp_path, "codex", CLAUDE_INSTALL_URL="file:///nonexistent", CODEX_INSTALL_URL=broken.as_uri())
+    assert "Claude Code" not in r.stdout
+    r = run_agents(tmp_path, INSTALL_AGENTS="none", CODEX_INSTALL_URL=broken.as_uri())
+    assert (r.returncode, r.stdout) == (0, "")
+    r = run_agents(tmp_path, "--help")
+    assert r.returncode == 0
+    assert "CODEX_INSTALL_URL" in r.stdout  # the whole header, down to the settings
+    assert run_agents(tmp_path, "cursor").returncode == 2
+
+
+def test_agents_md_is_what_both_agents_read_and_connect_installs_them():
+    assert (REPO / "CLAUDE.md").is_symlink()
+    assert os.readlink(REPO / "CLAUDE.md") == "AGENTS.md"
+    assert "bootstrap/hyperpod/connect.sh" in (REPO / "AGENTS.md").read_text()
+    text = CONNECT.read_text()
+    # After the notebook environment, before the wait for the pod, and never fatal.
+    assert text.index("ipykernel install") < text.index('"$HERE/agents.sh" || true') < text.index("2. the pod")

@@ -143,6 +143,7 @@ changes (including `src/bankdesk/`). People already working pull new notebooks w
 | `content/` | The notebooks, written by `content/build_notebooks.py` (never edit the `.ipynb` files), and the synthetic data. |
 | `dev/`, `tests/` | Laptop dev mode (mock LLM and worker) and tests. |
 | `RUNBOOK.md`, `SPEC.md` | Running the event; how the parts fit together. |
+| `AGENTS.md` | What an attendee's coding agent (Claude Code, Codex; installed by `bootstrap/hyperpod/agents.sh`) reads: how to check the setup, the common fixes, the rules. `CLAUDE.md` links to it. |
 
 ## Development
 
