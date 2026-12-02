@@ -24,6 +24,7 @@ attendee browser ──HTTPS──▶ CloudFront ──HTTP 8000──▶ hub ma
 | `bootstrap/hub/install.sh` | Sets up the hub machine (runs at first boot; `update-hub` and `content` run it again). |
 | `bootstrap/worker/install.sh` | Sets up a GPU worker (runs at first boot). |
 | `bootstrap/single.sh` | One GPU machine runs everything (pilots, dry runs, small groups). |
+| `bootstrap/image/` | Optional prepared images with the install already done: the pod image (`build.sh`), the worker AMI (`bake-ami.sh`), and the S3 copy for machines without ECR access (`fast-pull.sh`, `public-access.sh`). See "Prepared images". |
 | `src/workshop_hub/` | JupyterHub config, the login rule, what happens before each JupyterLab starts, and the on-hub operator commands (`python -m workshop_hub.ops`). |
 
 **Network.** Only CloudFront reaches the hub (port 8000, from the CloudFront origin-facing
@@ -66,6 +67,7 @@ screenshots.
 | GPU capacity | Optional: an On-Demand Capacity Reservation for the workers' type and AZ (`CAPACITY_RESERVATION_ID`). Without one, workers launch only if the AZs have free capacity. | `preflight` |
 | Bedrock | Model access to Claude Haiku 5.5 in the region, and enough tokens per minute for the room. | `preflight` makes one real call |
 | Other | 1 Elastic IP, 1 CloudFront distribution (a new account may need verification first). | the deploy |
+| Prepared images | Optional. A worker AMI needs a subnet with outbound internet for the bake. A pod image needs an ECR repository (`build.sh` creates it) that every cluster using it may pull from: attendees' clusters in other AWS accounts need a repository policy that allows their accounts. | nothing: `start.sh` falls back to the standard image |
 
 ## Commands
 
@@ -105,6 +107,11 @@ screenshots.
 Then log in through the hub URL as a test attendee (`99-test`), open a notebook and run it.
 Open a terminal in JupyterLab and check that `curl -m 3 http://169.254.169.254/` fails (the
 metadata service is blocked). Note how long the workers take to become healthy.
+
+Optional, for faster workers: bake a worker AMI (`bootstrap/image/bake-ami.sh`, see "Prepared images"),
+put its `WORKER_AMI_ID=ami-...` into `workshop.env` and deploy again. A stack that is already running
+uses it only for new workers: `./workshop scale 0`, then `./workshop scale N`. How fast workers from the
+AMI become healthy has not been measured yet: note it here.
 
 Leave it up or `./workshop destroy` (keep the bucket) until the day before.
 
@@ -282,6 +289,10 @@ and exits with status 1.
 If you reserved GPU capacity for the event, cancel the reservation: it bills until it ends or is
 cancelled, used or not.
 
+If you used prepared images: `bootstrap/image/public-access.sh off` if the bucket was made public,
+then delete what `destroy --all` does not know about: the images in the ECR repository, the baked AMI
+(`aws ec2 deregister-image`) and its EBS snapshot, and the image tar and model copy in the S3 bucket.
+
 ## Changing sizes
 
 Edit `workshop.env` and run `./workshop deploy`:
@@ -415,12 +426,22 @@ the live model trained, every model checked). Measured on the dry run: hub and A
 pod started, vLLM answering at 6.5 minutes, the six adapters downloaded in 18 s, ready at about 12
 minutes. `kubectl logs -f workshop` shows the install.
 
+**Starting from the prepared image.** `WORKSHOP_IMAGE=<ref> bootstrap/hyperpod/start.sh 07-maria`
+starts the pod from an image that already holds the packages, the base model and the organisers'
+adapter archives (`bootstrap/image/build.sh` prints the `WORKSHOP_IMAGE=` line; see "Prepared images").
+The pod runs the same scripts, which find that work done and skip it. `prepare` still trains the live
+model, so the pod is never ready at once. If the cluster cannot pull the image (`ErrImagePull`,
+`ImagePullBackOff` or `InvalidImageName` within the first minute), `start.sh` says so, deletes the pod and
+starts it from the standard image: the full install, about 12 minutes. A slow pull is left alone.
+Without `WORKSHOP_IMAGE` nothing changes. The start-up time from the image has not been measured yet.
+
 What this mode does not have:
 
 - **A room.** Each pod has its own API, so the room view (`http://127.0.0.1:8090/leaderboard` after
   `connect.sh`), the predictions and the table comparisons show one person only.
 - **Anything kept.** The adapters, the results and the installed software live in the pod. Deleting
-  the pod loses them, and a new pod installs from scratch.
+  the pod loses them, and a new pod installs from scratch (from the prepared image, only what the
+  image does not hold; the attendee's trained adapters and results are gone either way).
 - **Claude, unless the pod can call Bedrock.** It is mocked by default; the manifest says how to
   turn the real one on.
 - **A shared GPU.** The pod holds the node's only GPU, so nothing else on the cluster can use it
@@ -431,9 +452,69 @@ What this mode does not have:
 | The pod stays `Pending` | Kubernetes sees no free GPU | `kubectl describe pod workshop`. "Insufficient nvidia.com/gpu": the NVIDIA device plugin does not cover this node type (`start.sh` adds the G7 types when no node shows a GPU), or another pod holds the GPU. |
 | The log stops with `nvidia-smi not found` | The pod got no GPU | The same causes as above. |
 | The log stops with "vLLM did not answer" | The driver is too old for the pinned CUDA, or the GPU is too small | `kubectl exec workshop -- tail -50 /opt/workshop/logs/vllm.log`. |
+| `start.sh` says it "cannot pull" the image and starts from the standard image | The cluster cannot reach the ECR repository, or is not allowed to pull from it | Nothing, for this attendee: the pod installs as usual (about 12 minutes). For the next ones: the repository policy ("What AWS must provide"), or leave `WORKSHOP_IMAGE` unset. |
 | The pod is in `Error` | The install failed | `kubectl logs workshop`, fix the cause, `kubectl delete pod workshop`, then `bootstrap/hyperpod/start.sh NN-name` again. |
 | The kernel picker does not list `fine-tuning-workshop (.venv)` | The list is stale, or `connect.sh` did not finish | Select Kernel > Jupyter Kernel... > the refresh arrow; else run `connect.sh` again. Not conda: it lacks the workshop packages. |
 | `git pull` says the branch has no upstream, or the checkout has no `bootstrap/hyperpod` | The event cloned an older version | `git fetch origin main && git checkout -B main FETCH_HEAD` |
+
+## Prepared images
+
+Optional. Each one does part of the install ahead of time, so a machine reaches the working state
+sooner. The start-up scripts are the same with or without them: they skip what is already there.
+Training is not affected: `prepare` still trains the live model on every machine.
+
+**Pod image (HyperPod mode).** `bootstrap/image/build.sh` builds `bootstrap/image/Dockerfile` from
+the same base image as `bootstrap/hyperpod/workshop-pod.yaml`, adding the worker environment (about
+10 GB of wheels), the base model, the six organiser adapter archives (each checked against its sha256)
+and the hub's system packages, Node.js, proxy and both Python environments. It holds no content and no
+tokens. It pushes to a private ECR repository, which it creates if missing (`IMAGE_REGION`, default
+`us-west-2`; `IMAGE_REPO`, default `fine-tuning-workshop`; tag: the first 12 characters of HEAD), and
+prints `WORKSHOP_IMAGE=<registry>/<repo>@<digest>` as its last line: give that to `start.sh`.
+
+```bash
+bootstrap/image/build.sh                       # needs docker buildx and AWS credentials for the repository
+BAKE_MODEL=0 bootstrap/image/build.sh          # leave a part out: BAKE_WORKER, BAKE_MODEL, BAKE_ADAPTERS, BAKE_HUB
+PUSH=0 bootstrap/image/build.sh                # a local image only, no AWS call
+```
+
+The image is linux/amd64 only; on an ARM laptop the build runs under emulation and is slow. Build it
+from a commit that is on GitHub: the pod still downloads this checkout's commit at start-up.
+
+**Worker AMI (pool mode).** `bootstrap/image/bake-ami.sh` starts one GPU instance (`INSTANCE_TYPE`,
+default g7.4xlarge) from the AWS Deep Learning Base AMI, runs `bootstrap/worker/install.sh --no-start`
+at `WORKSHOP_REF` (default HEAD; it must be on GitHub), stops the instance, images it and terminates it:
+about 10 to 20 minutes. The services are disabled and `worker.env` removed before the image is taken;
+the stack's user data starts them with the event's settings.
+
+```bash
+AWS_REGION=us-west-2 SUBNET_ID=subnet-... bootstrap/image/bake-ami.sh    # last line: WORKER_AMI_ID=ami-...
+DRY_RUN=1 AWS_REGION=us-west-2 SUBNET_ID=subnet-... bootstrap/image/bake-ami.sh   # print, call nothing
+```
+
+Put `WORKER_AMI_ID` into `workshop.env` ("A week before"). If the bake fails, the instance is left
+stopped with its console log printed, and the script prints the command that terminates it.
+
+**Image and model from S3 (`fast-pull.sh`).** For a fresh EC2 instance that runs the image itself
+(`docker` or containerd): it pulls the model-free image (built with `BAKE_MODEL=0`) and copies the base
+model from an S3 bucket into `/opt/workshop/hf` at the same time, which is faster than one large image
+pull. Mount that directory into the container. `--public` fetches both anonymously (the image as a tar
+in the bucket, checked against its `.sha256`) for people without an AWS account or ECR access; this
+needs the bucket opened with `public-access.sh`. The script's header lists the instance settings that
+make it fast (gp3 throughput, an S3 gateway endpoint, the instance role) and the bucket layout it
+expects. Uploading the model and the image tar to the bucket is done by hand: no script in the repo
+does it yet.
+
+```bash
+bootstrap/image/fast-pull.sh --dry-run              # print the commands, call nothing
+sudo bootstrap/image/fast-pull.sh                   # ECR and private S3 (instance role)
+sudo bootstrap/image/fast-pull.sh --public          # anonymous S3, while the bucket is public
+```
+
+**Opening the bucket (`public-access.sh`).** `bootstrap/image/public-access.sh on|off|status`
+(`BUCKET`, `AWS_REGION`). `on` lets anyone read and list every object in the bucket, so keep nothing
+else in it. Turn it `off` as soon as everyone has what they need, and at the latest after the event
+("After"). If the account's own Block Public Access blocks public policies, `on` fails and the account
+setting is left alone.
 
 ## Troubleshooting
 

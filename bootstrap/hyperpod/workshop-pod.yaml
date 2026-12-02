@@ -60,8 +60,10 @@ spec:
               -e "s|http://security.ubuntu.com/ubuntu/\?|$mirror/|g" /etc/apt/sources.list.d/ubuntu.sources
             echo "apt: $mirror"
           fi
-          apt-get -q update
-          apt-get -q install -y --no-install-recommends curl ca-certificates
+          if ! command -v curl >/dev/null 2>&1; then
+            apt-get -q update
+            apt-get -q install -y --no-install-recommends curl ca-certificates
+          fi
           mkdir -p /src
           curl -fsSL --retry 5 "https://github.com/phonely-ai/fine-tuning-workshop/archive/${WORKSHOP_REF}.tar.gz" |
             tar -xz --strip-components=1 -C /src
