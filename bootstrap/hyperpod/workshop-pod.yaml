@@ -5,12 +5,16 @@
 #                                             # then connects the notebooks (connect.sh)
 #   kubectl logs -f workshop                  # the install; ends with "Done."
 #
-# The pod takes the node's GPU and runs bootstrap/hyperpod/pod.sh: bootstrap/single.sh --no-systemd
-# (the workshop API, vLLM and one worker, all on 127.0.0.1 inside the pod), then the organisers'
-# adapters from the GitHub release and workshop_hub.ops prepare. The first start installs about 10 GB
-# of packages and downloads the base model, so the pod needs outbound internet.
+# The pod takes the node's GPU and runs bootstrap/hyperpod/pod.sh. Its first step downloads the
+# already-installed packages and the base model from our public S3 bucket (no credentials; what
+# bootstrap/image/payload.lock pins, checked by sha256), so the install that follows finds its work done.
+# When the bucket cannot be used the log says "the standard install follows" and the pod installs
+# everything as before (about 10 GB of packages and the model from Hugging Face), just slower: not an
+# error. PAYLOAD_PREFETCH below turns the download off. Then pod.sh runs bootstrap/single.sh
+# --no-systemd (the workshop API, vLLM and one worker, all on 127.0.0.1 inside the pod), the organisers'
+# adapters from the GitHub release and workshop_hub.ops prepare. The pod needs outbound internet.
 # Everything lives in the pod: deleting it loses the adapters and the results, and a new pod
-# installs again. RUNBOOK.md, "HyperPod mode", has the rest.
+# starts over. RUNBOOK.md, "HyperPod mode", has the rest.
 apiVersion: v1
 kind: Pod
 metadata:
@@ -34,6 +38,11 @@ spec:
         # src/workshop_hub/event_adapters.sha256 before they are published).
         - name: ADAPTERS_URL
           value: https://github.com/phonely-ai/fine-tuning-workshop/releases/download/event-adapters-v1
+        # The prebuilt install and the base model from the public S3 bucket, downloaded before the
+        # installers run (bootstrap/hyperpod/prefetch.sh). "off" skips that and installs everything
+        # from the package indexes and Hugging Face, as before. The pod log prints the seconds spent.
+        - name: PAYLOAD_PREFETCH
+          value: "on"
         # Ubuntu packages from AWS's mirror in the cluster's Region: from a HyperPod pod in us-west-2,
         # security.ubuntu.com sent 31 KB/s and this mirror 5.9 MB/s (2026-12-01). Used only if it
         # answers within 5 s; empty keeps Ubuntu's own servers.
