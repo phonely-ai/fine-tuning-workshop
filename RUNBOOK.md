@@ -426,14 +426,15 @@ the live model trained, every model checked). Measured on the dry run: hub and A
 pod started, vLLM answering at 6.5 minutes, the six adapters downloaded in 18 s, ready at about 12
 minutes. `kubectl logs -f workshop` shows the install.
 
-**Starting from the prepared image.** `WORKSHOP_IMAGE=<ref> bootstrap/hyperpod/start.sh 07-maria`
-starts the pod from an image that already holds the packages, the base model and the organisers'
-adapter archives (`bootstrap/image/build.sh` prints the `WORKSHOP_IMAGE=` line; see "Prepared images").
+**Starting from the prepared image.** `start.sh` starts the pod from the organisers' prepared image
+(`PREPARED_IMAGE` in `start.sh`), which already holds the packages, the base model and the organisers'
+adapter archives. `WORKSHOP_IMAGE=<ref>` picks another (`bootstrap/image/build.sh` prints the
+`WORKSHOP_IMAGE=` line; see "Prepared images"); `WORKSHOP_IMAGE=` (empty) starts from the standard image.
 The pod runs the same scripts, which find that work done and skip it. `prepare` still trains the live
 model, so the pod is never ready at once. If the cluster cannot pull the image (`ErrImagePull`,
 `ImagePullBackOff` or `InvalidImageName` within the first minute), `start.sh` says so, deletes the pod and
 starts it from the standard image: the full install, about 12 minutes. A slow pull is left alone.
-Without `WORKSHOP_IMAGE` nothing changes. The start-up time from the image has not been measured yet.
+The start-up time from the image has not been measured yet.
 
 What this mode does not have:
 
@@ -452,7 +453,7 @@ What this mode does not have:
 | The pod stays `Pending` | Kubernetes sees no free GPU | `kubectl describe pod workshop`. "Insufficient nvidia.com/gpu": the NVIDIA device plugin does not cover this node type (`start.sh` adds the G7 types when no node shows a GPU), or another pod holds the GPU. |
 | The log stops with `nvidia-smi not found` | The pod got no GPU | The same causes as above. |
 | The log stops with "vLLM did not answer" | The driver is too old for the pinned CUDA, or the GPU is too small | `kubectl exec workshop -- tail -50 /opt/workshop/logs/vllm.log`. |
-| `start.sh` says it "cannot pull" the image and starts from the standard image | The cluster cannot reach the ECR repository, or is not allowed to pull from it | Nothing, for this attendee: the pod installs as usual (about 12 minutes). For the next ones: the repository policy ("What AWS must provide"), or leave `WORKSHOP_IMAGE` unset. |
+| `start.sh` says it "cannot pull" the image and starts from the standard image | The cluster cannot reach the ECR repository, or is not allowed to pull from it | Nothing, for this attendee: the pod installs as usual (about 12 minutes). For the next ones: the repository policy ("What AWS must provide"), or `WORKSHOP_IMAGE=` (empty) to skip the attempt. |
 | The pod is in `Error` | The install failed | `kubectl logs workshop`, fix the cause, `kubectl delete pod workshop`, then `bootstrap/hyperpod/start.sh NN-name` again. |
 | The kernel picker does not list `fine-tuning-workshop (.venv)` | The list is stale, or `connect.sh` did not finish | Select Kernel > Jupyter Kernel... > the refresh arrow; else run `connect.sh` again. Not conda: it lacks the workshop packages. |
 | `git pull` says the branch has no upstream, or the checkout has no `bootstrap/hyperpod` | The event cloned an older version | `git fetch origin main && git checkout -B main FETCH_HEAD` |
@@ -469,7 +470,8 @@ the same base image as `bootstrap/hyperpod/workshop-pod.yaml`, adding the worker
 and the hub's system packages, Node.js, proxy and both Python environments. It holds no content and no
 tokens. It pushes to a private ECR repository, which it creates if missing (`IMAGE_REGION`, default
 `us-west-2`; `IMAGE_REPO`, default `fine-tuning-workshop`; tag: the first 12 characters of HEAD), and
-prints `WORKSHOP_IMAGE=<registry>/<repo>@<digest>` as its last line: give that to `start.sh`.
+prints `WORKSHOP_IMAGE=<registry>/<repo>@<digest>` as its last line: give that to `start.sh`, or make it
+the default by putting it into `PREPARED_IMAGE` in `bootstrap/hyperpod/start.sh`.
 
 ```bash
 bootstrap/image/build.sh                       # needs docker buildx and AWS credentials for the repository

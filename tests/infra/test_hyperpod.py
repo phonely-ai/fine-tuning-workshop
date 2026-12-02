@@ -177,3 +177,11 @@ def test_agents_md_is_what_both_agents_read_and_connect_installs_them():
     text = CONNECT.read_text()
     # After the notebook environment, before the wait for the pod, and never fatal.
     assert text.index("ipykernel install") < text.index('"$HERE/agents.sh" || true') < text.index("2. the pod")
+
+
+def test_start_defaults_to_the_prepared_image_and_empty_keeps_the_manifest():
+    text = START.read_text()
+    image = next(x.split("=", 1)[1] for x in text.splitlines() if x.startswith("PREPARED_IMAGE="))
+    assert "/fine-tuning-workshop@sha256:" in image  # pinned by digest, as build.sh prints it
+    # Unset takes the prepared image; set to empty (WORKSHOP_IMAGE=) keeps the manifest's image.
+    assert "WORKSHOP_IMAGE=${WORKSHOP_IMAGE-$PREPARED_IMAGE}" in text

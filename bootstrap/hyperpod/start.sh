@@ -14,8 +14,9 @@
 #
 # Settings: NAMESPACE (kubectl's current one), and connect.sh's (LOCAL_PORT, WAIT_S,
 # WORKSHOP_STATE_DIR). WORKSHOP_IMAGE: an image that already holds the packages and the base model
-# (bootstrap/image/build.sh prints it as WORKSHOP_IMAGE=...); empty keeps the manifest's image. A
-# cluster that cannot pull it starts the pod from the manifest's image instead. The pod is always named workshop.
+# (bootstrap/image/build.sh prints it as WORKSHOP_IMAGE=...); default: the organisers' prepared image
+# below; WORKSHOP_IMAGE= (empty) keeps the manifest's image. A cluster that cannot pull it starts the pod
+# from the manifest's image instead. The pod is always named workshop.
 set -euo pipefail
 
 say() { printf '%s [hyperpod] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
@@ -25,9 +26,13 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 POD=${POD:-workshop}
 REPO_URL=${REPO_URL:-https://github.com/phonely-ai/fine-tuning-workshop}
+# The organisers' prepared image (bootstrap/image/build.sh). Clusters in other AWS accounts pull it only
+# when the ECR repository's policy allows their account; otherwise the fallback below starts the standard image.
+PREPARED_IMAGE=921432330840.dkr.ecr.us-west-2.amazonaws.com/fine-tuning-workshop@sha256:ba2e2e6a43931691c91dfaa634dd326bd5c8d33d04076810f9dcf624fe9f5d7a
+WORKSHOP_IMAGE=${WORKSHOP_IMAGE-$PREPARED_IMAGE}
 
 case ${1:-} in
-  -h | --help) sed -n '2,18p' "$0"; exit 0 ;;
+  -h | --help) sed -n '2,19p' "$0"; exit 0 ;;
 esac
 [ $# -eq 1 ] || die "Usage: bootstrap/hyperpod/start.sh NN-name (your table number and first name, for example 07-maria)"
 [[ $1 =~ ^[0-9]{2}-[a-z][a-z0-9]{1,15}$ ]] ||
