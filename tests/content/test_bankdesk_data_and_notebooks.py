@@ -103,14 +103,12 @@ def _in_order(text: str, steps: tuple[str, ...]) -> None:
     assert [text.index(s) for s in steps] == sorted(text.index(s) for s in steps)
 
 
-def test_notebook_00_names_the_playbook_starts_run_1_shows_the_ladder_then_scores_one_call():
+def test_notebook_00_names_the_playbook_starts_run_1_then_scores_one_call():
     nb00 = " ".join(c.source for c in _builder().NB00)
     _in_order(nb00, ("the playbook for beating a frontier model with an open one",
                      "serves more callers than Claude Haiku 5.5",
                      "audit.headline()", "audit.setup()",
-                     "code checks", 'RUN1 = audit.start_run("run 1")', "## The ladder: where should a behaviour live?",
-                     *(f"| {name} | {line} |" for _, name, line in audit.RUNGS),
-                     "Tell the model at the moment it decides", "## The first level",
+                     "code checks", 'RUN1 = audit.start_run("run 1")', "## The first level",
                      "audit.ledger_call()", "audit.show_call(CALL)",
                      "of 50 practice calls, 35 come from callers the bank may help",
                      "audit.score_the_right_thing()", "01_the_labels"))
@@ -137,19 +135,18 @@ def test_notebook_01_is_experiment_1_the_labels_the_prompt_then_your_own_model()
 def test_notebook_02_finds_the_break_runs_the_refusal_contest_and_decides_run_2():
     nb02 = " ".join(c.source for c in _builder().NB02)
     _in_order(nb02, ('RUN1 = audit.start_run("run 1")', 'RUN2 = audit.start_run("run 2")',
-                     "audit.predict_patch_breaks(BREAKS, RUN2)",
                      "## Experiment 2. Code checks and tool descriptions against training",
                      "MINE = audit.working_model(RUN1)", "audit.run_pair(MINE, caller_wording=audit.UNSEEN)",
                      "audit.invented_calls(UNSEEN)",
-                     "audit.show_tool_examples()", 'audit.vote("code-check-fixes-it"', '("R", "unseen + code check")',
+                     "audit.show_tool_examples()", '("R", "unseen + code check")',
                      '("R", "unseen + no examples")',
                      "## Experiment 3, part one. Code around the model: the tool's reply at the moment the model decides",
                      "audit.retry_calls(UNSEEN)", "audit.show_refusal(RETRY.flagged[0])",
-                     "audit.predict_refusal(COMPLETED, ADD)", "MY_REFUSAL = (",
+                     "MY_REFUSAL = (",
                      "audit.refusal_pair(MY_REFUSAL", 'audit.post_result("refusal", REFUSAL, notes=MY_REFUSAL)',
-                     'audit.lever_table("refusal message")', "without any training",
+                     "**Challenge (optional):**", 'audit.lever_table("refusal message")', "without any training",
                      "## One failure, four places to fix it",
-                     "audit.predict_rl_retries(RETRIES)", "The recipe, in three lines", "audit.one_failure_four_rungs()",
+                     "audit.one_failure_four_rungs()",
                      "audit.vote_ship_fix(SHIP_FIX, WHY)",
                      "## Experiment 3, part two. Training on examples (SFT): coverage, and what a patch breaks",
                      "audit.evaluate_run2(RUN2)",
@@ -158,6 +155,8 @@ def test_notebook_02_finds_the_break_runs_the_refusal_contest_and_decides_run_2(
     first_cell = next(c.source for c in _builder().NB02 if c.cell_type == "code")
     assert 'start_run("run 2")' in first_cell and "working_model" not in first_cell and ".agent(" not in first_cell
     assert "PATCH =" not in nb02 and "pick=" not in nb02 and "instinct" not in nb02
+    for gone in ("BREAKS", "CODE_CHECK_FIXES_IT", "COMPLETED", "RETRIES", "**Predict.**"):
+        assert gone not in nb02, gone
     assert f"After {audit.RUN2_WAIT} minutes the organisers' stored result" in " ".join(nb02.split())
     # The refusal to rewrite is written out in the cell, word for word the bank's (no variable to look up).
     cell = next(c.source for c in _builder().NB02 if "MY_REFUSAL = (" in c.source)

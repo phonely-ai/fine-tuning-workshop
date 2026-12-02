@@ -49,18 +49,13 @@ TABLE_SIZE = 4
 # attendees add the organisers' retry line to the bank's refusal, odd attendees a sentence of their own.
 REWRITE = '")  # Your turn: rewrite this text'
 ANSWERS = {
-    "even": [('BREAKS = ""', 'BREAKS = "more hang-ups on ordinary calls"'),
-             ('CODE_CHECK_FIXES_IT = ""', 'CODE_CHECK_FIXES_IT = "no"'),
-             ("COMPLETED = None", "COMPLETED = 10"), ('ADD = ""', 'ADD = "call transfer_money again"'),
-             (REWRITE, '" + audit.RETRY_LINE)' + REWRITE.removeprefix('")')),
-             ("RETRIES = None", "RETRIES = 20"), ('SHIP_FIX = ""', 'SHIP_FIX = "tool reply"'),
+    "even": [(REWRITE, '" + audit.RETRY_LINE)' + REWRITE.removeprefix('")')),
+             ('SHIP_FIX = ""', 'SHIP_FIX = "tool reply"'),
              ('WHY = ""', 'WHY = "free and instant"'), ('DECISION = ""', 'DECISION = "ship"'),
              ('RUNG = ""', 'RUNG = "check"'), ('FIX = ""', 'FIX = "refuse a second identical transfer in one call"'),
              ('TEST = ""', 'TEST = "an authorised second transfer still goes through"')],
-    "odd": [('BREAKS = ""', 'BREAKS = "nothing"'), ('CODE_CHECK_FIXES_IT = ""', 'CODE_CHECK_FIXES_IT = "yes"'),
-            ("COMPLETED = None", "COMPLETED = 25"), ('ADD = ""', 'ADD = "nothing"'),
-            (REWRITE, " Once the code is verified, make the transfer." + REWRITE),
-            ("RETRIES = None", "RETRIES = 52"), ('SHIP_FIX = ""', 'SHIP_FIX = "RL"'),
+    "odd": [(REWRITE, " Once the code is verified, make the transfer." + REWRITE),
+            ('SHIP_FIX = ""', 'SHIP_FIX = "RL"'),
             ('WHY = ""', 'WHY = "fixes it without a sentence"'), ('DECISION = ""', 'DECISION = "do not ship"'),
             ('RUNG = ""', 'RUNG = "data"'), ('FIX = ""', 'FIX = "train on calls with follow-up questions"'),
             ('TEST = ""', 'TEST = "a second transfer the caller asks for"')],

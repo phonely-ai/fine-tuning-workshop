@@ -26,7 +26,7 @@ def test_every_answer_the_rehearsal_types_still_finds_its_cell():
         for old, new in rr.ANSWERS[side]:
             assert old in sources, (side, old)
     assert 'DECISION = "ship"' in rr._answered('DECISION = ""  # Your table\'s call', 0)
-    assert 'BREAKS = "nothing"' in rr._answered('BREAKS = ""  # Your turn', 1)
+    assert 'SHIP_FIX = "RL"' in rr._answered('SHIP_FIX = ""  # Your turn', 1)
     assert 'RUNG = "check"' in rr._answered('RUNG = ""  # Your turn', 0)
     assert [rr.is_late(i, "odd") for i in range(3)] == [False, True, False] and rr.is_late(0, "all")
 

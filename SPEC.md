@@ -383,8 +383,7 @@ about the workshop task: `bankdesk` turns logged calls into this format.
   until `./workshop release-notebooks` would go to `content/held/notebooks/`, optional ones to
   `content/extras/`; there are none now. `content/build_notebooks.py` writes all of them; never edit the
   `.ipynb` files.
-- Prediction questions the notebooks use: `patch-breaks-narrow`, `patch-breaks-mixed`, `code-check-fixes-it`, `refusal-completed-of-30`,
-  `refusal-what-to-add`, `rl-retries`, `ship-fix` and `ship-fix-why` (notebook 02), and `capstone-rung`,
+- Prediction questions the notebooks use: `ship-fix` and `ship-fix-why` (notebook 02, optional), and `capstone-rung`,
   `capstone-fix`, `capstone-test` (notebook 03; rungs are taken from loose words, text answers keep 64 characters). Leaderboard recipes the notebooks post:
   `run1-relabel` (run 1 trains on relabelled logs for everyone), `refusal` and `run2-narrow`, `run2-mixed` (each with
   both arms' numbers; posts after run 1 still carry `arm_relabel`).
