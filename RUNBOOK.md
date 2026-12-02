@@ -426,6 +426,39 @@ the live model trained, every model checked). Measured on the dry run: hub and A
 pod started, vLLM answering at 6.5 minutes, the six adapters downloaded in 18 s, ready at about 12
 minutes. `kubectl logs -f workshop` shows the install.
 
+**Prebuilt install (the default).** Before the installers run, the pod downloads the already-installed packages
+and the base model from our public S3 bucket (`bootstrap/hyperpod/prefetch.sh`, step 0 of `pod.sh`). No
+credentials and no AWS CLI are involved: the pod fetches `payload/<tag>/manifest.txt` and the gzip parts it lists
+with `s5cmd` (pinned and checked by sha256 as in `fast-pull.sh`; without it the parts come by `curl` and the
+model is left to the installer), at the same time as the model from `hf/`. It uses only what
+`bootstrap/image/payload.lock` pins: nothing is unpacked unless `manifest.txt` hashes to the lock's
+`PAYLOAD_MANIFEST_SHA256` and every part to its line in `manifest.txt`. The parts are unpacked over `/` and
+deleted, the model is moved into place only when complete, and the installers that follow find their work done
+and skip it. The pod log prints the measured seconds (`payload: downloaded in N s`, `verified`, `unpacked`,
+`model: N GB in N s`); no GPU run has measured the whole start yet. Nothing is downloaded for what is
+installed already (a pod from `WORKSHOP_IMAGE`; a model the installer would accept).
+
+It is never worse than the standard install. If the bucket answers 403 or 404 (public access is off), cannot be
+reached (it is tried for at most 10 seconds), a download fails, a hash differs, the disk is too small, or the
+lock does not match this checkout's installers, the log gets one line saying why and "the standard install
+follows", nothing is unpacked, and the pod installs everything as before. That is slower, not an error. A model
+that cannot be fetched is left to the installer (Hugging Face). The one hard failure is `tar` failing after the
+hashes matched: the pod stops in `Error` with a one-line cause, because the installers must not run on a
+half-unpacked tree (`kubectl delete pod workshop`, then `start.sh` again). `PAYLOAD_PREFETCH=off` (an `env` entry
+in `bootstrap/hyperpod/workshop-pod.yaml`, like `ADAPTERS_URL`) turns the whole step off.
+
+Organiser's checklist:
+
+1. Before the event: `bootstrap/image/public-access.sh on` (public read on the bucket; `status` shows it), and
+   `curl -I https://fine-tuning-workshop-921432330840-usw2.s3.us-west-2.amazonaws.com/payload/<PAYLOAD_TAG>/manifest.txt`
+   must say 200. Until then pods fall back to the standard install, with the cause in the log.
+2. After the event: `bootstrap/image/public-access.sh off`.
+3. After any change to the installers, `requirements.txt`, `pyproject.toml`, the Dockerfile or the adapter list
+   (`bootstrap/image/payload-inputs.sh` prints the sha256 of exactly those files): publish again with
+   `bootstrap/image/publish-payload.sh`, copy the `PAYLOAD_*` lines it prints into
+   `bootstrap/image/payload.lock`, commit and push. Until then `prefetch.sh` sees a stale lock and the pod
+   installs the standard way; `tests/infra/test_hyperpod.py` fails while the lock and the installers disagree.
+
 **Starting from the prepared image.** `WORKSHOP_IMAGE=<ref> bootstrap/hyperpod/start.sh 07-maria`
 starts the pod from an image that already holds the packages, the base model and the organisers'
 adapter archives (`bootstrap/image/build.sh` prints the `WORKSHOP_IMAGE=` line; see "Prepared images").
@@ -453,6 +486,7 @@ What this mode does not have:
 | The log stops with `nvidia-smi not found` | The pod got no GPU | The same causes as above. |
 | The log stops with "vLLM did not answer" | The driver is too old for the pinned CUDA, or the GPU is too small | `kubectl exec workshop -- tail -50 /opt/workshop/logs/vllm.log`. |
 | `start.sh` says it "cannot pull" the image and starts from the standard image | The cluster cannot reach the ECR repository, or is not allowed to pull from it | Nothing, for this attendee: the pod installs as usual (about 12 minutes). For the next ones: the repository policy ("What AWS must provide"), or leave `WORKSHOP_IMAGE` unset. |
+| The log says "the standard install follows" | The prebuilt install could not be used; the cause is in that line (HTTP 403 or 404: public access is off, see the checklist above; or a hash, disk or lock cause) | Nothing for this attendee: the pod installs as usual, slower. Fix the cause for the next ones. |
 | The pod is in `Error` | The install failed | `kubectl logs workshop`, fix the cause, `kubectl delete pod workshop`, then `bootstrap/hyperpod/start.sh NN-name` again. |
 | The kernel picker does not list `fine-tuning-workshop (.venv)` | The list is stale, or `connect.sh` did not finish | Select Kernel > Jupyter Kernel... > the refresh arrow; else run `connect.sh` again. Not conda: it lacks the workshop packages. |
 | `git pull` says the branch has no upstream, or the checkout has no `bootstrap/hyperpod` | The event cloned an older version | `git fetch origin main && git checkout -B main FETCH_HEAD` |

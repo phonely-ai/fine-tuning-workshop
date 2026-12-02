@@ -2,13 +2,20 @@
 # bootstrap/hyperpod/pod.sh: what the workshop pod runs once this repo is unpacked in it
 # (bootstrap/hyperpod/workshop-pod.yaml). Run as root.
 #
+#   0. bootstrap/hyperpod/prefetch.sh: downloads the already-installed packages and the base model from our public
+#      S3 bucket (no credentials), checked against bootstrap/image/payload.lock, so step 1 finds its work done.
+#      The log prints the seconds spent on each ("payload: downloaded in N s", "verified", "unpacked", "model: ...").
+#      If the bucket cannot be used the log says "the standard install follows" and step 1 installs everything
+#      as before, just slower: that is not an error. Skipped when the packages are installed already (a pod
+#      started from WORKSHOP_IMAGE) and by PAYLOAD_PREFETCH=off.
 #   1. bootstrap/single.sh --no-systemd: the API, vLLM and one GPU worker, all on 127.0.0.1
 #   2. the organisers' adapter archives (src/workshop_hub/event_adapters.sha256) from the GitHub release
 #      at ADAPTERS_URL into /opt/workshop/adapters
 #   3. workshop_hub.ops prepare: checks each archive against its sha256 and publishes it, trains the live
 #      model, checks that every model the notebooks run answers, waits until the GPU holds the preloaded ones
 #
-# Settings: ADAPTERS_URL (default: this repo's release event-adapters-v1).
+# Settings: ADAPTERS_URL (default: this repo's release event-adapters-v1); PAYLOAD_PREFETCH (on, or off to
+# skip step 0).
 set -euo pipefail
 
 say() { printf '%s [pod] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
@@ -21,6 +28,9 @@ SUMS=$ROOT/src/workshop_hub/event_adapters.sha256
 DEST=/opt/workshop/adapters
 [ -f "$SUMS" ] || die "$SUMS not found"
 began=$(date +%s)
+
+say "Step 0 of 3: prebuilt install from the public bucket (bootstrap/hyperpod/prefetch.sh; PAYLOAD_PREFETCH=${PAYLOAD_PREFETCH:-on})"
+bash "$ROOT/bootstrap/hyperpod/prefetch.sh"
 
 say "Step 1 of 3: single-machine mode (bootstrap/single.sh --no-systemd)"
 bash "$ROOT/bootstrap/single.sh" --no-systemd

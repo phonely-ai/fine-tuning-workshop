@@ -22,6 +22,8 @@
 #   WORKSHOP_IMAGE     image to pull (default 921432330840.dkr.ecr.us-west-2.amazonaws.com/fine-tuning-workshop:84630b031450-nomodel)
 # Prints per-part and total wall time. Exits 1 if either part failed. Run again with everything present and it
 # does nothing and exits 0 (the model is marked done by <model-dir>/.fast-pull-complete).
+# bootstrap/hyperpod/prefetch.sh sources this file (main runs only when it is executed) and reuses ensure_s5cmd,
+# model_part and relink_snapshots, so the s5cmd install and the snapshot links exist once.
 #
 # The model's S3 layout: <prefix>blobs/<name>, <prefix>refs/*, and <prefix>snapshot-links.tsv with tab-separated
 # lines "<revision>\t<path relative to snapshots/<revision>/>\t<blob name>", one per snapshot symlink.
@@ -128,7 +130,9 @@ read_object() {
 }
 
 # ensure_s5cmd: set S5CMD to a usable s5cmd, installing the pinned release if absent. Fails if it cannot.
+# Does nothing when S5CMD is set already (bootstrap/hyperpod/prefetch.sh sources this file and sets it).
 ensure_s5cmd() {
+  [ -z "$S5CMD" ] || return 0
   if command -v s5cmd >/dev/null 2>&1; then
     S5CMD=s5cmd
     return 0
@@ -143,7 +147,7 @@ ensure_s5cmd() {
   url=https://github.com/peak/s5cmd/releases/download/v$S5CMD_VERSION/s5cmd_${S5CMD_VERSION}_Linux-$arch.tar.gz
   say "s5cmd: installing $S5CMD_VERSION ($arch)"
   w=$(mktemp -d "$tmp/s5cmd.XXXXXX")
-  curl -fsSL --retry 3 "$url" -o "$w/s5cmd.tar.gz" || { say "s5cmd: could not download $url"; return 1; }
+  curl -fsSL --retry 3 --connect-timeout 10 --max-time 300 "$url" -o "$w/s5cmd.tar.gz" || { say "s5cmd: could not download $url"; return 1; }
   if [ "$(sha256sum "$w/s5cmd.tar.gz" | cut -d' ' -f1)" != "$want" ]; then
     say "s5cmd: archive failed its sha256 check"
     return 1

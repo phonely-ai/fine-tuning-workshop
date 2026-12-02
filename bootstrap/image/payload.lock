@@ -1,0 +1,15 @@
+# bootstrap/image/payload.lock: the prebuilt install ("payload") in the public bucket that this commit uses.
+# bootstrap/hyperpod/prefetch.sh reads it (KEY=value, no spaces, no quotes) and downloads
+# s3://<bucket>/payload/<tag>/manifest.txt and the parts it lists, anonymously. Nothing it downloads is
+# unpacked unless manifest.txt hashes to PAYLOAD_MANIFEST_SHA256 and every part to its line in manifest.txt.
+# bootstrap/image/publish-payload.sh prints these lines after a publish; copy them here (RUNBOOK.md,
+# "HyperPod mode"). PAYLOAD_INPUTS_SHA256 is the output of bootstrap/image/payload-inputs.sh: when the
+# installers or requirements of this checkout differ from it, prefetch.sh does not use the payload.
+PAYLOAD_BUCKET=fine-tuning-workshop-921432330840-usw2
+PAYLOAD_REGION=us-west-2
+PAYLOAD_TAG=84630b031450-nomodel
+PAYLOAD_BASE_DIGEST=sha256:a4263e5271f82031e7f6697f9ffa0321e70686399465539defaf8b4a3bb3cbb0
+PAYLOAD_MANIFEST_SHA256=PENDING
+PAYLOAD_COMPRESSED_BYTES=PENDING
+PAYLOAD_EXTRACTED_BYTES=PENDING
+PAYLOAD_INPUTS_SHA256=51685e509af1598748a844802d2094627e291f781e27bb548d4b3e7e9106dc6d
