@@ -239,6 +239,10 @@ payload_chain() {
     fi
     rm -f "$dl/$n"
   done
+  # The parts carry the build machine's /etc/ld.so.cache, which replaced the one the NVIDIA container toolkit wrote
+  # at container start: without the driver libraries it mounted (/usr/lib64 on HyperPod), torch sees no GPU and
+  # vLLM exits with "Failed to infer device type". Rebuild it.
+  if [ -z "$R" ] && command -v ldconfig >/dev/null 2>&1; then ldconfig; fi
   say "payload: unpacked in $((SECONDS - t0)) s"
 }
 
