@@ -344,8 +344,8 @@ about the workshop task: `bankdesk` turns logged calls into this format.
     words never said, the tool descriptions' example values); `invented_calls` lists a run's lost and flagged
     calls and falls back to the stored calls of the real model when a scripted stand-in cannot show the break;
     `show_call` prints a call with the flags, the ledger (the bank's changes next to what the caller wanted) and
-    the three numbers. Stored results are read from `content/data/cached/`: `fix_table`, `stored_fix` and
-    `show_e9_call` show the organisers' training-data runs (E9, and E10 when stored) and `final_board` the
+    the three numbers. Stored results are read from `content/data/cached/`: `fix_table` and
+    `fix_differences` show the organisers' training-data runs (E9, and E10 when stored) and `final_board` the
     locked results. `models.json` names the organisers' adapters, `live`, `baseline` (R) and `fix` (RH)
     (`get_agent("baseline")`); when one is not available, and on a laptop (where a script answers for every
     model), a scripted stand-in plays it and every cell says so. `start_run("run 1")` trains a person's adapters

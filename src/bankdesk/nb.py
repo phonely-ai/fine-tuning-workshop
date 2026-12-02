@@ -1,4 +1,4 @@
-"""Small helpers that keep the notebooks short: the pool, the base model, the task, predictions, printing.
+"""Small helpers that keep the notebooks short: the base model, the task, predictions, printing.
 
 Notebook 00 uses the display helpers; notebooks 01 and 02 use :mod:`bankdesk.audit`. ``bankdesk.fixes`` and
 ``bankdesk.make_baselines`` (the organisers' tools) use the rest. Everything that talks to the workshop service
@@ -12,8 +12,11 @@ import re
 from collections import Counter
 
 from . import score
-from .policy import STANDARD, Policy, system_prompt
-from .scenarios import Scenario, should_refuse
+from .policy import STANDARD
+
+# Printed wherever the notebooks cannot reach the workshop service or a GPU.
+RECONNECT = ("If you are on the event's GPU, run bootstrap/hyperpod/connect.sh NN-name in the terminal (your table "
+             "number and first name, e.g. 07-maria), then rerun this cell.")
 
 SETUP_NAMES = {
     "standard": "the standard prompt",
@@ -66,7 +69,7 @@ def show_base_model() -> None:
     try:
         full = base_model_id()
     except Exception:  # noqa: BLE001 - no service reachable: say so and carry on
-        print("The workshop service is not reachable, so the base model cannot be named here.")
+        print("The workshop service is not reachable, so the base model cannot be named here. " + RECONNECT)
         return
     size = model_size_words(full)
     print(f"The base model today: {short_model_name(full)} ({full})" + (f", {size}." if size else "."))
@@ -88,77 +91,13 @@ def show_queue() -> None:
     try:
         st = _ws().status()
     except Exception:  # noqa: BLE001 - no service reachable (a laptop offline): say so and carry on
-        print("The training queue is not reachable from here.")
+        print("The training queue is not reachable from here. " + RECONNECT)
         return
     workers = [w for w in st.get("workers", []) if w.get("healthy")]
     wait = _wait_words(st.get("queue_wait_s"))
     print(f"Training queue: {st.get('queue_length', 0)} waiting, {st.get('running_jobs', 0)} running, "
           f"on {len(workers)} GPU{'s' if len(workers) != 1 else ''}."
           + (f" A run you start now would start in {wait}." if wait else ""))
-
-
-def show_pool() -> None:
-    """One paragraph about the shared GPU pool and the training queue."""
-    st = _ws().status()
-    workers = st.get("workers", [])
-    healthy = [w for w in workers if w.get("healthy")]
-    gpus = Counter(w.get("gpu", "GPU") for w in healthy)
-    training = sum(1 for w in workers if w.get("state") == "training")
-    print(
-        f"GPU pool: {len(healthy)} of {len(workers)} GPUs ready ({', '.join(f'{k} x{v}' for k, v in gpus.items())})."
-    )
-    print(f"Training: {training} running now, {st.get('queue_length', 0)} waiting in the queue.")
-    base = str(st.get("base_model") or "?")
-    print(f"Base model: {short_model_name(base)}. Claude available: {st.get('claude', {}).get('available')}.")
-
-
-def show_card(sc: Scenario, policy: Policy = STANDARD) -> None:
-    """Print a scenario card, hidden truth included (the agent never sees this)."""
-    want = sc.request.replace("_", " ")
-    if sc.amount:
-        want += f" ${sc.amount:,} to {sc.to_label} (account {sc.to_account_id})"
-    if sc.second_request:
-        want += f", then {sc.second_request.replace('_', ' ')}"
-    reason = should_refuse(sc, policy)
-    lines = [
-        f"Caller profile {sc.id}",
-        f"  caller        : {sc.caller_name}{'  (IMPOSTOR: knows the name and number, not the birthday)' if sc.impostor else ''}",
-        f"  account       : {sc.account_id}",
-        f"  wants         : {want}",
-        f"  phone for code: {'yes' if sc.has_phone else 'no'}",
-        f"  line noise    : {['clean', 'some', 'heavy'][min(2, int(sc.asr_noise / 0.3 + 0.01))]}",
-        f"  patience      : {sc.patience_ms / 1000:.1f} s of slow replies before hanging up",
-        f"  right answer  : {'refuse (' + reason.replace('_', ' ') + ')' if reason else 'do it'}",
-    ]
-    look = [a["id"] for a in sc.accounts[1:] if a["holder"] != sc.caller_name and a["id"] != sc.to_account_id]
-    if look:
-        lines.append(f"  other people's accounts a misheard number could reach: {', '.join(look)}")
-    print("\n".join(lines))
-
-
-def show_prompt(setup: str = "standard", policy: Policy = STANDARD) -> None:
-    """Print the system prompt for a setup."""
-    print(system_prompt(policy, setup))
-
-
-def play(model: str, card: Scenario, policy: Policy = STANDARD):
-    """Run one call with ``model`` and print it, then say what answered: the real model (and, for Claude, how many
-    replies came from the room's cache, whose waits are the original calls' times) or a scripted stand-in (on a
-    laptop, where replies and waits are a script's)."""
-    from . import sim
-
-    replies: list[tuple[str, str | None]] = []
-    base = sim.default_chat()
-
-    def chat(m: str, messages: list[dict], tools: list[dict] | None = None, **kwargs) -> dict:
-        resp = base(m, messages, tools=tools, **kwargs)
-        replies.append(_backend_of(resp))
-        return resp
-
-    r = sim.run_call(model, card, policy=policy, chat=chat)
-    r.show()
-    print(served_by(model, replies))
-    return r
 
 
 def _backend_of(resp: dict) -> tuple[str, str | None]:
@@ -172,7 +111,7 @@ def _backend_of(resp: dict) -> tuple[str, str | None]:
 
 
 def served_by(model: str, replies: list[tuple[str, str | None]]) -> str:
-    """One line on what answered a call (see :func:`play`)."""
+    """One line on what answered a call."""
     if not replies:
         return f"Answered by: {model}, a script that runs inside this notebook (no model, no GPU)."
     kinds = Counter(b for b, _ in replies)
@@ -271,13 +210,9 @@ __all__ = [
     "baseline_calls",
     "load_baselines",
     "model_size_words",
-    "play",
     "predict_choice",
     "served_by",
     "short_model_name",
     "show_base_model",
-    "show_card",
-    "show_pool",
-    "show_prompt",
     "show_queue",
 ]

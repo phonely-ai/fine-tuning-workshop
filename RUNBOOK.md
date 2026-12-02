@@ -299,6 +299,20 @@ Edit `workshop.env` and run `./workshop deploy`:
 
 The hub keeps the release it booted with; `deploy` never reinstalls it. `update-hub` does.
 
+### Measured speeds
+
+On the event GPU (one NVIDIA RTX PRO 4500 Blackwell, as in g7.4xlarge):
+
+| What | Time |
+|---|---|
+| A 100-example run continued from a fine-tuned adapter | about 80 s, one run per GPU at a time |
+| An attendee's runs (run 1: one adapter; run 2: one patch) | sizes and minutes in `content/data/cached/training.json`, from the sizing run |
+| `./workshop prepare` (publish the organisers' adapters, train the live model, check the notebooks' models) | about 10 minutes |
+| Evaluation | 40 people at once on one GPU: 7.7 simulated calls per second, no errors |
+| A new model ready to use | under a second after training, on the GPU that trained it |
+
+Callers' waits are timed on each model's own speed, not on how crowded its GPU is.
+
 ### Hub size
 
 Keep **m7i.8xlarge** (32 vCPU, 128 GB) for up to about 200 people; for 250 to 300, m7i.12xlarge (192 GB)
@@ -324,6 +338,9 @@ The event's base model is `Qwen/Qwen3-4B-Instruct-2507`, trained on 300 examples
 Everything else follows it: the training-set size (`STANDARD_SIZES` in `src/bankdesk/recipes.py`) and
 the GPU settings (`bootstrap/worker/model-defaults`: vLLM's share of GPU memory, the chat-template
 setting and runs per GPU). A setting in `/etc/workshop/worker.env` overrides its default.
+
+The base model is Apache-2.0. Software: vLLM 0.34, PyTorch 2.14 with CUDA 13.0, Hugging Face TRL 1.19 and
+PEFT 0.22, JupyterHub 6.2, JupyterLab 4.6.
 
 ## Single-machine mode
 
@@ -375,7 +392,7 @@ cd ~/fine-tuning-workshop && git pull
 bootstrap/hyperpod/start.sh 07-maria      # table number and first name
 ```
 
-`start.sh` does what AWS's "Verify Cluster Connection" page does when it was skipped (EKS access
+`start.sh` connects kubectl to the cluster if it is not connected yet, with the steps of AWS's "Verify Cluster Connection" page (EKS access
 entry, kubeconfig, the patch that shows G7 GPUs to Kubernetes), starts the pod with this checkout's
 commit, and runs `connect.sh`: the notebook environment (.venv, built while the pod installs), then it
 waits for the pod, forwards http://127.0.0.1:8090 to the API in the pod and saves the token. Then open

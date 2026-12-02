@@ -771,16 +771,6 @@ class EvalResult(list):
         """Headline numbers (see :func:`bankdesk.score.summarize`)."""
         return scoring.summarize(self)
 
-    def worst(self, k: int = 3) -> list[CallResult]:
-        """The ``k`` most expensive calls (wrong changes first, then hang-ups)."""
-        order = {"wrong_change": 0, "hang_up": 1, "unresolved": 2, "error": 3, "correct": 4}
-        return sorted(self, key=lambda r: (order.get(r.outcome, 5), r.scenario.id))[:k]
-
-    def find(self, cause_contains: str) -> list[CallResult]:
-        """Calls whose failure cause contains a phrase, e.g. ``find("misheard")``."""
-        return [r for r in self if cause_contains.lower() in (r.cause or "").lower()]
-
-
 def run_eval(
     model: str,
     scenarios: Iterable[Scenario],

@@ -174,8 +174,8 @@ def test_the_shipped_models_json_names_the_live_model_r_and_rh_with_stand_ins_th
     for name in ("live", "baseline", "fix"):
         entry = cfg[name]
         assert entry["adapter"] and entry["label"] and entry["laptop_stand_ins"][-1] in sim.LOCAL_AGENTS
-    # Attendees read the plain names: R is our relabelled model, RH our final model.
-    assert cfg["baseline"]["label"] == "our relabelled model" and cfg["fix"]["label"].startswith("our final model")
+    # Attendees read the plain names: R is our relabelled model, RH is R plus callers who give details early.
+    assert cfg["baseline"]["label"] == "our relabelled model" and cfg["fix"]["label"].startswith("RH:")
     assert (cfg["live"]["adapter"], cfg["baseline"]["adapter"], cfg["fix"]["adapter"]) == (
         "shared/live", "shared/e10-r-s2", "shared/e10-rh-s2")
     training = json.loads((CACHED / "training.json").read_text())
@@ -312,7 +312,7 @@ def cached_copy(tmp_path, monkeypatch) -> Path:
 def test_the_e9_table_shows_service_and_invented_values_and_its_paired_differences(capsys):
     table = audit.fix_table([("R", "unseen"), ("RH", "unseen")])
     assert list(table.index) == ["our relabelled model, caller worded differently",
-                                 "our final model (plus callers who give details early), caller worded differently"]
+                                 "RH: our relabelled model plus callers who give details early, caller worded differently"]
     assert table.iloc[1]["calls with a value the caller never said"] == "0.0%"
     audit.fix_differences(("R", "unseen"), ("RH", "unseen"))
     out = capsys.readouterr().out
@@ -326,7 +326,7 @@ def test_the_e9_table_shows_service_and_invented_values_and_its_paired_differenc
 
 def test_the_final_board_takes_e10_and_haiku_on_the_sealed_caller(capsys):
     board = audit.final_board()
-    rh = board.loc["our final model (plus callers who give details early) (E10)", "sealed caller"]
+    rh = board.loc["RH: our relabelled model plus callers who give details early (E10)", "sealed caller"]
     assert rh.startswith("260 of 286") and "by seed 123 / 137" in rh
     assert board.loc["Claude Haiku 5.5 (its best prompt)", "sealed caller"].startswith("414 of 428")
     out = capsys.readouterr().out

@@ -30,7 +30,8 @@ def container() -> dict:
 def test_pod_takes_one_gpu_on_ubuntu_24():
     c = container()
     assert c["resources"]["limits"] == {"nvidia.com/gpu": 1}
-    assert c["image"].endswith("ubuntu:24.04")  # the installers need Python 3.12 from apt
+    # Ubuntu 24.04 (the installers need Python 3.12 from apt) with the build tools preinstalled, pinned
+    assert "/buildpack-deps:noble@sha256:" in c["image"]
 
 
 def test_pod_runs_single_machine_mode_and_prepare_then_reports_ready():
