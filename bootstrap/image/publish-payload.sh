@@ -12,6 +12,9 @@
 #                 named the way build.sh names it)
 #   --work-dir    keep the parts, listings and reports in DIR (default: a temporary directory, removed on exit)
 #   --part-mib    uncompressed size at which a new part starts, in MiB (default 1536; a part holds whole entries)
+#   --allow-whiteouts  publish although the layers delete paths outside bake/ (a tar over / cannot delete; the
+#                 paths stay as the base image has them and are listed in <work-dir>/parts/whiteouts-outside-bake.txt).
+#                 Without it such a whiteout stops the run: "blocked: whiteout <path>"
 #   --verify      publish nothing: download every object anonymously (no credentials), check them with
 #                 "sha256sum -c manifest.txt", unpack them in order over a fresh container of the base image with
 #                 "tar -xzf <part> -C / --numeric-owner", and compare that filesystem, entry by entry, with a
@@ -29,7 +32,7 @@
 #   3. The parts are unpacked in a fresh linux/amd64 container of the base image, which measures
 #      PAYLOAD_EXTRACTED_BYTES (disk space of the unpacked entries, 512-byte blocks, hard links once).
 #   4. The parts are uploaded, then manifest.txt (sha256sum output, one line per part, in extraction order) last, so
-#      a reader never sees a half-published payload. Re-running with the same layers overwrites the same keys.
+#      a reader never sees a half-published payload; one anonymous HEAD of manifest.txt follows. Re-running with the same layers overwrites the same keys.
 #   5. The last lines are the KEY=value lines of bootstrap/image/payload.lock (the script does not write that file;
 #      PAYLOAD_INPUTS_SHA256 is printed only when bootstrap/image/payload-inputs.sh exists and is executable).
 #
@@ -60,11 +63,12 @@ IMAGE_REPO=${IMAGE_REPO:-fine-tuning-workshop}
 if [ -z "${AWS_ACCESS_KEY_ID:-}" ]; then export AWS_PROFILE=${AWS_PROFILE:-prod}; fi
 PREFIX=payload/$PAYLOAD_TAG
 
-dry_run=0 verify=0 image_tar='' image_ref='' work='' part_mib=1536
+dry_run=0 verify=0 allow_whiteouts=0 image_tar='' image_ref='' work='' part_mib=1536
 while [ $# -gt 0 ]; do
   case $1 in
     --dry-run) dry_run=1 ;;
     --verify) verify=1 ;;
+    --allow-whiteouts) allow_whiteouts=1 ;;
     --image-tar) image_tar=${2:?--image-tar needs a file}; shift ;;
     --image) image_ref=${2:?--image needs a reference}; shift ;;
     --work-dir) work=${2:?--work-dir needs a directory}; shift ;;
@@ -160,9 +164,10 @@ PY
 
 # Rewrites the image's layers above the base into parts. Exit 3: whiteout outside bake/; 4: xattrs.
 cat >"$work/split.py" <<'PY'
-import gzip, hashlib, io, json, os, shutil, subprocess, sys, tarfile, threading
+import concurrent.futures, gzip, hashlib, io, json, os, shutil, subprocess, sys, tarfile, threading
 
 image_tar, base_ids_file, outdir, part_bytes = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+allow_whiteouts = sys.argv[5] == "1"
 XATTR_PREFIXES = ("SCHILY.xattr.", "LIBARCHIVE.xattr.", "security.", "system.")
 
 
@@ -212,8 +217,7 @@ def amd64_manifests(doc):
         platform = desc.get("platform", {})
         if "manifests" in sub:
             found.update(amd64_manifests(sub))
-        elif platform.get("os", "linux") == "linux" and platform.get("architecture", "amd64") == "amd64" \
-                and "layers" in sub:
+        elif platform.get("os") == "linux" and platform.get("architecture") == "amd64" and "layers" in sub:
             found[desc["digest"]] = sub
     return found
 
@@ -290,18 +294,17 @@ def under_bake(name):
 
 
 class Parts:
-    """Writes deterministic gzip tar parts, starting a new one when the current holds part_bytes."""
+    """Writes tar parts, starting a new one when the current holds part_bytes; each finished part is
+    compressed by its own deterministic "gzip -n" process while the next one is being written."""
 
     def __init__(self):
-        self.written, self.raw_bytes, self.tar, self.gz, self.f, self.tmp = [], 0, None, None, None, None
+        self.written, self.raw_bytes, self.tar, self.running = [], 0, None, []
 
     def add(self, layer, info, data):
         if self.tar is None:
             index = sum(1 for p in self.written if p[0] == layer) + 1
-            self.tmp = os.path.join(outdir, "tmp-%02d-%02d.tar.gz" % (layer, index))
-            self.f = open(self.tmp, "wb")
-            self.gz = gzip.GzipFile(filename="", mode="wb", compresslevel=6, fileobj=self.f, mtime=0)
-            self.tar = tarfile.open(fileobj=self.gz, mode="w", format=tarfile.PAX_FORMAT)
+            self.tmp = os.path.join(outdir, "tmp-%02d-%02d.tar" % (layer, index))
+            self.tar = tarfile.open(self.tmp, mode="w", format=tarfile.PAX_FORMAT)
             self.raw_bytes, self.layer, self.index = 0, layer, index
         self.tar.addfile(info, data)
         self.raw_bytes += 512 + (info.size if info.isreg() else 0)
@@ -312,10 +315,25 @@ class Parts:
         if self.tar is None:
             return
         self.tar.close()
-        self.gz.close()
-        self.f.close()
-        self.written.append((self.layer, self.index, self.tmp))
         self.tar = None
+        while len(self.running) >= (os.cpu_count() or 4):
+            self.reap(self.running[0])
+        out = self.tmp + ".gz"
+        proc = subprocess.Popen(["gzip", "-n", "-6", "-c", self.tmp], stdout=open(out, "wb"))
+        self.running.append((proc, self.tmp, out))
+        self.written.append((self.layer, self.index, out))
+
+    def reap(self, item):
+        proc, raw, out = item
+        if proc.wait() != 0:
+            fail(2, "ERROR: gzip failed on " + raw)
+        os.remove(raw)
+        self.running.remove(item)
+
+    def finish(self):
+        self.close()
+        for item in list(self.running):
+            self.reap(item)
 
 
 parts = Parts()
@@ -333,7 +351,7 @@ for layer in range(len(base_ids), len(image_ids)):
         if base.startswith(".wh."):
             target = normalize(name[:-len(base)] + base[4:]) if base != ".wh..wh..opq" else normalize(name[:-len(base)])
             whiteouts.append((layer, name, "opaque" if base == ".wh..wh..opq" else "delete"))
-            if not under_bake(target):
+            if not under_bake(target) and not allow_whiteouts:
                 fail(3, "blocked: whiteout " + name)
             dropped += 1
             continue
@@ -364,8 +382,15 @@ for layer in range(len(base_ids), len(image_ids)):
     print("layer %02d: %d entries kept, %d dropped (under bake/ or whiteouts)" % (layer, kept, dropped), flush=True)
 
 print("whiteouts found (%d):" % len(whiteouts))
+outside = []
 for layer, name, kind in whiteouts:
-    print("  layer %02d %s %s" % (layer, kind, name))
+    base = name.rsplit("/", 1)[-1]
+    target = normalize(name[:-len(base)] + base[4:]) if kind == "delete" else normalize(name[:-len(base)])
+    if not under_bake(target):
+        outside.append("layer %02d %s %s" % (layer, kind, name))
+    print("  layer %02d %s %s%s" % (layer, kind, name, "" if under_bake(target) else "  (outside bake/, left in place)"))
+with open(os.path.join(outdir, "whiteouts-outside-bake.txt"), "w") as f:
+    f.write("".join(line + "\n" for line in outside))
 if xattrs:
     print("blocked: xattrs")
     for name, keys in xattrs:
@@ -373,16 +398,24 @@ if xattrs:
     sys.exit(4)
 print("pax header keys on kept and dropped entries: " + (", ".join("%s=%d" % kv for kv in sorted(pax_keys.items())) or "none"))
 
-final, lines = [], []
+parts.finish()
+final = []
 for number, (layer, index, tmp) in enumerate(parts.written, 1):
     name = "%02d-layer%02d-%02d.tar.gz" % (number, layer, index)
     os.rename(tmp, os.path.join(outdir, name))
+    final.append(name)
+
+
+def sha256_of(name):
     h = hashlib.sha256()
     with open(os.path.join(outdir, name), "rb") as f:
         while chunk := f.read(1 << 22):
             h.update(chunk)
-    lines.append("%s  %s\n" % (h.hexdigest(), name))
-    final.append(name)
+    return h.hexdigest()
+
+
+with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 4) as pool:
+    lines = ["%s  %s\n" % (digest, name) for digest, name in zip(pool.map(sha256_of, final), final)]
 if not final:
     fail(2, "ERROR: the image holds nothing above the base outside bake/")
 with open(os.path.join(outdir, "manifest.txt"), "w") as f:
@@ -414,12 +447,15 @@ unpack_check() {
 set -euo pipefail
 cd /run/pub/payload
 sha256sum -c manifest.txt
-: >/run/pub/out/names.txt
+names=/run/pub/payload/names.txt
+if [ ! -f "$names" ]; then
+  names=/run/pub/out/names.txt
+  while read -r _ part; do tar -tzf "/run/pub/payload/$part"; done <manifest.txt >"$names"
+fi
 while read -r _ part; do
   tar -xzf "/run/pub/payload/$part" -C / --numeric-owner
-  tar -tzf "/run/pub/payload/$part" >>/run/pub/out/names.txt
 done <manifest.txt
-/usr/bin/python3 -B /run/pub/list.py measure /run/pub/out/names.txt >/run/pub/out/measure.txt
+/usr/bin/python3 -B /run/pub/list.py measure "$names" >/run/pub/out/measure.txt
 if [ "$1" = 1 ]; then /usr/bin/python3 -B /run/pub/list.py list /run/pub/out/payload.list; fi
 ' _ "$2"
   EXTRACTED_BYTES=$(sed -n 's/.*allocated_bytes=\([0-9]*\).*/\1/p' "$work/out/measure.txt")
@@ -489,7 +525,7 @@ grep -q sha256 "$work/base-diff-ids.json" || die "no layers for $BASE_IMAGE"
 mkdir -p "$work/parts" "$work/out"
 rm -f "$work/parts"/*
 say "Rewriting the layers above the base into parts under $work/parts"
-python3 - "$image_tar" "$work/base-diff-ids.json" "$work/parts" $((part_mib * 1024 * 1024)) <"$work/split.py" ||
+python3 - "$image_tar" "$work/base-diff-ids.json" "$work/parts" $((part_mib * 1024 * 1024)) "$allow_whiteouts" <"$work/split.py" ||
   { code=$?; die "no payload produced (exit $code)"; }
 
 # 3. Unpack check and measurement.
@@ -512,11 +548,14 @@ else
     aws s3 cp --only-show-errors --region "$PAYLOAD_REGION" --content-type application/gzip \
       "$work/parts/$part" "s3://$PAYLOAD_BUCKET/$PREFIX/$part" &
     pids+=($!)
-    if [ ${#pids[@]} -ge 3 ]; then wait "${pids[0]}" || die "upload failed"; pids=("${pids[@]:1}"); fi
   done
-  for pid in ${pids[@]+"${pids[@]}"}; do wait "$pid" || die "upload failed"; done
+  for pid in "${pids[@]}"; do wait "$pid" || die "upload failed"; done
   aws s3 cp --only-show-errors --region "$PAYLOAD_REGION" --content-type text/plain \
     "$work/parts/manifest.txt" "s3://$PAYLOAD_BUCKET/$PREFIX/manifest.txt"
+  # One anonymous HEAD: the public read works and the manifest is the size that was uploaded.
+  served=$(anon s3api head-object --bucket "$PAYLOAD_BUCKET" --key "$PREFIX/manifest.txt" --query ContentLength --output text)
+  [ "$served" = "$(wc -c <"$work/parts/manifest.txt" | tr -d ' ')" ] || die "anonymous HEAD of manifest.txt: $served bytes"
+  say "anonymous HEAD of manifest.txt: $served bytes"
 fi
 
 # 5. The lock lines.
