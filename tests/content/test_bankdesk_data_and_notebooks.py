@@ -104,7 +104,13 @@ def _in_order(text: str, steps: tuple[str, ...]) -> None:
 
 def test_notebook_00_names_the_playbook_starts_run_1_shows_the_ladder_then_scores_one_call():
     nb00 = " ".join(c.source for c in _builder().NB00)
+    # The set-up steps come first, and name the kernel that bootstrap/hyperpod/connect.sh registers.
+    connect = (ROOT / "bootstrap" / "hyperpod" / "connect.sh").read_text()
+    kernel = next(line.split("=", 1)[1] for line in connect.splitlines() if line.startswith("KERNEL="))
     _in_order(nb00, ("the playbook for beating a frontier model with an open one",
+                     "## Before you run a cell", "bootstrap/hyperpod/start.sh 07-maria",
+                     f"`{kernel} (.venv)`", "No module named 'bankdesk'", "bootstrap/hyperpod/connect.sh 07-maria",
+                     "## The task",
                      "serves more callers than Claude Haiku 5.5",
                      "audit.headline()", "audit.setup()",
                      "code checks", 'RUN1 = audit.start_run("run 1")', "## The ladder: where should a behaviour live?",

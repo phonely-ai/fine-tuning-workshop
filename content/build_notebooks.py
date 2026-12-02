@@ -68,7 +68,28 @@ NB00 = [
 # 0. Start here: the playbook for beating a frontier model with an open one
 *About 5 minutes.*
 
-The task: a small open model answers the phone for a fictional bank. Callers replace cards, move money, reset
+## Before you run a cell
+In SageMaker Code Editor, set up once. (If you opened this notebook from the event's JupyterHub link, it is set up
+already: go on to "The task".)
+
+1. Open a terminal (Terminal > New Terminal) and run, with your table number, a dash and your first name in
+   lowercase:
+
+   ```bash
+   cd ~/fine-tuning-workshop && git pull
+   bootstrap/hyperpod/start.sh 07-maria
+   ```
+
+   It starts the workshop on your GPU, prints its progress and ends with "Done".
+2. Pick this notebook's kernel, at the top right: Select Kernel > Jupyter Kernel... > `fine-tuning-workshop (.venv)`.
+   If it is not listed, click the refresh arrow.
+
+If the first cell says `No module named 'bankdesk'`, the notebook is on another kernel: pick the one above and rerun
+the cell. If a cell says it cannot reach the workshop service or a GPU, run `bootstrap/hyperpod/connect.sh 07-maria`
+in the terminal and rerun the cell.
+
+## The task
+A small open model answers the phone for a fictional bank. Callers replace cards, move money, reset
 passwords and book appointments. The agent, the model on the phone, checks who they are and uses tools such as
 `verify_caller` and `transfer_money`. All calls are simulated: a scripted caller talks to the agent, and a simulated
 bank runs the tools on made-up accounts.
