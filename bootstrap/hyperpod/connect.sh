@@ -72,8 +72,29 @@ run_uv pip install --python "$PY" -q -e "$ROOT" pandas matplotlib ipywidgets ipy
 
 # ---------------------------------------------------------------- 2. the pod
 
+# A pod whose prebuilt install replaced the NVIDIA toolkit's /etc/ld.so.cache (pods from commits before
+# prefetch.sh ran ldconfig): torch sees no GPU, vLLM exits seconds after it starts ("Failed to infer device
+# type") and the installer waits 15 minutes for it before the pod fails. rescue_vllm rebuilds the cache and
+# starts vLLM again as bootstrap/worker/install.sh does; the waiting installer then goes on. Exit 0 only
+# when it restarted vLLM; it does nothing unless vLLM has exited with that error.
+rescue_vllm() {
+  # shellcheck disable=SC2016  # expanded by the shell in the pod
+  kc exec "$POD" -- bash -c '
+    pidf=/opt/workshop/run/vllm.pid log=/opt/workshop/logs/vllm.log
+    [ -f "$pidf" ] && ! kill -0 "$(cat "$pidf")" 2>/dev/null || exit 1
+    tail -n 40 "$log" | grep -q "Failed to infer device type" || exit 1
+    ldconfig || exit 1
+    echo "--- started again by connect.sh at $(date -u +%T), after ldconfig" >>"$log"
+    cd /
+    env -i PATH=/opt/workshop/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+      HOME=/root LANG=C.UTF-8 WORKER_ENV_FILE=/etc/workshop/worker.env WORKSHOP_ROOT=/opt/workshop \
+      nohup setsid /opt/workshop/bin/vllm-serve >>"$log" 2>&1 </dev/null &
+    echo $! >"$pidf"' >/dev/null 2>&1
+}
+
 say "Step 2 of 4: the pod '$POD' (its first start takes about 12 minutes on the event GPU)"
 waited=0
+rescues=0
 while :; do
   phase=$(kc get pod "$POD" -o jsonpath='{.status.phase}' 2>/dev/null) ||
     die "No pod '$POD' here. Start it first: bootstrap/hyperpod/start.sh $USERNAME"
@@ -84,6 +105,10 @@ while :; do
   esac
   [ "$waited" -lt "$WAIT_S" ] ||
     die "The pod is not ready after $WAIT_S s (phase $phase). See: kubectl describe pod $POD; kubectl logs $POD"
+  if [ "$phase" = Running ] && [ "$rescues" -lt 2 ] && [ $((waited % 30)) -eq 0 ] && rescue_vllm; then
+    rescues=$((rescues + 1))
+    say "    vLLM had exited because torch saw no GPU (a stale /etc/ld.so.cache): rebuilt it and started vLLM again ($rescues of 2)"
+  fi
   if [ $((waited % 60)) -eq 0 ]; then
     last=$(kc logs "$POD" --tail=1 2>/dev/null | cut -c1-160 || true)
     say "    waiting (${waited}s, phase $phase)${last:+: $last}"

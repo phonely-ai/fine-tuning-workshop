@@ -76,6 +76,7 @@ cat ~/.workshop/port-forward.out            # the port-forward to the API
 | The pod is not ready yet | Its first start takes 12 to 30 minutes | `kubectl logs -f workshop` shows progress. Wait: this is normal. |
 | The pod log says `... the standard install follows` | The prebuilt install could not be used (the cause is in the same line: the public bucket is closed or unreachable, a checksum differed, too little disk) | Normal, only slower: the pod installs everything itself, as it did before. Not an error, and not a reason to delete the pod. Wait. If the cause is `HTTP 403` or `404`, tell an organiser (public access is off) so the next attendees get the fast start. |
 | The pod is in `Error` | The install failed | Read `kubectl logs workshop` and tell the attendee the cause before anything else (see the rules below) |
+| `vllm.log` ends with `Failed to infer device type` | The prebuilt install replaced `/etc/ld.so.cache`, so torch finds no driver (pods from before the `ldconfig` fix) | `connect.sh` restarts vLLM after `ldconfig` by itself while it waits; if it is not running, run `bootstrap/hyperpod/connect.sh NN-name` within 15 minutes of the crash |
 | The log stops with "vLLM did not answer" | Driver too old or GPU too small | `kubectl exec workshop -- tail -50 /opt/workshop/logs/vllm.log` |
 | `job_already_active` from `ws.train` | One run per person at a time | `ws.jobs()` shows it; wait for it or `job.cancel()` |
 | 503 "no GPU is available right now" | The worker is unhealthy or still loading | `ws.status()`; then the worker log in the pod |
