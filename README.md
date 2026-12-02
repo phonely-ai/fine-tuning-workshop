@@ -74,6 +74,7 @@ The same code runs in four modes:
 | `src/bankdesk/` | The workshop task: simulator, scoring, the notebooks' helpers (`audit.py`), the organisers' tools. |
 | `content/` | The notebooks, their builder and the synthetic data. |
 | `dev/`, `tests/` | Laptop development (mock model and worker) and tests. |
+| `AGENTS.md` | What an attendee's coding agent (Claude Code, Codex; installed by `bootstrap/hyperpod/agents.sh`) reads: how to check the setup, the common fixes, the rules. `CLAUDE.md` links to it. |
 
 Laptop development:
 
