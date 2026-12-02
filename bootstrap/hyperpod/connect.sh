@@ -8,7 +8,8 @@
 #   NN-name   your workshop username: table number and first name (default 01-attendee)
 #
 # What it does (safe to run again; run it again whenever notebooks cannot reach the API):
-#   1. creates .venv in this checkout (Python 3.12, with uv) holding what the notebooks import
+#   1. creates .venv in this checkout (Python 3.12, with uv) holding what the notebooks import, and
+#      installs the coding agents (agents.sh: Claude Code and Codex; INSTALL_AGENTS=none skips them)
 #   2. waits until the pod is ready (its first start installs everything and prepares the models:
 #      about 12 minutes on the event GPU; bootstrap/hyperpod/start.sh starts it)
 #   3. forwards http://127.0.0.1:8090 to the API in the pod (kubectl port-forward, kept running)
@@ -33,7 +34,7 @@ KERNEL=fine-tuning-workshop
 
 while [ $# -gt 0 ]; do
   case $1 in
-    -h | --help) sed -n '2,18p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,19p' "$0"; exit 0 ;;
     -*) die "unknown argument: $1 (see --help)" ;;
     *) USERNAME=$1 ;;
   esac
@@ -66,6 +67,8 @@ run_uv pip install --python "$PY" -q -e "$ROOT" pandas matplotlib ipywidgets ipy
 # A named kernel: Code Editor's kernel picker lists it under "Jupyter Kernel..." whichever folder is open
 # (its Python list shows a .venv only when the checkout is the open folder, and recommends conda).
 "$PY" -m ipykernel install --user --name "$KERNEL" --display-name "$KERNEL (.venv)" >/dev/null
+# Coding agents for whoever wants help. Never fatal: the workshop does not need one.
+"$HERE/agents.sh" || true
 
 # ---------------------------------------------------------------- 2. the pod
 
