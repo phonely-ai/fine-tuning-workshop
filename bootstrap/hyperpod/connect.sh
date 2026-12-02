@@ -92,6 +92,37 @@ rescue_vllm() {
     echo $! >"$pidf"' >/dev/null 2>&1
 }
 
+# The same failure once the installer has given up: the pod is Failed, its container is gone and only a new
+# pod helps. replace_failed_pod returns when this is not that failure, or when nobody agrees to replace it;
+# otherwise it deletes the pod and starts a new one from this checkout (start.sh, which ends in this script).
+# The installer stopped before the adapters and the results existed, so the pod holds nothing to lose. It
+# offers only when this checkout is a newer commit than the pod's: the same commit would fail the same way.
+replace_failed_pod() {
+  local logs pod_ref here answer
+  logs=$(kc logs "$POD" 2>/dev/null || true)
+  grep -q 'payload: unpacked' <<<"$logs" && grep -q 'vLLM did not answer' <<<"$logs" || return 0
+  pod_ref=$(kc get pod "$POD" -o jsonpath='{.spec.containers[0].env[?(@.name=="WORKSHOP_REF")].value}' 2>/dev/null || true)
+  here=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)
+  say "The pod failed: vLLM never answered after the prebuilt install, most likely because torch saw no GPU (a stale"
+  say "/etc/ld.so.cache, fixed in newer commits). Its install stopped before the adapters and results, so it holds nothing to lose."
+  if [ -z "$here" ] || [ "$pod_ref" = "$here" ]; then
+    say "It ran this checkout's commit already, so a new pod would fail the same way. Tell an organiser."
+    return 0
+  fi
+  if [ ! -t 0 ]; then
+    say "To start a new pod from this checkout: kubectl delete pod $POD; bootstrap/hyperpod/start.sh $USERNAME"
+    return 0
+  fi
+  read -r -p "Replace it with a new pod from this checkout (about 15 minutes)? [y/N] " answer || answer=
+  case $answer in
+    y | Y | yes | YES) ;;
+    *) return 0 ;;
+  esac
+  say "    deleting the pod '$POD' and starting a new one"
+  kc delete pod "$POD" --wait=true >/dev/null
+  exec "$HERE/start.sh" "$USERNAME"
+}
+
 say "Step 2 of 4: the pod '$POD' (its first start takes about 12 minutes on the event GPU)"
 waited=0
 rescues=0
@@ -101,7 +132,9 @@ while :; do
   ready=$(kc get pod "$POD" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
   [ "$ready" = True ] && break
   case $phase in
-    Failed | Succeeded) die "The pod stopped ($phase). Read why: kubectl logs $POD. Then: kubectl delete pod $POD; bootstrap/hyperpod/start.sh $USERNAME" ;;
+    Failed | Succeeded)
+      [ "$phase" = Failed ] && replace_failed_pod
+      die "The pod stopped ($phase). Read why: kubectl logs $POD. Then: kubectl delete pod $POD; bootstrap/hyperpod/start.sh $USERNAME" ;;
   esac
   [ "$waited" -lt "$WAIT_S" ] ||
     die "The pod is not ready after $WAIT_S s (phase $phase). See: kubectl describe pod $POD; kubectl logs $POD"
