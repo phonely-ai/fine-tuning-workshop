@@ -623,3 +623,118 @@ def test_the_pod_and_the_payload_start_from_the_same_base_image():
 def test_the_agents_guide_names_the_log_line_that_means_the_standard_install_runs():
     assert FALLBACK in (REPO / "AGENTS.md").read_text()
     assert FALLBACK in PREFETCH.read_text()
+
+
+FAKE_KUBECTL = r"""#!/usr/bin/env bash
+# A stand-in for kubectl: the pod's state is files in $FAKE_STATE; every call is appended to calls.
+S=$FAKE_STATE
+echo "$*" >>"$S/calls"
+case "$*" in
+  "get nodes"*allocatable*) echo 1 ;;
+  "get nodes"*) ;;
+  *"jsonpath={.status.phase}"*) [ -f "$S/deleted" ] && exit 1; cat "$S/phase" ;;
+  *Ready*) cat "$S/ready" 2>/dev/null ;;
+  *WORKSHOP_REF*) cat "$S/ref" ;;
+  "get pod workshop") [ ! -f "$S/deleted" ] ;;
+  "logs workshop --tail=1") echo "the last line" ;;
+  "logs workshop") cat "$S/logs" ;;
+  "exec workshop"*) [ -f "$S/exec_ok" ] ;;
+  "delete pod workshop"*) touch "$S/deleted" ;;
+  *) exit 1 ;;
+esac
+"""
+
+FAILED_LOG = ("03:33:11 [prefetch] payload: unpacked in 88 s\n"
+              "[install] ERROR: vLLM did not answer http://127.0.0.1:8000/health within 15 minutes\n")
+
+
+def fake_cluster(tmp_path: Path, phase: str, logs: str = "", ref: str = "main") -> tuple[dict[str, str], Path]:
+    """connect.sh's environment with a fake kubectl and uv (step 1 then only checks the real .venv)."""
+    if not (REPO / ".venv/bin/python").exists():
+        pytest.skip("needs the checkout's .venv (make venv)")
+    state, fake_bin, home = tmp_path / "state", tmp_path / "bin", tmp_path / "home"
+    for d in (state, fake_bin, home):
+        d.mkdir()
+    (state / "phase").write_text(phase)
+    (state / "logs").write_text(logs)
+    (state / "ref").write_text(ref)
+    (fake_bin / "kubectl").write_text(FAKE_KUBECTL)
+    (fake_bin / "uv").write_text("#!/bin/sh\nexit 0\n")
+    for f in fake_bin.iterdir():
+        f.chmod(0o755)
+    env = {"PATH": f"{fake_bin}:{tools_dir()}:/usr/bin:/bin", "HOME": str(home), "FAKE_STATE": str(state),
+           "INSTALL_AGENTS": "none", "REPO_URL": (tmp_path / "no-github").as_uri()}
+    return env, state
+
+
+def head_commit() -> str:
+    return subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+def test_connect_restarts_a_vllm_that_saw_no_gpu_while_it_waits(tmp_path):
+    env, state = fake_cluster(tmp_path, "Running")
+    (state / "exec_ok").touch()  # the pod's check found the crash and restarted vLLM
+    r = subprocess.run(["bash", str(CONNECT), "07-maria"], capture_output=True, text=True,
+                       env=env | {"WAIT_S": "10"}, check=False)
+    out = r.stdout + r.stderr
+    assert "started vLLM again (1 of 2)" in out, out
+    calls = (state / "calls").read_text()
+    assert "Failed to infer device type" in calls and "ldconfig" in calls
+    assert "delete" not in calls
+
+
+def test_connect_leaves_a_healthy_vllm_alone(tmp_path):
+    env, _state = fake_cluster(tmp_path, "Running")  # no exec_ok: the pod's check finds nothing to do
+    r = subprocess.run(["bash", str(CONNECT), "07-maria"], capture_output=True, text=True,
+                       env=env | {"WAIT_S": "10"}, check=False)
+    assert r.returncode == 1
+    assert "started vLLM again" not in r.stdout + r.stderr
+    assert "not ready after 10 s" in r.stderr
+
+
+def test_connect_without_a_terminal_only_says_how_to_replace_a_pod_that_failed_this_way(tmp_path):
+    env, state = fake_cluster(tmp_path, "Failed", FAILED_LOG, ref="main")
+    r = subprocess.run(["bash", str(CONNECT), "07-maria"], capture_output=True, text=True, env=env,
+                       stdin=subprocess.DEVNULL, check=False)
+    out = r.stdout + r.stderr
+    assert r.returncode == 1
+    assert "holds nothing to lose" in out
+    assert "kubectl delete pod workshop; bootstrap/hyperpod/start.sh 07-maria" in out
+    assert not (state / "deleted").exists()
+
+
+def test_connect_does_not_offer_a_new_pod_from_the_commit_that_failed(tmp_path):
+    env, state = fake_cluster(tmp_path, "Failed", FAILED_LOG, ref=head_commit())
+    r = subprocess.run(["bash", str(CONNECT), "07-maria"], capture_output=True, text=True, env=env, check=False)
+    assert r.returncode == 1
+    assert "would fail the same way" in r.stdout + r.stderr
+    assert not (state / "deleted").exists()
+
+
+def test_connect_does_not_offer_a_new_pod_for_other_failures(tmp_path):
+    env, state = fake_cluster(tmp_path, "Failed", "[install] ERROR: something else\n")
+    r = subprocess.run(["bash", str(CONNECT), "07-maria"], capture_output=True, text=True, env=env, check=False)
+    assert r.returncode == 1
+    assert "holds nothing to lose" not in r.stdout + r.stderr
+    assert "The pod stopped (Failed)" in r.stderr
+    assert not (state / "deleted").exists()
+
+
+@pytest.mark.parametrize("answer, replaced", [("y", True), ("n", False)])
+def test_connect_replaces_a_pod_that_failed_this_way_when_asked(tmp_path, answer, replaced):
+    script = shutil.which("script")
+    if not script or sys.platform != "linux":
+        pytest.skip("needs util-linux script for a terminal")
+    env, state = fake_cluster(tmp_path, "Failed", FAILED_LOG, ref="main")
+    r = subprocess.run([script, "-qec", f"bash {CONNECT} 07-maria", "/dev/null"], input=f"{answer}\n",
+                       capture_output=True, text=True, env=env, check=False)
+    out = r.stdout + r.stderr
+    assert "Replace it with a new pod" in out
+    assert (state / "deleted").exists() == replaced
+    if replaced:
+        # start.sh took over: it found no pod and checked GitHub for this checkout's commit (absent here).
+        assert "deleting the pod 'workshop'" in out
+        assert "GitHub does not have this checkout's commit" in out
+    else:
+        assert "The pod stopped (Failed)" in out
