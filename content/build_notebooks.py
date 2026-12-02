@@ -397,7 +397,10 @@ EXTRA_NOTEBOOKS: dict[str, list] = {}
 
 def _write(cells: list, name: str, out: Path) -> Path:
     nbk = new_notebook(cells=cells)
-    nbk.metadata["kernelspec"] = {"name": "python3", "display_name": "Python 3", "language": "python"}
+    # The kernel bootstrap/hyperpod/connect.sh registers. Naming it here makes Code Editor offer it first; with
+    # "python3" it silently picks SageMaker's own "base" Python, which lacks the workshop packages.
+    nbk.metadata["kernelspec"] = {"name": "fine-tuning-workshop", "display_name": "fine-tuning-workshop (.venv)",
+                                  "language": "python"}
     nbk.metadata["language_info"] = {"name": "python"}
     for i, cell in enumerate(nbk.cells):
         cell["id"] = f"{name[:2]}-{i:02d}"  # stable ids: rebuilding gives the same bytes
