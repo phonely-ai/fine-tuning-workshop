@@ -182,7 +182,7 @@ parse_manifest() {
 # payload cannot be used (the line is printed, nothing unpacked); 20 tar failed (the pod must stop).
 payload_chain() {
   local dl=$PREFETCH_DIR/payload base i n t0 pid rc bad=""
-  local -a pids=()
+  local -a pids=() ldargs=()
   mkdir -p "$dl"
   base=s3://$PAYLOAD_BUCKET/payload/$PAYLOAD_TAG
   t0=$SECONDS
@@ -232,13 +232,22 @@ payload_chain() {
   : >"$tmp/unpack.started"
   for n in "${PART_NAMES[@]}"; do
     rc=0
-    tar -xzf "$dl/$n" -C "${PAYLOAD_ROOT:-/}" --numeric-owner 2>"$dl/tar.log" || rc=$?
+    # The pod's linker cache stays the pod's own: it finds the GPU driver libraries the container runtime injected, and
+    # the image's copy (built without them) would hide them. Members are written without a leading ./ ; the other
+    # spellings are excluded too.
+    tar -xzf "$dl/$n" -C "${PAYLOAD_ROOT:-/}" --numeric-owner \
+      --exclude=etc/ld.so.cache --exclude=./etc/ld.so.cache --exclude=/etc/ld.so.cache 2>"$dl/tar.log" || rc=$?
     if [ "$rc" != 0 ]; then
       say "ERROR: tar failed on $n (exit $rc: $(tail -n 1 "$dl/tar.log" | cut -c1-160)); stopping here: the tree is half unpacked and the installers must not run on it"
       return 20
     fi
     rm -f "$dl/$n"
   done
+  # Refresh the pod's linker cache for the libraries the payload added (in the unpack root, so a test root leaves the host alone).
+  if command -v ldconfig >/dev/null 2>&1; then
+    [ -z "$R" ] || ldargs=(-r "$R")
+    ldconfig "${ldargs[@]}" || say "payload: WARNING: ldconfig failed; continuing without refreshing the linker cache"
+  fi
   say "payload: unpacked in $((SECONDS - t0)) s"
 }
 

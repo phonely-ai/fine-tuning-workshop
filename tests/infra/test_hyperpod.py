@@ -517,6 +517,25 @@ def test_a_tar_failure_after_the_hashes_matched_stops_the_pod_and_unpacks_no_fur
     assert not (pod.root / "opt/workshop/order.txt").exists()  # 02 was not unpacked over the broken tree
 
 
+def test_the_unpack_leaves_the_pods_linker_cache_alone_and_refreshes_it_in_the_unpack_root(tmp_path):
+    pod = Pod(tmp_path)
+    parts = pod.parts()
+    parts["02-env.tar.gz"] = tar_gz(
+        {"etc/ld.so.cache": (b"image cache", 0o644), "opt/workshop/order.txt": (b"02\n", 0o644)}
+    )
+    pod.publish(parts=parts)
+    (pod.root / "etc").mkdir()
+    (pod.root / "etc/ld.so.cache").write_bytes(b"pod cache")
+    # A failing ldconfig must not stop the fetch.
+    pod.add_tool("ldconfig", '#!/bin/sh\necho "ldconfig $*" >>"$STUB_LOG"\nexit 1\n')
+    r = pod.run()
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (pod.root / "etc/ld.so.cache").read_bytes() == b"pod cache"
+    assert (pod.root / "opt/workshop/order.txt").read_text() == "02\n"
+    assert f"ldconfig -r {pod.root}\n" in pod.calls()
+    assert len([line for line in r.stdout.splitlines() if "ldconfig failed" in line]) == 1
+
+
 def test_prefetch_downloads_nothing_the_installers_already_have(tmp_path):
     # The packages installed (a pod from WORKSHOP_IMAGE): no payload call; the model still comes.
     pod = Pod(tmp_path / "a")
