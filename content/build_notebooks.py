@@ -80,7 +80,10 @@ already: go on to "The task".)
    bootstrap/hyperpod/start.sh 07-maria
    ```
 
-   It starts the workshop on your GPU, prints its progress and ends with "Done".
+   It starts the workshop on your GPU, prints its progress and ends with "Done". It also installs two coding
+   agents, Claude Code and Codex, if you want help: open a new terminal, run `claude` or `codex` in
+   `~/fine-tuning-workshop` and sign in with your own account. Both read `AGENTS.md`, which tells them how this
+   setup works.
 2. Pick this notebook's kernel, at the top right: Select Kernel > Jupyter Kernel... > `fine-tuning-workshop (.venv)`.
    If it is not listed, click the refresh arrow.
 
