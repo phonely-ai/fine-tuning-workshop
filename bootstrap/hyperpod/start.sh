@@ -7,18 +7,13 @@
 #   NN-name   your workshop username: table number and first name, for example 07-maria
 #
 # The pod installs this checkout's commit from GitHub, so both sides run the same code (git pull first:
-# the commit must be on GitHub). It first downloads the already-installed packages and the base model from our
-# public S3 bucket (no credentials needed), then installs what is missing; when the bucket cannot be used the
-# pod log says "the standard install follows" and everything is installed as before. Without the prebuilt
-# install the first start takes about 12 minutes on the event GPU; the pod log prints the seconds the download,
-# the checks and the unpacking took. This script waits for the pod and prints progress. If the pod exists
-# already, it is left alone (never replaced) and only connect.sh runs. If kubectl
+# the commit must be on GitHub). Its first start takes about 12 minutes on the event GPU; this script waits for it and
+# prints progress. If the pod exists already, it is left alone and only connect.sh runs. If kubectl
 # does not reach the cluster yet, or no node shows its GPU, it first does what AWS's "Verify Cluster
 # Connection" page does (EKS access entry, kubeconfig, the G7 device plugin patch).
 #
 # Settings: NAMESPACE (kubectl's current one), and connect.sh's (LOCAL_PORT, WAIT_S,
-# WORKSHOP_STATE_DIR). PAYLOAD_PREFETCH=off (in the env of workshop-pod.yaml) turns the download of the
-# prebuilt install off. WORKSHOP_IMAGE: an image that already holds the packages and the base model
+# WORKSHOP_STATE_DIR). WORKSHOP_IMAGE: an image that already holds the packages and the base model
 # (bootstrap/image/build.sh prints it as WORKSHOP_IMAGE=...); empty keeps the manifest's image. A
 # cluster that cannot pull it starts the pod from the manifest's image instead. The pod is always named workshop.
 set -euo pipefail
@@ -32,7 +27,7 @@ POD=${POD:-workshop}
 REPO_URL=${REPO_URL:-https://github.com/phonely-ai/fine-tuning-workshop}
 
 case ${1:-} in
-  -h | --help) sed -n '2,23p' "$0"; exit 0 ;;
+  -h | --help) sed -n '2,18p' "$0"; exit 0 ;;
 esac
 [ $# -eq 1 ] || die "Usage: bootstrap/hyperpod/start.sh NN-name (your table number and first name, for example 07-maria)"
 [[ $1 =~ ^[0-9]{2}-[a-z][a-z0-9]{1,15}$ ]] ||

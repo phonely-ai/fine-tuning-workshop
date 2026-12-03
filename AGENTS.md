@@ -18,29 +18,8 @@ models. The task is a simulated bank phone line; all the data is synthetic.
 | Check | Setup | What you can reach |
 |---|---|---|
 | `kubectl get pod workshop` shows a pod | **HyperPod** (the event: SageMaker Studio Code Editor next to the attendee's own cluster) | The checkout, `.venv`, the API on `127.0.0.1:8090` through a port-forward, the pod through `kubectl` |
-| `kubectl get pod workshop` says `NotFound` (or `kubectl` is not connected yet), and `bootstrap/hyperpod/` is in the checkout | **HyperPod, pod not started yet** (the event, nobody has run `start.sh` for this attendee) | Nothing in the pod yet. Start it first: "Start the pod" below. |
 | `dev/.state/env.sh` exists | **Dev mode** (a laptop; mock models, no GPU, no AWS) | Everything, locally. Run `source dev/.state/env.sh` first. |
 | Neither, and you are in a JupyterLab terminal | **Pool** (a shared hub) | Only the attendee's own notebooks and the API. Anything about the GPUs or the hub is for an organiser. |
-
-## Start the pod (HyperPod, first run)
-
-Do this when there is no pod yet, or when the attendee has not run anything. Ask them for their
-workshop username: table number, a dash and their first name in lowercase, for example `07-maria`
-(`start.sh` refuses anything else). Do not make one up.
-
-```bash
-cd ~/fine-tuning-workshop && git pull       # the pod installs this checkout's commit from GitHub
-bootstrap/hyperpod/start.sh 07-maria        # their NN-name, not this example
-```
-
-`start.sh` connects `kubectl` to the cluster if it is not connected, starts the pod, sets up the notebook
-environment and waits for the pod. **It is ready** when `start.sh` (through `connect.sh`) prints
-`Done. Open .../00_start_here.ipynb` and `kubectl get pod workshop` shows `READY 1/1` and `Running`.
-Leave the terminal open until then; if it closes, the pod keeps going: `kubectl logs -f workshop`
-shows it, and `bootstrap/hyperpod/connect.sh NN-name` waits for it and connects again. The pod log
-starts with the prebuilt install (`payload: downloaded in N s`, `verified`, `unpacked`, `model: ...`,
-the seconds each took), then the installers. If the pod exists already, `start.sh` leaves it alone and
-only connects: never delete it to start over (see the rules).
 
 ## Health check
 
@@ -74,9 +53,7 @@ cat ~/.workshop/port-forward.out            # the port-forward to the API
 | `ModuleNotFoundError: workshop` or `bankdesk` | The notebook is on the conda kernel | Select Kernel > Jupyter Kernel... > `fine-tuning-workshop (.venv)`, after the refresh arrow if it is not listed |
 | The pod stays `Pending` | Kubernetes sees no free GPU | `kubectl describe pod workshop`; `start.sh` adds the G7 node types to the NVIDIA device plugin when no node shows a GPU |
 | The pod is not ready yet | Its first start takes 12 to 30 minutes | `kubectl logs -f workshop` shows progress. Wait: this is normal. |
-| The pod log says `... the standard install follows` | The prebuilt install could not be used (the cause is in the same line: the public bucket is closed or unreachable, a checksum differed, too little disk) | Normal, only slower: the pod installs everything itself, as it did before. Not an error, and not a reason to delete the pod. Wait. If the cause is `HTTP 403` or `404`, tell an organiser (public access is off) so the next attendees get the fast start. |
 | The pod is in `Error` | The install failed | Read `kubectl logs workshop` and tell the attendee the cause before anything else (see the rules below) |
-| `vllm.log` ends with `Failed to infer device type` | The prebuilt install replaced `/etc/ld.so.cache`, so torch finds no driver (pods from before the `ldconfig` fix) | `git pull`, then `bootstrap/hyperpod/connect.sh NN-name`. While the pod waits, it runs `ldconfig` and restarts vLLM by itself. If the pod is already `Error`, it says so and offers to replace it: the install stopped before the adapters and results, so nothing is lost; let the attendee answer |
 | The log stops with "vLLM did not answer" | Driver too old or GPU too small | `kubectl exec workshop -- tail -50 /opt/workshop/logs/vllm.log` |
 | `job_already_active` from `ws.train` | One run per person at a time | `ws.jobs()` shows it; wait for it or `job.cancel()` |
 | 503 "no GPU is available right now" | The worker is unhealthy or still loading | `ws.status()`; then the worker log in the pod |
